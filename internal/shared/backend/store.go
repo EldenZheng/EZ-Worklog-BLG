@@ -88,23 +88,92 @@ var FieldOrder = []string{
 	"id", "date", "minutes", "type", "description", "refs", "issue",
 	"owner", "remarks", "mode", "issue_url", "item_id", "pushed_at", "logged_at",
 	"parent_repo", "parent_title", "issue_body", "issue_title", "meeting_title", "meeting_recording", "display_title",
-	"legacy", "ref_state", "ref_note", "merged_refs", "commit_date", "worklog_title",
+	"legacy", "ref_state", "ref_note", "merged_refs", "commit_date", "worklog_title", "commit_time",
+}
+
+// FillCommitTimes writes commit_time, the author time of an entry's earliest
+// commit, on waiting entries that lack it, from times (PendingResult.Times).
+// Entries saved before the column existed get theirs from the first fetch
+// that sees their commits, and keep it once those commits are older than the
+// fetch looks back. It returns how many entries it filled.
+func (s *Store) FillCommitTimes(times map[string]string) (int, error) {
+	if len(times) == 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.readRowsLocked()
+	if err != nil {
+		return 0, err
+	}
+	filled := 0
+	for _, r := range rows {
+		if r["pushed_at"] != "" || strings.TrimSpace(r["commit_time"]) != "" {
+			continue
+		}
+		var first time.Time
+		var stamp string
+		for _, ref := range ParseCommitRefs(r["refs"]) {
+			ts := times[CommitTimeKey(ref.Repo, ref.Sha)]
+			if t, err := time.Parse(time.RFC3339Nano, ts); err == nil && (first.IsZero() || t.Before(first)) {
+				first, stamp = t, ts
+			}
+		}
+		if stamp != "" {
+			r["commit_time"] = stamp
+			filled++
+		}
+	}
+	if filled == 0 {
+		return 0, nil
+	}
+	return filled, s.writeRowsLocked(rows)
+}
+
+// CapRemarks fits text to RemarkCap, the board's Worklog Remarks field,
+// keeping whole lines while they fit; a first line longer than the cap is cut
+// at it. Nothing is lost: the Worklog's description carries the whole text.
+func CapRemarks(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= RemarkCap {
+		return text
+	}
+	var kept []string
+	size := 0
+	for _, line := range strings.Split(text, "\n") {
+		add := len(line)
+		if len(kept) > 0 {
+			add++ // the newline before it
+		}
+		if size+add > RemarkCap {
+			break
+		}
+		kept = append(kept, line)
+		size += add
+	}
+	if capped := strings.TrimSpace(strings.Join(kept, "\n")); capped != "" {
+		return capped
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(text[:RemarkCap], ""))
 }
 
 // Config mirrors config.json so data carries over from the Python app.
 type Config struct {
-	GithubAuthor       string         `json:"github_author"`
-	Repos              []string       `json:"repos"`
-	BaseSalary         float64        `json:"base_salary_per_21_days"`
-	SupportSetPay      float64        `json:"support_set_pay"`
-	MeetingRepo        string         `json:"meeting_repo"`
-	BulkCodeReviewRepo string         `json:"bulk_code_review_repo"`
-	BoardViewURLs      []string       `json:"board_view_urls"`
-	KanbanBoards       []KanbanSource `json:"kanban_boards"`
-	Currency           string         `json:"currency"`
-	DisplayCurrency    string         `json:"display_currency"`
-	FxRate             float64        `json:"fx_rate"`
-	FxUpdated          string         `json:"fx_updated"`
+	GithubAuthor           string         `json:"github_author"`
+	Repos                  []string       `json:"repos"`
+	BaseSalary             float64        `json:"base_salary_per_21_days"`
+	SupportSetPay          float64        `json:"support_set_pay"`
+	SupportSetPayFromNov30 float64        `json:"support_set_pay_from_2026_11_30"`
+	WeekdaySupportMins     int            `json:"weekday_support_minutes,omitempty"`
+	WeekdayMinsFromNov30   int            `json:"weekday_support_minutes_from_2026_11_30,omitempty"`
+	MeetingRepo            string         `json:"meeting_repo"`
+	BulkCodeReviewRepo     string         `json:"bulk_code_review_repo"`
+	BoardViewURLs          []string       `json:"board_view_urls"`
+	KanbanBoards           []KanbanSource `json:"kanban_boards"`
+	Currency               string         `json:"currency"`
+	DisplayCurrency        string         `json:"display_currency"`
+	FxRate                 float64        `json:"fx_rate"`
+	FxUpdated              string         `json:"fx_updated"`
 	// HideConversion takes the Display in figures off the Report. A hide rather
 	// than a show, so a config saved before this option keeps its conversion.
 	HideConversion bool `json:"hide_conversion,omitempty"`
@@ -126,8 +195,11 @@ type Config struct {
 	OrgColors map[string]string `json:"org_colors,omitempty"`
 	// ReportMonths is how many months the Projects finished report shows at a
 	// time. Zero means one.
-	ReportMonths int    `json:"finished_report_months,omitempty"`
-	ArchiveDir   string `json:"history_archive_directory,omitempty"`
+	ReportMonths int `json:"finished_report_months,omitempty"`
+	// KanbanNextSprints is how many sprints after the current one Kanban's
+	// sidebar lists before Show More. Zero means DefaultKanbanNextSprints.
+	KanbanNextSprints int    `json:"kanban_next_sprints,omitempty"`
+	ArchiveDir        string `json:"history_archive_directory,omitempty"`
 	// SOPLegacyTagged records that the entries waiting to be pushed when the
 	// worklog SOP began were tagged legacy (see TagLegacyDrafts), so it runs
 	// once.
@@ -164,11 +236,12 @@ func DefaultConfig() Config {
 		// was quietly wrong for whoever was reading it — and wrong in a way that
 		// looks right, because every other number on the tab is real. Zero reads
 		// as "not set yet", which is what it is.
-		BaseSalary:      0,
-		Currency:        "RM",
-		DisplayCurrency: "USD",
-		LookbackDays:    7,
-		DefaultMode:     "subissue",
+		BaseSalary:             0,
+		SupportSetPayFromNov30: 400,
+		Currency:               "RM",
+		DisplayCurrency:        "USD",
+		LookbackDays:           7,
+		DefaultMode:            "subissue",
 	}
 }
 

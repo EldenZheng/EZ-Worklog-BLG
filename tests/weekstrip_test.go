@@ -156,7 +156,14 @@ func TestSupportPlaceholderCoversWeekdaysWithoutOne(t *testing.T) {
 		items []backend.WorklogItem
 		want  int
 	}{
-		{"a weekday with nothing on it", true, "2026-08-24", nil, backend.SupportPlaceholderMins},
+		{"a weekday with nothing on it", true, "2026-08-24", nil, 180},
+		{"last Friday of the old rota", true, "2026-11-27", nil, 180},
+		{"first Monday of the new rota", true, "2026-11-30", nil, 270},
+		{"future weekday on the new rota", true, "2027-01-12", nil, 270},
+		{"weekend after the change", true, "2026-12-05", nil, 0},
+		{"already logged on the new rota", true, "2026-11-30", support, 0},
+		{"new rota slot without a tick", false, "2026-11-30",
+			[]backend.WorklogItem{{Title: "Alex: Weekly Support (30th November, 9am - 1.30pm)"}}, 270},
 		// The real shift is already on the board; a second one pencilled on top
 		// would claim three hours twice.
 		{"a weekday that already has the shift", true, "2026-08-28", support, 0},
@@ -167,16 +174,16 @@ func TestSupportPlaceholderCoversWeekdaysWithoutOne(t *testing.T) {
 		// The rota creates every weekday's slot up front at 0 minutes; an empty
 		// slot is not a logged shift.
 		{"an empty rota slot is not the shift", true, "2026-08-28",
-			[]backend.WorklogItem{{Title: "Alex: Weekly Support (28th August, 12PM - 3PM)"}}, backend.SupportPlaceholderMins},
+			[]backend.WorklogItem{{Title: "Alex: Weekly Support (28th August, 12PM - 3PM)"}}, 180},
 		{"other work on the day is not the shift", true, "2026-08-24",
-			[]backend.WorklogItem{{ParentTitle: "Chinese translation"}}, backend.SupportPlaceholderMins},
+			[]backend.WorklogItem{{ParentTitle: "Chinese translation"}}, 180},
 		// The rota is weekdays; a weekend is its own arrangement.
 		{"Saturday", true, "2026-08-29", nil, 0},
 		{"Sunday", true, "2026-08-30", nil, 0},
 		{"switched off", false, "2026-08-24", nil, 0},
 		// The user's support week: the rota slot turns it on without a tick.
 		{"a rota slot needs no tick", false, "2026-08-28",
-			[]backend.WorklogItem{{Title: "Alex: Weekly Support (28th August, 12PM - 3PM)"}}, backend.SupportPlaceholderMins},
+			[]backend.WorklogItem{{Title: "Alex: Weekly Support (28th August, 12PM - 3PM)"}}, 180},
 		{"a logged rota slot is the shift", false, "2026-08-28", support, 0},
 		{"an unreadable date", true, "not a date", nil, 0},
 	} {
@@ -967,15 +974,18 @@ func TestSupportRotaNamesTheWeek(t *testing.T) {
 	if shell.OnSupportRota(backend.Config{}, slot) {
 		t.Fatal("with no display name there is no prefix to match on")
 	}
-	if shell.SupportCheckText(true) != "Support Week" {
-		t.Fatalf("a support week reads %q", shell.SupportCheckText(true))
-	}
-	if !strings.HasPrefix(shell.SupportCheckText(false), "+180 min") {
-		t.Fatalf("another week reads %q", shell.SupportCheckText(false))
+	for _, tc := range []struct{ from, to, prefix string }{
+		{"2026-11-23", "2026-11-29", "+180 min"},
+		{"2026-11-30", "2026-12-06", "+270 min"},
+		{"2026-11-01", "2026-11-30", "+180 or +270 min"},
+	} {
+		if text := shell.SupportCheckText(cfg, tc.from, tc.to); !strings.HasPrefix(text, tc.prefix) {
+			t.Fatalf("checkbox for %s to %s reads %q", tc.from, tc.to, text)
+		}
 	}
 
 	// In a support week the checkbox gives way to the label.
-	check := widget.NewCheck(shell.SupportCheckText(false), nil)
+	check := widget.NewCheck(shell.SupportCheckText(cfg, "2026-11-30", "2026-12-06"), nil)
 	view := shell.SupportChoice(check, true)
 	if !view.Rota() || view.View.MinSize().Width == 0 {
 		t.Fatal("a support week shows the Support Week label")

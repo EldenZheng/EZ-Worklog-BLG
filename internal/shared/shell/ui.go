@@ -527,6 +527,9 @@ func (ui *UI) LoadPending(force bool) {
 			// Saved entries' commits may have been merged since: Saved
 			// locally, drawn once the titles are in, then says so.
 			_, _ = ui.Store.RefreshMergedRefs()
+			// Entries saved without their commit's time take it from this
+			// fetch, so their push order is right from the next start.
+			_, _ = ui.Store.FillCommitTimes(res.Times)
 		}
 		return nil
 	}, func() {

@@ -41,7 +41,7 @@ func MeetingWeekStartOf(date string) string {
 // Only items with minutes count. The rota creates a slot for every weekday of
 // the week up front, at 0 minutes; counting those as logged made the current
 // week look fully covered, so ticking the placeholder was undone at once and
-// the +180 never showed.
+// the projected shift never showed.
 func HasWeeklySupport(cfg backend.Config, items []backend.WorklogItem) bool {
 	return supportItems(cfg, items, true)
 }
@@ -72,14 +72,13 @@ func supportItems(cfg backend.Config, items []backend.WorklogItem, logged bool) 
 	return false
 }
 
-// SupportCheckText is what the weekday support checkbox says: "Support Week"
-// when the rota puts the user on support in the week shown, otherwise what
-// ticking it does.
-func SupportCheckText(rota bool) string {
-	if rota {
-		return "Support Week"
+// SupportCheckText describes the shifts in the displayed date range.
+func SupportCheckText(cfg backend.Config, from, to string) string {
+	first, last := cfg.WeekdaySupportMinutes(from), cfg.WeekdaySupportMinutes(to)
+	if first != last {
+		return fmt.Sprintf("+%d or +%d min weekday support (display only)", first, last)
 	}
-	return fmt.Sprintf("+%d min weekday support (display only)", backend.SupportPlaceholderMins)
+	return fmt.Sprintf("+%d min weekday support (display only)", first)
 }
 
 // SupportPlaceholderFor is the minutes to pencil onto one day: a weekday shift
@@ -102,7 +101,7 @@ func SupportPlaceholderFor(cfg backend.Config, on bool, ds string, items []backe
 	if HasWeeklySupport(cfg, items) {
 		return 0
 	}
-	return backend.SupportPlaceholderMins
+	return cfg.WeekdaySupportMinutes(ds)
 }
 
 // WeekDates lists the seven days of a week, Monday first.

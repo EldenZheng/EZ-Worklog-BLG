@@ -189,3 +189,21 @@ func TestReviewBodyNamesEachPRsIssue(t *testing.T) {
 		t.Fatal("the board list stays compact")
 	}
 }
+
+// Claude Code is asked without MCP servers, tools or much effort; a version
+// that refuses those flags is asked again with only -p.
+func TestClaudeIsAskedLeanAndFallsBackToPlain(t *testing.T) {
+	cli, ok := TitleCLIByCommand("claude")
+	if !ok {
+		t.Fatal("claude is a known assistant")
+	}
+	joined := strings.Join(cli.args, " ")
+	for _, want := range []string{"--strict-mcp-config", "--tools", "--effort low"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("claude args %q lack %s", joined, want)
+		}
+	}
+	if got := plainCLIArgs(cli.args); len(got) != 1 || got[0] != "-p" {
+		t.Fatalf("plain args = %q, want only -p", got)
+	}
+}

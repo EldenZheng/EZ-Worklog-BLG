@@ -96,7 +96,9 @@ func TestSprintWeekdaySupportIsDisplayOnlyAndSkipsRealSupport(t *testing.T) {
 	k := ui.Kanban
 	ui.Cfg.DisplayName = "Alex"
 	ui.Cfg.WorklogOwner = "team-alex"
-	k.Plan.Tasks[c.Key] = backend.SprintTask{Estimate: 300, Blocks: []backend.PlanBlock{{Date: k.Week, Start: 540, Minutes: 300}}}
+	shift := ui.Cfg.WeekdaySupportMinutes(k.Week)
+	planned := backend.Target - shift
+	k.Plan.Tasks[c.Key] = backend.SprintTask{Estimate: planned, Blocks: []backend.PlanBlock{{Date: k.Week, Start: 540, Minutes: planned}}}
 	if err := ui.Store.SaveSprintPlan(k.Plan); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +110,7 @@ func TestSprintWeekdaySupportIsDisplayOnlyAndSkipsRealSupport(t *testing.T) {
 	kanban.Draw(k)
 	var support *widget.Check
 	walkCanvas(k.CalendarBody, func(o fyne.CanvasObject) {
-		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "+180 min weekday support") {
+		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, fmt.Sprintf("+%d min weekday support", shift)) {
 			support = check
 		}
 	})
@@ -121,7 +123,7 @@ func TestSprintWeekdaySupportIsDisplayOnlyAndSkipsRealSupport(t *testing.T) {
 	support.SetChecked(true)
 	for _, date := range k.Dates {
 		if date.Date == k.Week && date.Base != shell.DayFill(0, 480) {
-			t.Fatal("300 planned + 180 support should show a full green day")
+			t.Fatal("planned work plus the support shift should show a full green day")
 		}
 		if date.Date == backend.AddDays(k.Week, 5) && countPlannerBubbles(date.Object) != 0 {
 			t.Fatal("support created a weekend bubble")
@@ -130,7 +132,7 @@ func TestSprintWeekdaySupportIsDisplayOnlyAndSkipsRealSupport(t *testing.T) {
 	bar := ui.Meters["planner/"+dayNumber(k.Week)]
 	found := false
 	for _, part := range bar.Target {
-		if part.Key == shell.SupportPendingKey && part.Weight == float32(180)/480 {
+		if part.Key == shell.SupportPendingKey && part.Weight == float32(shift)/backend.Target {
 			found = true
 		}
 	}
@@ -142,16 +144,16 @@ func TestSprintWeekdaySupportIsDisplayOnlyAndSkipsRealSupport(t *testing.T) {
 		t.Fatal("weekend received support minutes")
 	}
 	after, err := os.ReadFile(file)
-	if err != nil || !bytes.Equal(before, after) || k.Plan.Tasks[c.Key].Blocks[0].Minutes != 300 {
+	if err != nil || !bytes.Equal(before, after) || k.Plan.Tasks[c.Key].Blocks[0].Minutes != planned {
 		t.Fatal("display-only support changed the saved schedule", err)
 	}
 	if dir := os.Getenv("WORKLOG_PLANNER_SCREENSHOTS"); dir != "" {
 		captureSprintPNG(t, w, filepath.Join(dir, "planner-support.png"))
 	}
-	real := backend.SprintItem{ID: "support", Title: "Alex: Weekly Support (12PM - 3PM)", SprintID: c.Sprint.ID, Effort: 180}
+	real := backend.SprintItem{ID: "support", Title: "Alex: Weekly Support", SprintID: c.Sprint.ID, Effort: shift}
 	b := &k.Plan.Boards[0]
 	b.Items = append(b.Items, real)
-	k.Plan.Tasks[real.Key(b.ID)] = backend.SprintTask{Blocks: []backend.PlanBlock{{Date: k.Week, Start: 840, Minutes: 180}}}
+	k.Plan.Tasks[real.Key(b.ID)] = backend.SprintTask{Blocks: []backend.PlanBlock{{Date: k.Week, Start: 540 + planned, Minutes: shift}}}
 	kanban.Draw(k)
 	foundProjected := false
 	for _, date := range k.Dates {

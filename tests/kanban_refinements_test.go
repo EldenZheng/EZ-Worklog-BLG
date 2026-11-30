@@ -380,7 +380,7 @@ func TestLiveSprintConfiguredFilterReadOnly(t *testing.T) {
 
 func TestHiddenDoneKeepsCurrentAndPreviousSprintDone(t *testing.T) {
 	f := backend.SprintField{Name: "Sprint"}
-	f.Configuration.CompletedIterations = []backend.SprintIteration{{ID: "old", StartDate: "2026-10-19", Duration: 14}}
+	f.Configuration.CompletedIterations = []backend.SprintIteration{{ID: "older", StartDate: "2026-10-05", Duration: 14}, {ID: "old", StartDate: "2026-10-19", Duration: 14}}
 	f.Configuration.Iterations = []backend.SprintIteration{{ID: "now", StartDate: "2026-11-02", Duration: 14}, {ID: "next", StartDate: "2026-11-16", Duration: 14}}
 	b := backend.SprintBoard{Fields: []backend.SprintField{f}}
 	cases := []struct {
@@ -390,6 +390,8 @@ func TestHiddenDoneKeepsCurrentAndPreviousSprintDone(t *testing.T) {
 		{backend.SprintItem{Status: "Done", SprintID: "now"}, false},
 		{backend.SprintItem{Status: " done ", SprintID: "now"}, false},
 		{backend.SprintItem{Status: "Done", SprintID: "old"}, false},
+		{backend.SprintItem{Status: "Done", SprintID: "older"}, true},
+		{backend.SprintItem{Status: "In Progress", SprintID: "older"}, false},
 		{backend.SprintItem{Status: "Done", SprintID: "next"}, true},
 		{backend.SprintItem{Status: "Done"}, true},
 		{backend.SprintItem{Status: "Done", SprintID: "unknown"}, true},
@@ -401,8 +403,13 @@ func TestHiddenDoneKeepsCurrentAndPreviousSprintDone(t *testing.T) {
 			t.Errorf("HiddenDone(%+v) = %v, want %v", c.it, got, c.want)
 		}
 	}
-	if b.HiddenDone(backend.SprintItem{Status: "Done", SprintID: "now"}, "2027-01-01") {
+	// Between sprints, the one that ended last keeps its Done work; the one
+	// before it no longer does.
+	if b.HiddenDone(backend.SprintItem{Status: "Done", SprintID: "next"}, "2027-01-01") {
 		t.Error("previous Done work should remain available between sprints")
+	}
+	if !b.HiddenDone(backend.SprintItem{Status: "Done", SprintID: "now"}, "2027-01-01") {
+		t.Error("Done work two sprints back should be hidden")
 	}
 }
 

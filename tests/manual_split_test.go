@@ -77,10 +77,16 @@ func TestManualFormSplitsLongRemarks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Past the cap is no reason to refuse: saved whole, one text.
 			tapButton(t, tab, "Save draft")
-			if rows, _ := ui.Store.ReadRows(); len(rows) != len(before) {
-				t.Fatal("over-cap remarks saved without the split")
+			if rows, _ := ui.Store.ReadRows(); len(rows) != len(before)+1 ||
+				rows[len(rows)-1]["remarks"] != strings.TrimSpace(long) {
+				t.Fatal("over-cap remarks should save whole without the split")
 			}
+			// Saving cleared the form: fill it again for the split.
+			tc.fill()
+			entryByPlaceholder(tab, "minutes").SetText("30")
+			entry.SetText(long)
 			check.SetChecked(true)
 			const summary = "- completed the work"
 			splitRemarksEntry(t, tab).SetText(summary)
@@ -89,8 +95,8 @@ func TestManualFormSplitsLongRemarks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(rows) != len(before)+1 {
-				t.Fatalf("rows = %d, want %d", len(rows), len(before)+1)
+			if len(rows) != len(before)+2 {
+				t.Fatalf("rows = %d, want %d", len(rows), len(before)+2)
 			}
 			var saved backend.Row
 			for _, row := range rows {

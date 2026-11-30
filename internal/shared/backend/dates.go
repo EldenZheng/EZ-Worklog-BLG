@@ -23,10 +23,23 @@ const (
 	// How long a Copy button says "Copied" before going back to its own label.
 	CopiedFlash = 1500 * time.Millisecond
 
-	// supportPlaceholderMins is the weekday support shift the placeholder pencils
-	// in — three hours, the length of a rota slot.
-	SupportPlaceholderMins = 180
+	// The new weekday shifts and weekend set payment start on the same Monday.
+	supportChangeDate = "2026-11-30"
 )
+
+// WeekdaySupportMinutes returns the length of one rota slot on the work date.
+func (cfg Config) WeekdaySupportMinutes(date string) int {
+	if date < supportChangeDate {
+		if cfg.WeekdaySupportMins > 0 {
+			return cfg.WeekdaySupportMins
+		}
+		return 180
+	}
+	if cfg.WeekdayMinsFromNov30 > 0 {
+		return cfg.WeekdayMinsFromNov30
+	}
+	return 270 // 09:00–13:30 or 13:30–18:00
+}
 
 // WorkDate is the calendar date at the given instant in Malaysia.
 func WorkDate(t time.Time) string {

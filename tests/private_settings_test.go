@@ -2,6 +2,8 @@ package tests
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -34,6 +36,36 @@ func TestPrivateSettingsStartEmpty(t *testing.T) {
 		if _, err := ensure(backend.Config{DisplayName: "Alex"}, "2026-08-24", "notes"); err == nil || !strings.Contains(err.Error(), "repository") {
 			t.Fatalf("missing destination must fail before GitHub access: %v", err)
 		}
+	}
+}
+
+func TestSupportDefaultsAndLegacyConfig(t *testing.T) {
+	dir := tempDir(t)
+	store := backend.NewStore(dir)
+	cfg, _ := store.LoadConfig()
+	if cfg.SupportSetPayOn("2026-11-30") != 400 {
+		t.Fatal("new config must start at 400 per set from 30 November")
+	}
+	if cfg.WeekdaySupportMinutes("2026-11-29") != 180 || cfg.WeekdaySupportMinutes("2026-11-30") != 270 {
+		t.Fatal("new configs must use the 180- and 270-minute shifts")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"support_set_pay":300}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = store.LoadConfig()
+	if cfg.SupportSetPayOn("2026-11-29") != 300 || cfg.SupportSetPayOn("2026-11-30") != 400 {
+		t.Fatal("a legacy config must retain its historical rate and receive the new default")
+	}
+	if cfg.WeekdaySupportMinutes("2026-11-29") != 180 || cfg.WeekdaySupportMinutes("2026-11-30") != 270 {
+		t.Fatal("legacy configs without shift settings must use the 180- and 270-minute shifts")
+	}
+	cfg.SupportSetPayFromNov30 = 0
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = store.LoadConfig()
+	if cfg.SupportSetPayOn("2026-11-29") != 300 || cfg.SupportSetPayOn("2027-01-01") != 0 {
+		t.Fatal("saving a zero current rate must preserve both rates on reload")
 	}
 }
 
@@ -75,13 +107,18 @@ func TestSettingsSavePrivateDestinationsAndPay(t *testing.T) {
 	ui := &shell.UI{Store: backend.NewStore(tempDir(t)), Win: a.NewWindow("settings"), Cfg: cfg}
 	view := settings.BuildSettingsTab(ui)
 	updates := map[string]string{
-		"1234": "2345", "125": "187.50",
+		"1234": "2345", "125": "187.50", "400": "450",
+		"180": "195", "270": "285",
 		cfg.MeetingRepo: "exampleorg/team-meetings", cfg.BulkCodeReviewRepo: "exampleorg/team-reviews",
 		cfg.BoardViewURLs[0]: "https://github.com/orgs/exampleorg/projects/4/views/5?visibleFields=Title",
 	}
 	var save *widget.Button
+	var newSupportMins *widget.Entry
 	walk(view, func(o fyne.CanvasObject) {
 		if entry, ok := o.(*widget.Entry); ok {
+			if entry.Text == "270" {
+				newSupportMins = entry
+			}
 			if replacement, found := updates[entry.Text]; found {
 				delete(updates, entry.Text)
 				entry.SetText(replacement)
@@ -94,6 +131,12 @@ func TestSettingsSavePrivateDestinationsAndPay(t *testing.T) {
 	if save == nil || len(updates) != 0 {
 		t.Fatalf("configured settings must have editable fields; missing %d fields", len(updates))
 	}
+	newSupportMins.SetText("12.5")
+	save.OnTapped()
+	if _, exists := ui.Store.LoadConfig(); exists {
+		t.Fatal("fractional support minutes should prevent saving")
+	}
+	newSupportMins.SetText("285")
 	driver := collectMotion(t)
 	save.OnTapped()
 	var tick *fyne.Animation
@@ -125,10 +168,17 @@ func TestSettingsSavePrivateDestinationsAndPay(t *testing.T) {
 		t.Fatal("the completed check should stay visible beside Settings saved")
 	}
 	got, exists := ui.Store.LoadConfig()
-	if !exists || got.BaseSalary != 2345 || got.SupportSetPay != 187.5 ||
+	if !exists || got.BaseSalary != 2345 || got.SupportSetPay != 187.5 || got.SupportSetPayFromNov30 != 450 ||
 		got.MeetingRepo != "exampleorg/team-meetings" || got.BulkCodeReviewRepo != "exampleorg/team-reviews" ||
 		!reflect.DeepEqual(got.BoardViewURLs, []string{"https://github.com/orgs/exampleorg/projects/4/views/5?visibleFields=Title"}) {
 		t.Fatal("Settings must persist edited private destinations and pay")
+	}
+	if shell.SupportPlaceholderFor(got, true, "2026-11-27", nil) != 195 ||
+		shell.SupportPlaceholderFor(got, true, "2026-11-30", nil) != 285 {
+		t.Fatal("saved shift lengths must drive the worklog preview on either side of the change")
+	}
+	if text := shell.SupportCheckText(got, "2026-11-27", "2026-11-30"); !strings.HasPrefix(text, "+195 or +285 min") {
+		t.Fatalf("support preview should show configured lengths, got %q", text)
 	}
 }
 

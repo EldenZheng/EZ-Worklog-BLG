@@ -82,6 +82,16 @@ func (b SprintBoard) SprintCount(id string, counted func(SprintItem) bool) int {
 	return n
 }
 
+// OpenSprintCount is SprintCount less the Done items: the work sprint id has
+// left. done says which of the items on the board count as Done.
+func (b SprintBoard) OpenSprintCount(id string, counted, done func(SprintItem) bool) int {
+	n := b.SprintCount(id, func(it SprintItem) bool { return !done(it) && (counted == nil || counted(it)) })
+	if !b.SprintLoaded(id) {
+		n -= b.DoneCounts[id]
+	}
+	return max(n, 0)
+}
+
 // NeighbourSprints are the sprint that ended last and the next one to start.
 func (b SprintBoard) NeighbourSprints(date string) (previous, next SprintIteration) {
 	for _, s := range b.Iterations() {
@@ -113,18 +123,18 @@ func FetchSprintBoardLazy(rawURL, filter string, want func(SprintBoard) []string
 	}
 	step(0, -1) // the first page of items the caller counted on is now per sprint
 	b.Loaded = map[string]bool{}
-	var counts map[string]int
+	var counts, done map[string]int
 	var countErr error
 	board, keys := b, want(b)
 	eachAtOnce(2, 2, func(i int) {
 		if i == 0 {
-			counts, countErr = fetchSprintCounts(board, step)
+			counts, done, countErr = fetchSprintCounts(board, step)
 		} else {
 			b, err = RefreshSprints(board, keys, step)
 		}
 	})
 	if countErr == nil {
-		b.Counts = counts
+		b.Counts, b.DoneCounts = counts, done
 	}
 	return b, err
 }
@@ -187,17 +197,17 @@ func RefreshSprints(b SprintBoard, keys []string, step func(done, more int)) (Sp
 // fetchSprintCounts asks GitHub how many items each sprint holds, as a sprint
 // fetch would find them: what the filter finds, less its Done items while the
 // sprint has not started (they are hidden then), plus the sprint's Done items
-// once it has.
-func fetchSprintCounts(b SprintBoard, step func(done, more int)) (map[string]int, error) {
+// once it has. done is how many of those are Done.
+func fetchSprintCounts(b SprintBoard, step func(done, more int)) (counts, done map[string]int, err error) {
 	return countSprints(b, "", func(string) bool { return true }, step)
 }
 
 // SearchSprintCounts counts, in each sprint of b not fetched yet, the items
-// whose title holds the words of text.
-func SearchSprintCounts(b SprintBoard, text string) (map[string]int, error) {
+// whose title holds the words of text, and how many of those are Done.
+func SearchSprintCounts(b SprintBoard, text string) (counts, done map[string]int, err error) {
 	words := searchWords(text)
 	if words == "" {
-		return map[string]int{}, nil
+		return map[string]int{}, map[string]int{}, nil
 	}
 	return countSprints(b, words, func(id string) bool { return !b.SprintLoaded(id) }, nil)
 }
@@ -217,8 +227,9 @@ func searchWords(text string) string {
 }
 
 // countSprints counts the sprints of b that want names, as a sprint fetch
-// would find them, with extra words added to every search.
-func countSprints(b SprintBoard, extra string, want func(id string) bool, step func(done, more int)) (map[string]int, error) {
+// would find them, with extra words added to every search. done is how many
+// of each sprint's are Done.
+func countSprints(b SprintBoard, extra string, want func(id string) bool, step func(done, more int)) (map[string]int, map[string]int, error) {
 	if step == nil {
 		step = func(int, int) {}
 	}
@@ -228,6 +239,7 @@ func countSprints(b SprintBoard, extra string, want func(id string) bool, step f
 	type term struct {
 		id, query string
 		sign      int
+		done      bool // the sprint's Done items
 	}
 	today := WorkDate(time.Now())
 	var terms []term
@@ -236,16 +248,16 @@ func countSprints(b SprintBoard, extra string, want func(id string) bool, step f
 			return
 		}
 		filter, scope := sprintScope(b, key, sprint)
-		terms = append(terms, term{sprint.ID, filter + extra, 1}, term{sprint.ID, filter + extra + " status:Done", -1})
+		terms = append(terms, term{sprint.ID, filter + extra, 1, false}, term{sprint.ID, filter + extra + " status:Done", -1, false})
 		if key != "" && !b.HiddenDone(SprintItem{Status: "Done", SprintID: sprint.ID}, today) {
-			terms = append(terms, term{sprint.ID, DoneFilter(b.Filter) + " " + scope + extra, 1})
+			terms = append(terms, term{sprint.ID, DoneFilter(b.Filter) + " " + scope + extra, 1, true})
 		}
 	}
 	add("", SprintIteration{})
 	for _, s := range b.Iterations() {
 		add(SprintKey(s), s)
 	}
-	counts := map[string]int{}
+	counts, done := map[string]int{}, map[string]int{}
 	var mu sync.Mutex
 	var firstErr error
 	var batches [][]term
@@ -283,14 +295,19 @@ func countSprints(b SprintBoard, extra string, want func(id string) bool, step f
 			return
 		}
 		for i, t := range batch {
-			counts[t.id] += t.sign * page.Data.Node[fmt.Sprintf("c%d", i)].TotalCount
+			n := page.Data.Node[fmt.Sprintf("c%d", i)].TotalCount
+			counts[t.id] += t.sign * n
+			if t.done {
+				done[t.id] += n
+			}
 		}
 	})
 	if firstErr != nil {
-		return nil, firstErr
+		return nil, nil, firstErr
 	}
 	for id, n := range counts {
 		counts[id] = max(n, 0)
+		done[id] = min(done[id], counts[id])
 	}
-	return counts, nil
+	return counts, done, nil
 }

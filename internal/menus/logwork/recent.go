@@ -80,6 +80,12 @@ func DrawRecent(ui *shell.UI) {
 		shell.Relayout(ui.LogBody)
 		return
 	}
+	// Numbered before the filters below: hiding an entry does not change the
+	// order its issue's work must be pushed in.
+	order := shownPushOrder(ui, rows)
+	if ui.PendingBox != nil && order.signature() != pendingOrderShown {
+		RenderPending(ui) // the pending tiles carry these numbers too
+	}
 	// The key above the week governs this list too, not only the commits
 	// above it: filtering the pending tiles to one employer and then listing the
 	// other's saved entries underneath would defeat the point of filtering.
@@ -169,7 +175,7 @@ func DrawRecent(ui *shell.UI) {
 	}
 	switch {
 	case len(shown) > 0 || showAll:
-		entries := entryTable(ui, shown, func() { DrawRecent(ui) })
+		entries := entryTable(ui, shown, order, func() { DrawRecent(ui) })
 		if grid, ok := entries.(*fyne.Container); ok {
 			ui.Arrival("recent", ui.WeekStart).RevealIn(grid)
 		}
@@ -282,14 +288,16 @@ func githubItemsOn(ui *shell.UI, date string) ([]backend.WorklogItem, string) {
 // entryTable lays the saved rows out as tiles, the same shape the pending
 // commits use above them. A row is a thing you act on — push it, fix it, drop
 // it — and the buttons were the narrowest column of the table that replaced.
-func entryTable(ui *shell.UI, rows []backend.Row, refresh func()) fyne.CanvasObject {
+//
+// A numbered entry wears its place in order.
+func entryTable(ui *shell.UI, rows []backend.Row, order PushOrder, refresh func()) fyne.CanvasObject {
 	if len(rows) == 0 {
 		return widget.NewLabel("Nothing logged yet.")
 	}
 	tiles := make([]fyne.CanvasObject, 0, len(rows))
 	dup := duplicateRows(rows)
 	for _, r := range rows {
-		tiles = append(tiles, rowTile(ui, r, refresh, dup[r["id"]]))
+		tiles = append(tiles, rowTile(ui, r, refresh, dup[r["id"]], order.Row(r)))
 	}
 	return container.New(widgets.NewFlowGrid(BubbleMinWidth, BubbleMaxWidth, rowTileHeight).
 		Compact(BubbleCompactBelow, BubbleCompactMinWidth), tiles...)
@@ -372,12 +380,13 @@ func RowTitle(ui *shell.UI, r backend.Row) string {
 // RowTile is one locally saved entry: what it is, when, how long, and what can
 // still be done to it.
 func RowTile(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
-	return rowTile(ui, r, refresh, false)
+	return rowTile(ui, r, refresh, false, 0)
 }
 
 // rowTile is RowTile, tagged when another entry on the same day goes to the
-// same issue (or is another bulk review).
-func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool) fyne.CanvasObject {
+// same issue (or is another bulk review). pushOrder, when not 0, is the
+// entry's place in its issue's push order (PushOrder).
+func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOrder int) fyne.CanvasObject {
 	accent := shell.RowAccentColor(ui.Cfg, r)
 	muted := theme.Color(theme.ColorNamePlaceHolder)
 	caption := func(s string) fyne.CanvasObject { return fitCaption(shell.Truncate(s, 56), muted) }
@@ -446,7 +455,7 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool) fyne.C
 
 	// Nothing is cut: the grid grows every tile to the tallest one, and the
 	// title is held to two lines so one long name does not stretch them all.
-	body := container.NewBorder(nil, container.NewVBox(foot, actions), nil, nil, title)
+	body := container.NewBorder(nil, container.NewVBox(foot, actions), nil, nil, withPushOrder(title, pushOrder))
 	bg := canvas.NewRectangle(shell.BlendColor(
 		theme.Color(theme.ColorNameInputBackground), accent, 0.10))
 	bg.StrokeColor = shell.BlendColor(theme.Color(theme.ColorNameInputBorder), accent, 0.5)
@@ -624,7 +633,7 @@ func ConfirmDelete(ui *shell.UI, r backend.Row, refresh func()) {
 func pushRow(ui *shell.UI, r backend.Row, refresh func()) {
 	pushSavedEntry(ui, r, func(updated backend.Row, res backend.PushResult, plans []backend.PullRequestPlan, perr error) {
 		r = updated
-		if perr == errReviewPushCancelled {
+		if perr == errReviewPushCancelled || perr == errPushOrderCancelled {
 			refresh()
 			return
 		}

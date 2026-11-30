@@ -63,6 +63,10 @@ type PlannerDragCard struct {
 	BlockMark PlannerBlockMark
 	// OnTap, when set, runs on a click in place of opening the issue.
 	OnTap func()
+	// Grip, when set, is the block's resize edge. A press there does not
+	// shrink the card: the press hides the card's content, grip included, and
+	// the drag would then go to the card and move the block instead.
+	Grip  fyne.CanvasObject
 	press *CardPress
 	held  bool // the button is down on it
 }
@@ -75,9 +79,26 @@ func (c *PlannerDragCard) CreateRenderer() fyne.WidgetRenderer {
 	return c.press.Wrap(widget.NewSimpleRenderer(c.Content))
 }
 
-func (c *PlannerDragCard) MouseDown(e *desktop.MouseEvent) { c.held = true; c.press.Down(e) }
-func (c *PlannerDragCard) MouseUp(*desktop.MouseEvent)     { c.PressReleased() }
-func (c *PlannerDragCard) PressReleased()                  { c.held = false; c.press.Up() }
+func (c *PlannerDragCard) MouseDown(e *desktop.MouseEvent) {
+	if c.OnGrip(e) {
+		return
+	}
+	c.held = true
+	c.press.Down(e)
+}
+
+// OnGrip says whether the pointer went down on the block's resize edge.
+func (c *PlannerDragCard) OnGrip(e *desktop.MouseEvent) bool {
+	g := c.Grip
+	if e == nil || g == nil || !g.Visible() {
+		return false
+	}
+	p, s := g.Position(), g.Size()
+	return e.Position.X >= p.X && e.Position.X < p.X+s.Width && e.Position.Y >= p.Y && e.Position.Y < p.Y+s.Height
+}
+
+func (c *PlannerDragCard) MouseUp(*desktop.MouseEvent) { c.PressReleased() }
+func (c *PlannerDragCard) PressReleased()              { c.held = false; c.press.Up() }
 
 // Cursor is the pointing hand, and the grabbing hand while it is held.
 func (c *PlannerDragCard) Cursor() desktop.Cursor { return CardCursor(c.held || c.lifted) }

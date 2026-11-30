@@ -56,9 +56,9 @@ func BuildLogListTab(ui *shell.UI) fyne.CanvasObject {
 	// Same checkbox as Log Work, on the tab the week is read from. Display only,
 	// no entry written, and cleared when the week walks off — the flag is one
 	// piece of state shared between tabs, so ticking either one lights up both.
-	support := widget.NewCheck(
-		fmt.Sprintf("+%d min weekday support (display only)", backend.SupportPlaceholderMins), nil)
-	support.SetChecked(shell.Hooks.SupportOn(ui, backend.OrDefault(ui.WeekStart, backend.WeekStartOf(shell.Today()))))
+	weekStart := backend.OrDefault(ui.WeekStart, backend.WeekStartOf(shell.Today()))
+	support := widget.NewCheck(shell.SupportCheckText(ui.Cfg, weekStart, backend.AddDays(weekStart, 4)), nil)
+	support.SetChecked(shell.Hooks.SupportOn(ui, weekStart))
 	support.OnChanged = func(on bool) {
 		shell.Hooks.SetSupport(ui, on, backend.OrDefault(ui.WeekStart, backend.WeekStartOf(shell.Today())))
 		shell.Hooks.DrawWeekStrip(ui)
@@ -119,6 +119,9 @@ func DrawLogList(ui *shell.UI) {
 		weekItems = append(weekItems, byDay[d]...)
 	}
 	if ui.ListSupportView != nil {
+		if text := shell.SupportCheckText(ui.Cfg, from, to); ui.ListSupport.Text != text {
+			ui.ListSupport.SetText(text)
+		}
 		ui.ListSupportView.Set(shell.OnSupportRota(ui.Cfg, weekItems))
 	}
 

@@ -95,6 +95,27 @@ func StatusColumns(k *shell.KanbanUI) (shown, extra []string) {
 	return shown, extra
 }
 
+// StatusCounts is how many cards each status column holds under the sprint,
+// search, type and project filters, hidden columns too, keyed as the columns
+// are ("No status" for none). Nil until the sprints shown are fetched.
+func StatusCounts(k *shell.KanbanUI) map[string]int {
+	if !k.SelectionReady() {
+		return nil
+	}
+	counts := map[string]int{}
+	for _, b := range k.Plan.Boards {
+		for _, it := range b.Items {
+			if Matches(k, b, it) {
+				counts[backend.OrDefault(PendingStatus(k, b, it), "No status")]++
+			}
+		}
+	}
+	return counts
+}
+
+// statusChecks is each board's row of column checks, which carry the counts.
+var statusChecks = map[*shell.KanbanUI]*widgets.CompactCheckGroup{}
+
 func columnControls(k *shell.KanbanUI, extra []string) fyne.CanvasObject {
 	shown, _ := StatusColumns(k)
 	var options []string
@@ -160,6 +181,7 @@ func columnControls(k *shell.KanbanUI, extra []string) fyne.CanvasObject {
 			}
 		}
 		k.StatusChoices = &group.CheckGroup
+		statusChecks[k] = group
 		// The checks can be dragged; the menu icon at the far right opens the
 		// column order, the plain way.
 		reorder := shell.QuietButton(widget.NewButtonWithIcon("", theme.MenuIcon(), func() { ShowColumnOrder(k) }))
@@ -168,6 +190,19 @@ func columnControls(k *shell.KanbanUI, extra []string) fyne.CanvasObject {
 	}
 	k.StatusChoices.Options = options
 	k.StatusChoices.Selected = append([]string{}, shown...)
+	// Each check carries its column's count, as the column's heading does;
+	// an empty column has none, which keeps the row short.
+	if group := statusChecks[k]; group != nil {
+		group.Badges = nil
+		if counts := StatusCounts(k); counts != nil {
+			group.Badges = map[string]fyne.CanvasObject{}
+			for _, name := range options {
+				if counts[name] > 0 {
+					group.Badges[name] = shell.CountBadge(counts[name])
+				}
+			}
+		}
+	}
 	k.StatusChoices.Refresh()
 	return k.StatusChoiceView
 }

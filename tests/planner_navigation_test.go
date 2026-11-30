@@ -188,9 +188,10 @@ func TestSprintDayHoverClearAndFullBackgroundKeepOtherDays(t *testing.T) {
 	}
 }
 
-// The sidebar lists the next nine sprints; the rest wait, folded, behind
-// Show More, which turns into Show Less once they are out.
-func TestSprintSidebarFoldsSprintsPastNine(t *testing.T) {
+// The sidebar lists the current sprint and the next six (or as many as
+// Settings says); the rest wait, folded, behind Show More, which turns into
+// Show Less once they are out.
+func TestSprintSidebarFoldsSprintsPastTheNextFew(t *testing.T) {
 	ui, w, c := plannerFixture(t)
 	k := ui.Kanban
 	b := &k.Plan.Boards[0]
@@ -200,19 +201,38 @@ func TestSprintSidebarFoldsSprintsPastNine(t *testing.T) {
 		b.Items = append(b.Items, backend.SprintItem{ID: fmt.Sprint(i), Title: "Issue", SprintID: s.ID})
 	}
 	w.SetContent(k.Root)
-	kanban.Draw(k)
 	var fold *shell.Fold
 	var more *shell.HoverTag
-	walkCanvas(shell.PlannerScroll(k.SideClip).Content, func(o fyne.CanvasObject) {
-		if f, ok := o.(*shell.Fold); ok && fold == nil {
-			fold = f
+	// folded counts the sprints behind Show More.
+	folded := func() int {
+		kanban.Draw(k)
+		fold, more = nil, nil
+		walkCanvas(shell.PlannerScroll(k.SideClip).Content, func(o fyne.CanvasObject) {
+			if f, ok := o.(*shell.Fold); ok && fold == nil {
+				fold = f
+			}
+			if b, ok := o.(*shell.HoverTag); ok && strings.HasPrefix(b.Text, "Show") {
+				more = b
+			}
+		})
+		if fold == nil || more == nil {
+			t.Fatal("sprints past the next few should sit in a fold behind Show More")
 		}
-		if b, ok := o.(*shell.HoverTag); ok && strings.HasPrefix(b.Text, "Show") {
-			more = b
-		}
-	})
-	if fold == nil || more == nil {
-		t.Fatal("sprints past the ninth should sit in a fold behind Show More")
+		n := 0
+		everything(fold.Content, func(o fyne.CanvasObject) {
+			if l, ok := o.(*widget.Label); ok && strings.HasPrefix(l.Text, "Sprint ") {
+				n++
+			}
+		})
+		return n
+	}
+	// 17 sprints after the current one: 6 listed, 11 folded.
+	if n := folded(); n != 11 {
+		t.Fatalf("the next 6 sprints should be listed and 11 folded, got %d folded", n)
+	}
+	ui.Cfg.KanbanNextSprints = 3
+	if n := folded(); n != 14 {
+		t.Fatalf("Settings' 3 next sprints should leave 14 folded, got %d", n)
 	}
 	if fold.Visible() || more.Text != "Show More…" {
 		t.Fatalf("the extra sprints should start folded, got visible=%v %q", fold.Visible(), more.Text)

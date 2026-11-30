@@ -194,10 +194,31 @@ func TestWeekendSupportBonus(t *testing.T) {
 	}
 	// A duplicate worklog for the same support issue must not be paid twice.
 	items = append(items, items[0])
-	qualifying := backend.WeekendSupportIssues(items)
-	sets, bonus := backend.WeekendSupportBonus(0, qualifying, 125)
-	if qualifying != 7 || sets != 1 || bonus != 125 {
-		t.Fatalf("unexpected support bonus: issues=%d sets=%d bonus=%.2f", qualifying, sets, bonus)
+	payment := backend.WeekendSupportForPeriod(backend.Config{SupportSetPay: 125}, nil, items)
+	if payment.Issues != 7 || payment.Sets != 1 || payment.Bonus != 125 {
+		t.Fatalf("unexpected support bonus: %+v", payment)
+	}
+}
+
+func TestWeekendSupportPaysEachSetAtItsCompletionRate(t *testing.T) {
+	cfg := backend.DefaultConfig()
+	cfg.SupportSetPay = 300
+	issue := func(id int, date string) backend.WorklogItem {
+		return backend.WorklogItem{Title: "Weekend support", URL: fmt.Sprint("issue/", id), Date: date}
+	}
+	runUp := []backend.WorklogItem{issue(1, "2026-11-19")}
+	var items []backend.WorklogItem
+	// Six later issues complete the carried set at 300. Another six have
+	// accrued by Sunday, then Monday's issue completes the next set at 400.
+	// The report can receive duplicate issues and dates in any order.
+	items = append(items, issue(14, "2026-11-30"), issue(2, "2026-12-02"), issue(1, "2026-11-30"))
+	for i := 2; i <= 13; i++ {
+		items = append(items, issue(i, "2026-11-29"))
+	}
+	items = append(items, issue(15, "2026-12-01"))
+	pay := backend.WeekendSupportForPeriod(cfg, runUp, items)
+	if pay.CarriedIn != 1 || pay.Issues != 14 || pay.Sets != 2 || pay.Bonus != 700 {
+		t.Fatalf("period spanning the rate change: %+v", pay)
 	}
 }
 

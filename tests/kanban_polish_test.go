@@ -79,6 +79,63 @@ func TestSprintAllColumnChecksAreGoldStableAndAnimated(t *testing.T) {
 	}
 }
 
+func TestColumnChecksCountEachStatusUnderTheFilters(t *testing.T) {
+	ui, _, _ := plannerFixture(t)
+	k := ui.Kanban
+	b := k.Plan.Boards[0]
+	b.Fields = append(b.Fields, backend.SprintField{Name: "Status", Options: []backend.FieldOption{{Name: "Created"}, {Name: "In Progress"}, {Name: "Live"}}})
+	b.Items = append(b.Items,
+		backend.SprintItem{ID: "a", Title: "Working", Status: "In Progress", SprintID: "s"},
+		backend.SprintItem{ID: "b", Title: "Also working", Status: "In Progress", SprintID: "s"},
+		backend.SprintItem{ID: "c", Title: "Later", Status: "In Progress"},
+		backend.SprintItem{ID: "d", Title: "Shipped", Status: "Live", SprintID: "s"})
+	k.Plan.Boards[0] = b
+	kanban.Draw(k)
+	var compact *widgets.CompactCheckGroup
+	walkCanvas(k.StatusChoiceView, func(o fyne.CanvasObject) {
+		if g, ok := o.(*widgets.CompactCheckGroup); ok {
+			compact = g
+		}
+	})
+	if compact == nil {
+		t.Fatal("column checks missing")
+	}
+	badge := func(name string) string {
+		text := ""
+		walkCanvas(compact.Badges[name], func(o fyne.CanvasObject) {
+			if t, ok := o.(*canvas.Text); ok {
+				text = t.Text
+			}
+		})
+		return text
+	}
+	// The current sprint only; a hidden column (Live) is counted too, and an
+	// empty one (Created) has no badge.
+	want := map[string]string{"In Progress": "2", "Live": "1", "No status": "1"}
+	for name, n := range want {
+		if got := badge(name); got != n {
+			t.Fatalf("%s badge = %q, want %q", name, got, n)
+		}
+	}
+	if compact.Badges["Created"] != nil {
+		t.Fatal("empty column has a badge")
+	}
+	shown := false
+	for _, obj := range test.WidgetRenderer(compact).Objects() {
+		if obj == compact.Badges["In Progress"] {
+			shown = true
+		}
+	}
+	if !shown {
+		t.Fatal("badge not drawn in the row")
+	}
+	k.Filter = "all"
+	kanban.Draw(k)
+	if got := badge("In Progress"); got != "3" {
+		t.Fatalf("all sprints: In Progress badge = %q, want 3", got)
+	}
+}
+
 func TestSprintGoldDropdownSelectionAndKeyboard(t *testing.T) {
 	ui, w, c := plannerFixture(t)
 	k := ui.Kanban

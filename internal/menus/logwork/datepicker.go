@@ -3,6 +3,7 @@ package logwork
 import (
 	"fmt"
 	"image/color"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -45,8 +46,17 @@ type WorklogDatePicker struct {
 	// unpushed entry going there are edged in gold.
 	Matches func() (place, exclude string)
 
+	// PushProbe, when set, is the entry being edited as the editor holds it
+	// now (newEntryID for one not saved yet), and the pending commits it is
+	// logging, by groupOrderKey, if any. The field and the days show where it
+	// and the rest of its issue's work stand in the push order (PushOrder).
+	PushProbe func() (entry backend.Row, logging string)
+
 	body  *fyne.Container
 	title *widget.Label
+	// order holds the chosen day's number in its issue's push order, in the
+	// Kanban count badge, beside the field: empty when it has none.
+	order *fyne.Container
 	Grid  *fyne.Container
 	Entry *widget.Entry
 
@@ -170,7 +180,8 @@ func (p *WorklogDatePicker) build() {
 	// Held, not shown: this goes into the overlay when the button asks for it.
 	p.Cal = container.NewVBox(head, p.Grid)
 
-	p.body = container.NewVBox(p.Entry)
+	p.order = container.NewStack()
+	p.body = container.NewVBox(container.NewBorder(nil, nil, nil, p.order, p.Entry))
 	p.Refresh()
 }
 
@@ -271,6 +282,7 @@ func (p *WorklogDatePicker) Refresh() {
 	}
 	planned := p.plannedByDay(items)
 	matched := p.matchedDays()
+	orders := p.showPushOrder()
 
 	t, err := time.Parse("2006-01", p.Month)
 	if err != nil {
@@ -289,7 +301,7 @@ func (p *WorklogDatePicker) Refresh() {
 	}
 	for day := 1; day <= daysIn; day++ {
 		ds := fmt.Sprintf("%s-%s", p.Month, shell.Pad2(day))
-		grid.Add(p.dayCell(ds, day, byDay[ds], drafts[ds], planned[ds], matched[ds], supportByDay[ds]))
+		grid.Add(p.dayCell(ds, day, byDay[ds], drafts[ds], planned[ds], matched[ds], orders[ds], supportByDay[ds]))
 	}
 	if p.CalendarOpen() {
 		// The blank weekday slots already occupy the grid's leading columns.
@@ -361,6 +373,71 @@ func (p *WorklogDatePicker) matchedDays() map[string]bool {
 	return out
 }
 
+// FollowIssue shows the push-order badge beside the field now that PushProbe
+// is set, and keeps it current while the issue the entry goes to is typed into
+// field.
+func (p *WorklogDatePicker) FollowIssue(field *widget.Entry) {
+	changed := field.OnChanged
+	field.OnChanged = func(text string) {
+		if changed != nil {
+			changed(text)
+		}
+		p.showPushOrder()
+	}
+	p.showPushOrder()
+}
+
+// showPushOrder puts the chosen day's push-order number beside the field and
+// returns every day's numbers for the grid.
+func (p *WorklogDatePicker) showPushOrder() map[string][]int {
+	orders, self := p.pushOrders()
+	p.order.Objects = nil
+	if self > 0 {
+		p.order.Objects = []fyne.CanvasObject{container.NewCenter(shell.CountBadge(self))}
+	}
+	p.order.Refresh()
+	return orders
+}
+
+// pushOrders is the push-order numbers (PushOrder) on each day of the month on
+// show for the issue the entry being edited goes to: saved entries on their
+// worklog date, commits not logged yet on their own day, and the entry itself
+// on the chosen day. self is its own number, 0 when it has none.
+func (p *WorklogDatePicker) pushOrders() (byDay map[string][]int, self int) {
+	byDay = map[string][]int{}
+	if p.PushProbe == nil {
+		return byDay, 0
+	}
+	probe, logging := p.PushProbe()
+	rows, err := p.ui.Store.ReadRows()
+	if err != nil {
+		return byDay, 0
+	}
+	placed, ok := withEntry(rows, probe)
+	if !ok {
+		return byDay, 0
+	}
+	// Before the fetch only the saved entries count: see pushOrderFor.
+	var pending backend.PendingResult
+	if p.ui.PendingLoaded {
+		pending = withoutGroup(p.ui.Pending, logging)
+	}
+	order := pushOrderFor(placed, pending, p.ui.PendingLoaded)
+	for _, it := range pushItems(placed, pending)[pushOrderKey(probe["issue"])] {
+		day := it.day
+		if it.row != nil {
+			day = it.row["date"]
+		}
+		if n := order[it.key]; n > 0 && strings.HasPrefix(day, p.Month) {
+			byDay[day] = append(byDay[day], n)
+		}
+	}
+	for _, numbers := range byDay {
+		sort.Ints(numbers)
+	}
+	return byDay, order.Row(probe)
+}
+
 // pickerCellMinHeight is a floor, not a size: the date, its score and what it
 // still owes, with enough room left that a day is a comfortable target for the
 // pointer.
@@ -388,7 +465,11 @@ func DayOwedLine(mins, draft int) string {
 
 // dayCell is one day in the picker: the date, what it holds against the target,
 // and the wash that says which kind of day it is.
-func (p *WorklogDatePicker) dayCell(ds string, day int, byOrg map[string]int, draft, planned int, matched bool, supportMinutes ...int) fyne.CanvasObject {
+//
+// orders are the push-order numbers of the entries on this day going to the
+// same issue as the one being edited, its own among them on the chosen day,
+// drawn in the Kanban count badge at the top left.
+func (p *WorklogDatePicker) dayCell(ds string, day int, byOrg map[string]int, draft, planned int, matched bool, orders []int, supportMinutes ...int) fyne.CanvasObject {
 	support := 0
 	if len(supportMinutes) > 0 {
 		support = supportMinutes[0]
@@ -457,6 +538,10 @@ func (p *WorklogDatePicker) dayCell(ds string, day int, byOrg map[string]int, dr
 		corner := container.NewGridWrap(fyne.NewSquareSize(theme.CaptionTextSize()+2), tick)
 		stack.Add(container.New(layout.NewCustomPaddedLayout(2, 0, 0, 2),
 			container.NewBorder(container.NewHBox(layout.NewSpacer(), corner), nil, nil, nil)))
+	}
+	if len(orders) > 0 {
+		stack.Add(container.New(layout.NewCustomPaddedLayout(2, 0, 2, 0),
+			container.NewBorder(container.NewHBox(pushOrderBadge(orders), layout.NewSpacer()), nil, nil, nil)))
 	}
 	// Under the pointer a day's edge brightens, fading in and out gently. Not
 	// gold: gold says the day is picked or already holds this issue.

@@ -159,10 +159,9 @@ func PrepareDailyReviewPush(row Row) (*DailyReviewPush, error) {
 	if len(items) == 0 {
 		return nil, GhErr("There are no PR reviews to push.")
 	}
+	// A PR list past RemarkCap is not refused: the board's Remarks keep the
+	// PRs that fit and the description lists every one (setFields).
 	body := CodeReviewBody(items)
-	if list := CodeReviewList(items); len(list) > RemarkCap {
-		return nil, GhErr("The combined PR list is %d characters; worklog remarks allow %d. Nothing was overwritten.", len(list), RemarkCap)
-	}
 	if len(body) > BodyCap {
 		return nil, GhErr("The combined PR notes are %d characters; the description allows %d. Nothing was overwritten.", len(body), BodyCap)
 	}

@@ -14,10 +14,6 @@ import (
 	"worklog/internal/shared/widgets"
 )
 
-// sprintsShown is how many upcoming sprints the sidebar lists before
-// "Show More…".
-const sprintsShown = 9
-
 // goldHeading is a sidebar heading in the logo gold.
 func goldHeading(text string) fyne.CanvasObject {
 	t := canvas.NewText(text, widgets.LogoGold)
@@ -53,6 +49,12 @@ func sprintSidebar(k *shell.KanbanUI) fyne.CanvasObject {
 			current = sprintCapsule("Previous", widgets.LogoGold)
 		}
 		count := sprintBadge(k, g.Count, g.Matches)
+		if g.Key == previous {
+			// Last sprint counts what it left undone: its Done work has its own
+			// count atop the Done column, and counting it here reads as work
+			// still outstanding.
+			count = openBadge(k, g.Key)
+		}
 		selected := (k.Filter == "current" && g.Sprint.Contains(shell.Today())) || k.Filter == "sprint" && k.Sprint == g.Key
 		motion := motionFor(k, g.Key, selected)
 		right := container.NewHBox()
@@ -87,15 +89,22 @@ func sprintSidebar(k *shell.KanbanUI) fyne.CanvasObject {
 		previous = g.Key
 		add(g)
 	}
-	// The next few sprints are listed; the rest slide out under Show More.
+	// The current sprint and the next few (Settings says how many) are listed;
+	// the rest slide out under Show More.
 	var upcoming []shell.CombinedSprint
 	for _, g := range groups {
 		if backend.AddDays(g.Sprint.StartDate, g.Sprint.Duration) > shell.Today() {
 			upcoming = append(upcoming, g)
 		}
 	}
-	for i, g := range upcoming {
-		if i == sprintsShown {
+	shown, next := backend.KanbanNextSprints(k.Ui.Cfg), 0
+	for _, g := range upcoming {
+		if g.Sprint.Contains(shell.Today()) {
+			add(g)
+			continue
+		}
+		next++
+		if next == shown+1 {
 			more := container.NewVBox()
 			into = more
 			fold := shell.NewFold(more, k.SprintsShowAll)
@@ -182,6 +191,30 @@ func sprintSidebar(k *shell.KanbanUI) fyne.CanvasObject {
 		side.Add(area)
 	}
 	return shell.HoverRows(side, hoverRows)
+}
+
+// openBadge is a sprint row's badge counting its items or, while searching,
+// its matches, less those Done: the work the sprint has left.
+func openBadge(k *shell.KanbanUI, key string) fyne.CanvasObject {
+	count, matches := 0, 0
+	for _, b := range k.Plan.Boards {
+		if !k.VisibleBoard(b) {
+			continue
+		}
+		id := b.SprintByKey(key).ID
+		if id == "" {
+			continue
+		}
+		// A card on its way to Done is drawn in Done already.
+		done := func(it backend.SprintItem) bool { return backend.IsDoneStatus(PendingStatus(k, b, it)) }
+		count += b.OpenSprintCount(id, k.VisibleItemType, done)
+		if m := k.OpenSprintMatches(b, id, k.VisibleItemType, done); m < 0 || matches < 0 {
+			matches = -1
+		} else {
+			matches += m
+		}
+	}
+	return sprintBadge(k, count, matches)
 }
 
 // sprintBadge counts a sprint's items or, while searching, its matches: "…"

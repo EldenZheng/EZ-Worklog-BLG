@@ -492,10 +492,10 @@ func Calendar(k *shell.KanbanUI) fyne.CanvasObject {
 	for _, day := range work.Days {
 		rota = rota || shell.OnSupportRota(k.Ui.Cfg, day.Logged)
 	}
-	support := widget.NewCheck(shell.SupportCheckText(false), nil)
+	support := widget.NewCheck(shell.SupportCheckText(k.Ui.Cfg, from, to), nil)
 	// Saved per week, shared with Log Work: ticked when every week shown is on,
 	// and ticking it sets every week in the shown period.
-	supportWeeks := supportDates(calendarRange(k))
+	supportWeeks := supportDates(from, to)
 	allOn := len(supportWeeks) > 0
 	for _, w := range supportWeeks {
 		allOn = allOn && SupportOn(k.Ui, w)
@@ -691,6 +691,7 @@ func plannerCardTitled(k *shell.KanbanUI, c backend.SprintCandidate, index int, 
 		grip := &PlannerResizeGrip{k: k, Key: c.Key, Index: index, Layout: size, card: card, Face: face}
 		grip.ExtendBaseWidget(grip)
 		card.Content.(*fyne.Container).Add(grip)
+		card.Grip = grip
 	}
 	card.ExtendBaseWidget(card)
 	return card

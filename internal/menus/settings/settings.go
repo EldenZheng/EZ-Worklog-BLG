@@ -42,6 +42,9 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	repos.SetPlaceHolder("exampleorg  (whole org)\nexampleorg/repository\none per line, or comma-separated")
 	sal := widget.NewEntry()
 	supportPay := widget.NewEntry()
+	newSupportPay := widget.NewEntry()
+	supportMins := widget.NewEntry()
+	newSupportMins := widget.NewEntry()
 	meetingDest := widget.NewEntry()
 	meetingDest.SetPlaceHolder("owner/repository")
 	reviewDest := widget.NewEntry()
@@ -68,6 +71,8 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	// Any number of months, typed in, rather than a few fixed choices.
 	reportRange := widget.NewEntry()
 	reportRange.SetPlaceHolder("1")
+	nextSprints := widget.NewEntry()
+	nextSprints.SetPlaceHolder(strconv.Itoa(backend.DefaultKanbanNextSprints))
 	// One board per org, one per line. Status and Report read the union of
 	// them, so work logged against a second org's project still counts.
 	projURL := widget.NewMultiLineEntry()
@@ -109,6 +114,9 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	if c.SupportSetPay != 0 {
 		supportPay.SetText(strconv.FormatFloat(c.SupportSetPay, 'f', -1, 64))
 	}
+	newSupportPay.SetText(strconv.FormatFloat(c.SupportSetPayFromNov30, 'f', -1, 64))
+	supportMins.SetText(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-29")))
+	newSupportMins.SetText(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-30")))
 	meetingDest.SetText(c.MeetingRepo)
 	reviewDest.SetText(c.BulkCodeReviewRepo)
 	boardViews.SetText(strings.Join(c.BoardViewURLs, "\n"))
@@ -121,6 +129,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		cleanup.SetText(strconv.Itoa(c.CleanupDays))
 	}
 	reportRange.SetText(strconv.Itoa(backend.FinishedReportMonths(c)))
+	nextSprints.SetText(strconv.Itoa(backend.KanbanNextSprints(c)))
 	projURL.SetText(strings.Join(backend.ProjectURLs(c), "\n"))
 	if !ui.HasCfg {
 		msg.SetText("Fill this in once to get started.")
@@ -170,7 +179,23 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		}
 		supportF, err := backend.ParsePaySetting(supportPay.Text)
 		if err != nil {
-			msg.SetText("Support payment: " + err.Error())
+			msg.SetText("Support payment before 30 Nov 2026: " + err.Error())
+			return
+		}
+		newSupportF, err := backend.ParsePaySetting(newSupportPay.Text)
+		if err != nil {
+			msg.SetText("Support payment from 30 Nov 2026: " + err.Error())
+			return
+		}
+		const minutesPerDay = 24 * 60
+		oldMinutes, err := strconv.Atoi(strings.TrimSpace(supportMins.Text))
+		if err != nil || oldMinutes < 1 || oldMinutes > minutesPerDay {
+			msg.SetText("Enter 1 to 1440 whole minutes for weekday support before 30 Nov 2026.")
+			return
+		}
+		newMinutes, err := strconv.Atoi(strings.TrimSpace(newSupportMins.Text))
+		if err != nil || newMinutes < 1 || newMinutes > minutesPerDay {
+			msg.SetText("Enter 1 to 1440 whole minutes for weekday support from 30 Nov 2026.")
 			return
 		}
 		for _, field := range []struct{ name, value string }{
@@ -215,6 +240,15 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 			}
 			reportN = n
 		}
+		nextN := backend.DefaultKanbanNextSprints
+		if text := strings.TrimSpace(nextSprints.Text); text != "" {
+			n, err := strconv.Atoi(text)
+			if err != nil || n < 1 || n > backend.MaxKanbanNextSprints {
+				msg.SetText(fmt.Sprintf("Next sprints shown: enter a number from 1 to %d.", backend.MaxKanbanNextSprints))
+				return
+			}
+			nextN = n
+		}
 		var repoList []string
 		for _, x := range strings.FieldsFunc(repos.Text, func(r rune) bool {
 			return r == '\n' || r == '\r' || r == ','
@@ -236,6 +270,9 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		}
 		newCfg.BaseSalary = salF
 		newCfg.SupportSetPay = supportF
+		newCfg.SupportSetPayFromNov30 = newSupportF
+		newCfg.WeekdaySupportMins = oldMinutes
+		newCfg.WeekdayMinsFromNov30 = newMinutes
 		newCfg.MeetingRepo = strings.TrimSpace(meetingDest.Text)
 		newCfg.BulkCodeReviewRepo = strings.TrimSpace(reviewDest.Text)
 		newCfg.BoardViewURLs = views
@@ -264,6 +301,11 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		newCfg.ReportMonths = 0
 		if reportN > 1 {
 			newCfg.ReportMonths = reportN
+		}
+		// The default is saved as nothing, so a later default reaches it.
+		newCfg.KanbanNextSprints = 0
+		if nextN != backend.DefaultKanbanNextSprints {
+			newCfg.KanbanNextSprints = nextN
 		}
 		// First line stays the main board so an older build of this app, and
 		// anything reading project_url, still finds the one it expects.
@@ -442,8 +484,13 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 			shell.LabeledHint("Display in", "Also show pay in this currency. Untick to hide the conversion.",
 				container.NewBorder(nil, nil, shell.GoldChoice(showDisp), nil, outlined(disp))),
 		),
-		shell.LabeledHint("Support payment per set", "Paid per seven qualifying support issues, in the salary currency. Blank means unset.", supportPay),
 	)
+	salarySection.Add(container.NewVBox(pairRows([]fyne.CanvasObject{
+		shell.LabeledHint("Weekend support from 30 Nov 2026", "Payment per set of seven issues in the salary currency. Defaults to 400.", newSupportPay),
+		shell.LabeledHint("Weekday support from 30 Nov 2026", "Minutes per shift for worklog previews. Defaults to 270.", newSupportMins),
+		shell.LabeledHint("Weekend support before 30 Nov 2026", "Payment per set completed before this date.", supportPay),
+		shell.LabeledHint("Weekday support before 30 Nov 2026", "Minutes per shift for earlier worklog previews. Defaults to 180.", supportMins),
+	})...))
 	worklogFields := []fyne.CanvasObject{
 		shell.LabeledHint("Look back", "Days back the commit sweep scans for unlogged work.", back),
 		shell.LabeledHint("Push minutes to", "Which Worklog field a push fills with its minutes: Worklog Reported(mins), Worklog Approved(mins), or both.", pushMinutes),
@@ -454,8 +501,12 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		settingsTitle("Projects"),
 		shell.LabeledHint("Finished report range (months)", "How many months the finished report shows at a time. Its month opens every week since the start.", reportRange),
 	)
+	kanbanSection := container.NewVBox(
+		settingsTitle("Kanban"),
+		shell.LabeledHint("Next sprints shown", "How many sprints after the current one the sprint list shows. The rest wait under Show More.", nextSprints),
+	)
 	worklogSection := container.NewVBox(append([]fyne.CanvasObject{settingsTitle("Worklog")},
-		pairRows(worklogFields, projectsSection)...)...)
+		pairRows(worklogFields, projectsSection, kanbanSection)...)...)
 
 	mainInner := container.NewVBox(
 		sourcesSection,
@@ -497,10 +548,11 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 }
 
 // pairRows lays fields two to a row, each row as tall as its taller field.
-// last follows them: beside the odd field out, or at the start of a row of
-// its own when the fields pair up evenly.
-func pairRows(fields []fyne.CanvasObject, last fyne.CanvasObject) []fyne.CanvasObject {
-	cells := append(append([]fyne.CanvasObject(nil), fields...), last)
+// last follows them, paired on in the same way: the first beside the odd
+// field out, or at the start of a row of its own when the fields pair up
+// evenly.
+func pairRows(fields []fyne.CanvasObject, last ...fyne.CanvasObject) []fyne.CanvasObject {
+	cells := append(append([]fyne.CanvasObject(nil), fields...), last...)
 	var rows []fyne.CanvasObject
 	for i := 0; i < len(cells); i += 2 {
 		right := fyne.CanvasObject(layout.NewSpacer())

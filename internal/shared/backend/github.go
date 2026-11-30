@@ -123,9 +123,12 @@ func ParseCommitIssue(message, fallbackRepo string) (ref string, guessed bool) {
 // Commit is one scraped commit. Message is the first line (for display);
 // Full is the complete multi-line commit message (used for remarks).
 type Commit struct {
-	Sha     string `json:"sha"`
-	Repo    string `json:"repo"`
-	Date    string `json:"date"`
+	Sha  string `json:"sha"`
+	Repo string `json:"repo"`
+	Date string `json:"date"`
+	// Time is the author timestamp as read, RFC 3339: Date is only its day,
+	// and commits on one day still go to GitHub in order.
+	Time    string `json:"time,omitempty"`
 	Message string `json:"message"`
 	Full    string `json:"full"`
 	Issue   string `json:"issue"`
@@ -161,6 +164,9 @@ type PendingResult struct {
 	// Local holds every commit only on this machine, logged ones too, by
 	// CommitRef.Key, so saved entries of them can say they wait for a push.
 	Local map[string]bool `json:"local,omitempty"`
+	// Times is every fetched commit's author timestamp, logged ones too, by
+	// CommitTimeKey, so saved entries can be put in commit order.
+	Times map[string]string `json:"times,omitempty"`
 }
 
 // commitJQ shapes each commit into a compact JSON object; we decode it in Go
@@ -248,7 +254,7 @@ func repoCommits(repo, ref, author, since, until string) ([]Commit, string) {
 		}
 		issue, guessed := ParseCommitIssue(c.Message, repo)
 		got = append(got, Commit{
-			Sha: c.Sha, Repo: repo, Date: CommitWorkDate(c.Date),
+			Sha: c.Sha, Repo: repo, Date: CommitWorkDate(c.Date), Time: c.Date,
 			Message: first, Full: c.Message, Issue: issue, IssueGuessed: guessed, Branch: ref,
 		})
 	}
@@ -831,7 +837,7 @@ func searchCommits(org, author, sinceDate, untilDate string) ([]Commit, string) 
 		}
 		issue, guessed := ParseCommitIssue(c.Message, c.Repo)
 		got = append(got, Commit{
-			Sha: c.Sha, Repo: c.Repo, Date: CommitWorkDate(c.Date),
+			Sha: c.Sha, Repo: c.Repo, Date: CommitWorkDate(c.Date), Time: c.Date,
 			Message: first, Full: c.Message, Issue: issue, IssueGuessed: guessed,
 		})
 	}
@@ -1214,7 +1220,7 @@ func (s *Store) FetchPending(cfg Config, progress ...func(FetchProgress)) (Pendi
 	}
 	return PendingResult{
 		Groups: groups, Errors: errs, Count: live,
-		Range: []string{sinceDate, untilDate}, Local: localKeys(commits),
+		Range: []string{sinceDate, untilDate}, Local: localKeys(commits), Times: commitTimes(commits),
 	}, nil
 }
 
@@ -1665,10 +1671,9 @@ func IsMergeCommit(c Commit) bool {
 // support set. Its payment rate comes from local settings.
 const SupportSetSize = 7
 
-// WeekendSupportIssues counts the unique qualifying issues in a run of
-// worklogs. An issue worked over two days is one issue, not two.
-func WeekendSupportIssues(items []WorklogItem) (qualifying int) {
-	seen := map[string]bool{}
+// weekendSupportIssueDates takes the first work date of each qualifying issue.
+func weekendSupportIssueDates(items []WorklogItem) map[string]string {
+	dates := map[string]string{}
 	for _, it := range items {
 		title, key := it.Title, it.URL
 		if !strings.Contains(strings.ToLower(title), "weekend support") &&
@@ -1681,13 +1686,47 @@ func WeekendSupportIssues(items []WorklogItem) (qualifying int) {
 		if key == "" {
 			key = strings.ToLower(strings.TrimSpace(title))
 		}
-		if key == "" || seen[key] {
+		if first, seen := dates[key]; !seen || it.Date < first {
+			dates[key] = it.Date
+		}
+	}
+	return dates
+}
+
+type WeekendSupportPayment struct {
+	CarriedIn, Issues, Sets int
+	Bonus                   float64
+	HasUnpricedSet          bool
+}
+
+// WeekendSupportForPeriod pays each set at the rate on its seventh issue.
+func WeekendSupportForPeriod(cfg Config, runUp, items []WorklogItem) WeekendSupportPayment {
+	prior := weekendSupportIssueDates(runUp)
+	payment := WeekendSupportPayment{CarriedIn: len(prior) % SupportSetSize}
+	olderIssues := 0
+	for key, date := range weekendSupportIssueDates(items) {
+		if _, alreadyCounted := prior[key]; alreadyCounted {
 			continue
 		}
-		seen[key] = true
-		qualifying++
+		payment.Issues++
+		if date < supportChangeDate {
+			olderIssues++
+		}
 	}
-	return qualifying
+	olderSets, olderBonus := WeekendSupportBonus(payment.CarriedIn, olderIssues, cfg.SupportSetPay)
+	carry := (payment.CarriedIn + olderIssues) % SupportSetSize
+	newerSets, newerBonus := WeekendSupportBonus(carry, payment.Issues-olderIssues, cfg.SupportSetPayFromNov30)
+	payment.Sets = olderSets + newerSets
+	payment.Bonus = olderBonus + newerBonus
+	payment.HasUnpricedSet = (olderSets > 0 && olderBonus == 0) || (newerSets > 0 && newerBonus == 0)
+	return payment
+}
+
+func (cfg Config) SupportSetPayOn(date string) float64 {
+	if date < supportChangeDate {
+		return cfg.SupportSetPay
+	}
+	return cfg.SupportSetPayFromNov30
 }
 
 // WeekendSupportBonus works out what a period owes for weekend support, given
@@ -1971,9 +2010,7 @@ func findField(fields []field, musts ...string) *field {
 // A Worklog column taken off the board (current and ZZZ (DEPRECATED) both)
 // is not a failure: the push writes the rest and says the column is gone.
 func setFields(projectID, itemID string, fields []field, wdate, owner string, mins int, remarks string) (done, missing, gone []string) {
-	if len(remarks) > RemarkCap {
-		remarks = remarks[:RemarkCap]
-	}
+	remarks = CapRemarks(remarks)
 	// Worklog Date and Worklog Owner are still filled under the SOP, for now,
 	// beside the Worklog's own creation date and assignee.
 	type plan struct {
@@ -2261,8 +2298,8 @@ func lastLine(s string) string {
 // so the sub-issue is named for what it is on the board.
 //
 // issueBody is the sub-issue's description when it differs from the remarks.
-// Empty means the remarks are the description too, cut to remarkCap as they
-// always were.
+// Empty means the remarks are the description too, whole; the board's Remarks
+// field gets as many of their lines as fit RemarkCap.
 //
 // The variadic progress callbacks receive fetchProgress events at each named
 // step, so a push spinner can render "Creating sub-issue — 40%" instead of
@@ -2295,15 +2332,14 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 	var proj *project
 	resultURL := issue.URL
 
+	// The description takes the whole text: only the board's Remarks field
+	// stops at RemarkCap (setFields).
 	body := remarks
-	if len(body) > RemarkCap {
-		body = body[:RemarkCap]
-	}
 	if strings.TrimSpace(issueBody) != "" {
 		body = issueBody
-		if len(body) > BodyCap {
-			body = body[:BodyCap]
-		}
+	}
+	if len(body) > BodyCap {
+		body = strings.ToValidUTF8(body[:BodyCap], "")
 	}
 
 	if mode == "subissue" {

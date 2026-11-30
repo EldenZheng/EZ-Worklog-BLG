@@ -26,6 +26,22 @@ func KanbanSources(cfg Config) []KanbanSource {
 	return out
 }
 
+// DefaultKanbanNextSprints and MaxKanbanNextSprints bound how many sprints
+// after the current one Kanban's sidebar lists before Show More.
+const (
+	DefaultKanbanNextSprints = 6
+	MaxKanbanNextSprints     = 52
+)
+
+// KanbanNextSprints is how many sprints after the current one Kanban's
+// sidebar lists before Show More.
+func KanbanNextSprints(cfg Config) int {
+	if cfg.KanbanNextSprints < 1 {
+		return DefaultKanbanNextSprints
+	}
+	return min(cfg.KanbanNextSprints, MaxKanbanNextSprints)
+}
+
 func ValidateKanbanSources(sources []KanbanSource) error {
 	for i, s := range sources {
 		u, e := url.Parse(s.URL)

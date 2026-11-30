@@ -80,7 +80,7 @@ type ChartDay struct {
 	Total   int
 	Draft   int
 	Planned int
-	Support int // weekday +180m placeholder, separate from saved drafts
+	Support int // weekday support placeholder, separate from saved drafts
 }
 
 func NewDayChart(cfg backend.Config, days []ChartDay, goal int) *DayChart {
@@ -445,7 +445,7 @@ func chartWithReadout(ui *shell.UI, days []ChartDay, fromDate, toDate string) (f
 	}
 	for _, d := range days {
 		if d.Support > 0 {
-			idle += " Turquoise is weekday support (+180 min, display only)."
+			idle += " Turquoise is weekday support (display only)."
 			break
 		}
 	}

@@ -63,6 +63,19 @@ func (k *KanbanUI) SprintMatches(b backend.SprintBoard, id string, counted func(
 	return n
 }
 
+// OpenSprintMatches is SprintMatches less the Done matches, done saying which
+// items on the board count as Done; -1 likewise while GitHub counts.
+func (k *KanbanUI) OpenSprintMatches(b backend.SprintBoard, id string, counted, done func(backend.SprintItem) bool) int {
+	n := k.SprintMatches(b, id, func(it backend.SprintItem) bool { return !done(it) && (counted == nil || counted(it)) })
+	if n < 0 {
+		return n
+	}
+	if !b.SprintLoaded(id) {
+		n -= b.SearchDoneCounts[id]
+	}
+	return max(n, 0)
+}
+
 // SearchCountPause is how long a search stands unchanged before GitHub is
 // asked to count its matches: long enough that typing a phrase sends one
 // request, not one per word. Tests set it to 0 to ask at once.
@@ -115,10 +128,11 @@ func (k *KanbanUI) EnsureSearchCounts() {
 	}
 	k.searchAsked = asked
 	results := make([]map[string]int, len(boards))
+	done := make([]map[string]int, len(boards))
 	k.Ui.Async(func() error {
 		for i, b := range boards {
-			if counts, err := backend.SearchSprintCounts(b, query); err == nil {
-				results[i] = counts
+			if counts, finished, err := backend.SearchSprintCounts(b, query); err == nil {
+				results[i], done[i] = counts, finished
 			}
 		}
 		return nil
@@ -133,7 +147,7 @@ func (k *KanbanUI) EnsureSearchCounts() {
 			}
 			for j := range k.Plan.Boards {
 				if backend.SameSprintProject(k.Plan.Boards[j].URL, b.URL) {
-					k.Plan.Boards[j].SearchCounts, k.Plan.Boards[j].SearchFor = results[i], query
+					k.Plan.Boards[j].SearchCounts, k.Plan.Boards[j].SearchDoneCounts, k.Plan.Boards[j].SearchFor = results[i], done[i], query
 					changed = true
 				}
 			}

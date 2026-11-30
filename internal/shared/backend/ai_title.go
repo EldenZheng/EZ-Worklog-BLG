@@ -25,8 +25,12 @@ type TitleCLI struct {
 // npm-installed CLI is a .cmd shim on Windows, and cmd.exe mangles arguments
 // that span lines.
 var TitleCLIs = []TitleCLI{
-	// Not saved as a session: a suggestion is never resumed.
-	{Command: "claude", Label: "Claude Code", args: []string{"-p", "--no-session-persistence"}},
+	// Not saved as a session: a suggestion is never resumed. A plain "-p"
+	// starts every MCP server, plugin and hook the user has set up, which
+	// took a long remarks summary past the timeout; this needs none of them,
+	// no tools, and little effort (about a third of the time).
+	{Command: "claude", Label: "Claude Code", args: []string{"-p", "--no-session-persistence",
+		"--strict-mcp-config", "--tools", "", "--effort", "low"}},
 	{Command: "codex", Label: "Codex", args: []string{"exec", "--skip-git-repo-check", "-"}},
 	{Command: "gemini", Label: "Gemini CLI", args: nil},
 }
@@ -74,20 +78,35 @@ func TitlePrompt(kind, issueTitle, remarks string) string {
 	return b.String()
 }
 
+// optionalCLIFlags are flags only there to make an answer quicker or tidier,
+// each with how many values follow it. A version too old for one of them is
+// asked again without any.
+var optionalCLIFlags = map[string]int{
+	"--no-session-persistence": 0, "--strict-mcp-config": 0, "--tools": 1, "--effort": 1,
+}
+
 // runTitleCLI runs the assistant; a variable so tests can stand in for it.
-// A version too old for one of its flags is asked again without that flag.
+// A version that refuses one of the optional flags is asked again without
+// them.
 var runTitleCLI = func(ctx context.Context, cli TitleCLI, prompt string) (string, error) {
 	out, err := runCLIOnce(ctx, cli, cli.args, prompt)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unknown option") {
-		var plain []string
-		for _, a := range cli.args {
-			if a != "--no-session-persistence" {
-				plain = append(plain, a)
-			}
-		}
-		return runCLIOnce(ctx, cli, plain, prompt)
+	if err != nil && ctx.Err() == nil && strings.Contains(strings.ToLower(err.Error()), "option") {
+		return runCLIOnce(ctx, cli, plainCLIArgs(cli.args), prompt)
 	}
 	return out, err
+}
+
+// plainCLIArgs is args without optionalCLIFlags and their values.
+func plainCLIArgs(args []string) []string {
+	var plain []string
+	for i := 0; i < len(args); i++ {
+		if n, ok := optionalCLIFlags[args[i]]; ok {
+			i += n
+			continue
+		}
+		plain = append(plain, args[i])
+	}
+	return plain
 }
 
 // runCLIOnce runs the assistant with args, the prompt on stdin. Nothing is

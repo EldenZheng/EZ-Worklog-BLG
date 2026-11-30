@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+
 	"worklog/internal/menus/kanban"
 	"worklog/internal/shared/backend"
 )
@@ -99,8 +102,13 @@ func TestKanbanFetchIncludesClosedDoneFromCurrentAndPreviousSprints(t *testing.T
 	}
 	done, total := 0, backend.SprintBoardSteps
 	got, err := backend.FetchSprintBoardTracked(b.URL, b.Filter, func(d, more int) { done += d; total += more })
-	if err != nil || len(got.Items) != 4 || len(filters) != 3 || done != total {
+	if err != nil || len(got.Items) != 3 || len(filters) != 3 || done != total {
 		t.Fatalf("history fetch: err=%v items=%+v filters=%v progress=%d/%d", err, got.Items, filters, done, total)
+	}
+	for _, it := range got.Items {
+		if it.ID == "older-done" {
+			t.Fatal("Done work from sprints before the previous one should stay hidden")
+		}
 	}
 	ui, _, _ := plannerFixture(t)
 	k := ui.Kanban
@@ -118,6 +126,63 @@ func TestKanbanFetchIncludesClosedDoneFromCurrentAndPreviousSprints(t *testing.T
 	}
 	if !found {
 		t.Fatal("previous sprint sidebar count must include open and Done work")
+	}
+}
+
+// rowBadge is the number in the badge beside a sprint row's capsule
+// ("Current", "Previous").
+func rowBadge(t *testing.T, root fyne.CanvasObject, capsule string) string {
+	t.Helper()
+	found := ""
+	everything(root, func(o fyne.CanvasObject) {
+		if _, ok := o.(*fyne.Container); !ok || found != "" {
+			return
+		}
+		var texts []string
+		everything(o, func(inner fyne.CanvasObject) {
+			if text, ok := inner.(*canvas.Text); ok && text.Text != "" {
+				texts = append(texts, text.Text)
+			}
+		})
+		if len(texts) == 2 && texts[0] == capsule {
+			found = texts[1]
+		}
+	})
+	if found == "" {
+		t.Fatalf("no %s row badge in the sidebar", capsule)
+	}
+	return found
+}
+
+// Last sprint's badge counts what it left undone; its Done work has its own
+// count atop the Done column. The current sprint still counts all its work.
+func TestPreviousSprintBadgeLeavesDoneOut(t *testing.T) {
+	b := doneHistoryBoard()
+	b.Items = []backend.SprintItem{
+		{ID: "left", Status: "Created", SprintID: "previous"},
+		{ID: "done-1", Status: "Done", SprintID: "previous", Closed: true},
+		{ID: "done-2", Status: "Done", SprintID: "previous", Closed: true},
+		{ID: "now-open", Status: "Created", SprintID: "current"},
+		{ID: "now-done", Status: "Done", SprintID: "current"},
+	}
+	k := longBoardUI(t, 0)
+	k.Plan.Boards = []backend.SprintBoard{b}
+	k.Loaded = true
+	kanban.Draw(k)
+	if got := rowBadge(t, k.Body, "Previous"); got != "1" {
+		t.Fatalf("previous sprint badge should count its 1 undone item, got %s", got)
+	}
+	if got := rowBadge(t, k.Body, "Current"); got != "2" {
+		t.Fatalf("current sprint badge should count Done work too, got %s", got)
+	}
+	// Before last sprint is fetched, GitHub's count less its Done count.
+	b.Items = nil
+	b.Loaded = map[string]bool{"current": true}
+	b.Counts = map[string]int{"previous": 5}
+	b.DoneCounts = map[string]int{"previous": 3}
+	done := func(it backend.SprintItem) bool { return backend.IsDoneStatus(it.Status) }
+	if n := b.OpenSprintCount("previous", nil, done); n != 2 {
+		t.Fatalf("an unfetched sprint should count 5 less 3 Done, got %d", n)
 	}
 }
 

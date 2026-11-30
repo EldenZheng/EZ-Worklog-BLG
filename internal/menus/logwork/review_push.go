@@ -19,8 +19,17 @@ var errReviewPushCancelled = errors.New("code review was not combined; the entry
 // The confirmation is on the UI thread; GitHub reads and writes stay off it.
 //
 // done gets the pull requests the push made ready, so the push's own result
-// can offer them rather than a second popup turning up after it.
+// can offer them rather than a second popup turning up after it. An entry with
+// an earlier one on its issue still waiting asks first (confirmPushOrder);
+// held back, done gets errPushOrderCancelled.
 func pushSavedEntry(ui *shell.UI, r backend.Row, done func(backend.Row, backend.PushResult, []backend.PullRequestPlan, error)) {
+	confirmPushOrder(ui, r, func() { pushSavedEntryNow(ui, r, done) }, func() {
+		done(r, backend.PushResult{}, nil, errPushOrderCancelled)
+	})
+}
+
+// pushSavedEntryNow is pushSavedEntry once the push order is settled.
+func pushSavedEntryNow(ui *shell.UI, r backend.Row, done func(backend.Row, backend.PushResult, []backend.PullRequestPlan, error)) {
 	progress, stop := ui.PushSpinner("Pushing to GitHub...")
 	var res backend.PushResult
 	var plan *backend.DailyReviewPush

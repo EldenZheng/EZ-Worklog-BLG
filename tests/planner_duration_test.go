@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 
 	"worklog/internal/menus/sprintcalendar"
@@ -153,5 +154,34 @@ func TestSprintDurationRulerFollowsResizeAndUsesMinuteLabels(t *testing.T) {
 	saved, err := ui.Store.LoadSprintPlan()
 	if err != nil || saved.Tasks[c.Key].Blocks[0].Minutes != 30 || k.Plan.Boards[0].Items[0].Effort != 90 {
 		t.Fatal("resize must persist locally and preserve GitHub effort", err)
+	}
+}
+
+// A press on a block's bottom edge must leave the card drawn: the press
+// animation hides the card's content, the resize grip with it, and the drag
+// then went to the card and moved the block instead of resizing it.
+func TestSprintBlockEdgePressKeepsResizeGrip(t *testing.T) {
+	ui, _, c := plannerFixture(t)
+	k := ui.Kanban
+	k.Plan.Tasks[c.Key] = backend.SprintTask{Blocks: []backend.PlanBlock{{Date: c.Sprint.StartDate, Start: 540, Minutes: 60}}}
+	card := sprintcalendar.PlannerCard(k, c, 0).(*shell.PlannerDragCard)
+	if card.Grip == nil {
+		t.Fatal("timed block has no resize grip on its card")
+	}
+	card.Resize(card.MinSize())
+	edge := card.Grip.Position().Add(fyne.NewPos(card.Grip.Size().Width/2, card.Grip.Size().Height/2))
+	down := &desktop.MouseEvent{Button: desktop.MouseButtonPrimary}
+	down.Position = edge
+	if !card.OnGrip(down) {
+		t.Fatal("bottom edge not recognised as the resize grip")
+	}
+	card.MouseDown(down)
+	if card.Cursor() != desktop.PointerCursor || !card.Content.Visible() || !card.Grip.Visible() {
+		t.Fatal("pressing the resize edge pressed the card and hid the grip")
+	}
+	card.MouseUp(down)
+	down.Position = fyne.NewPos(card.Size().Width/2, 4)
+	if card.OnGrip(down) {
+		t.Fatal("top of the block taken for the resize edge")
 	}
 }

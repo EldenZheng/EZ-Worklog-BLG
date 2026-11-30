@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,9 +164,13 @@ func TestSOPWorklogsReadByCreationDayAndMinutesField(t *testing.T) {
 		items[0].Owner != "team-alex" || items[0].Remarks != "did things" || items[0].ParentURL != "https://github.com/o/r/issues/1" {
 		t.Fatalf("items = %+v", items)
 	}
-	if len(queries) != 1 || !strings.Contains(queries[0], "type:Worklog") || !strings.Contains(queries[0], "assignee:@me") ||
-		!strings.Contains(queries[0], "created:2026-11-22..2026-11-26") {
-		t.Fatalf("query = %v", queries)
+	const search = "is:issue type:Worklog assignee:@me created:"
+	want := []string{search + "2026-11-22..2026-11-26"}
+	if today := shell.Today(); today > "2026-11-26" {
+		want = append(want, search+"2026-11-27.."+today+` in:body "Logged for"`)
+	}
+	if !slices.Equal(queries, want) {
+		t.Fatalf("queries = %v, want %v", queries, want)
 	}
 }
 

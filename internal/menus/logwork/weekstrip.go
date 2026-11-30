@@ -149,7 +149,10 @@ func DrawWeekStrip(ui *shell.UI) {
 	// Everything still on this machine, whatever week it was filed under: the
 	// entries that can be dragged are the ones drawn hollow on their day.
 	localByDay := map[string][]backend.Row{}
+	var order PushOrder
 	if rows, err := ui.Store.ReadRows(); err == nil {
+		// Numbered before the filters, as Saved locally is: see PushOrder.
+		order = shownPushOrder(ui, rows)
 		for _, r := range ui.ShownRows(rows) {
 			if !ui.RowMatchesSearch(r) {
 				continue
@@ -256,7 +259,7 @@ func DrawWeekStrip(ui *shell.UI) {
 			first := max(0, left-weekArriveEach+cardFirst)
 			enter = func(n int) time.Duration { return first + time.Duration(min(n, 12))*cardArriveStep }
 		}
-		col := weekColumn(ui, ds, byDay[ds], localByDay[ds], enter)
+		col := weekColumn(ui, ds, byDay[ds], localByDay[ds], order, enter)
 		ui.WeekCols[ds] = col
 		columns = append(columns, col)
 		dayCols = append(dayCols, col)
@@ -550,12 +553,12 @@ const (
 
 // WeekColumn is one day of the week strip.
 func WeekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []backend.Row) *shell.DayColumn {
-	return weekColumn(ui, ds, items, local, nil)
+	return weekColumn(ui, ds, items, local, nil, nil)
 }
 
 // weekColumn is WeekColumn whose cards, when enter is set, each wipe in after
-// enter(their place in the day).
-func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []backend.Row, enter func(n int) time.Duration) *shell.DayColumn {
+// enter(their place in the day). Cards wear their place in order.
+func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []backend.Row, order PushOrder, enter func(n int) time.Duration) *shell.DayColumn {
 	t, _ := time.Parse("2006-01-02", ds)
 	byOrg := shell.MinutesByOrg(items)
 	mins := 0
@@ -657,7 +660,7 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	var body []fyne.CanvasObject
 	for _, r := range drafts {
 		refresh := func() { DrawRecent(ui) }
-		area := dayRowCard(ui, r, refresh, dup[r["id"]])
+		area := dayRowCard(ui, r, refresh, dup[r["id"]], order.Row(r))
 		area.SetHoverParent(func(bool) {
 			if ui.DragRow == nil {
 				MarkDropTargets(ui)
@@ -728,12 +731,13 @@ func DayScoreLine(mins int) string {
 // carries the same three actions in the same row as the tile in the list, so
 // the two read as the same card wherever it happens to be standing.
 func DayRowCard(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
-	return dayRowCard(ui, r, refresh, false)
+	return dayRowCard(ui, r, refresh, false, 0)
 }
 
 // dayRowCard is DayRowCard, tagged when another entry on the same day goes to
-// the same issue (or is another bulk review).
-func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool) *shell.HoverArea {
+// the same issue (or is another bulk review), and numbered with its place in
+// its issue's push order when pushOrder is not 0.
+func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOrder int) *shell.HoverArea {
 	accent := shell.RowAccentColor(ui.Cfg, r)
 	title := widget.NewLabelWithStyle(weekRowTitle(ui, r),
 		fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
@@ -778,7 +782,7 @@ func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool) *sh
 	del := shell.NewFadeIconButton(theme.DeleteIcon(), func() { ConfirmDelete(ui, r, refresh) })
 	fade := shell.NewFader(del)
 	actionItems = append(actionItems, fade.View)
-	body := container.NewVBox(title, mins, whereLine, container.New(&cardActionsLayout{}, actionItems...))
+	body := container.NewVBox(withPushOrder(title, pushOrder), mins, whereLine, container.New(&cardActionsLayout{}, actionItems...))
 
 	area := shell.HoverBubble(accent, body)
 	del.SetHoverParent(area.Bubble().ChildHover) // the card stays lit while on its Delete
@@ -1128,9 +1132,8 @@ func (t *DragTile) DragEnd() {
 	moveRowToDay(t.ui, t.Row, day)
 }
 
-// weekSupportControl is the "+180 min weekday support" checkbox, swapped for a
-// bold gold "Support Week" when the rota puts the user on support that week
-// (the +180 then goes on by itself, so there is nothing to tick). It is built
+// weekSupportControl is the weekday support checkbox, swapped for a turquoise
+// "Support Week" when the rota puts the user on support that week. It is built
 // once and kept, like Log Work's other checkboxes, and only re-synced to the
 // week on each redraw. A fresh checkbox per redraw drew fine but never got the
 // mouse, so it could not be ticked.
@@ -1139,8 +1142,9 @@ func (t *DragTile) DragEnd() {
 // its own week (support-weeks.json) until that week's Friday passes.
 func weekSupportControl(ui *shell.UI, rota bool) fyne.CanvasObject {
 	on := shell.Hooks.SupportOn(ui, ui.WeekStart)
+	text := shell.SupportCheckText(ui.Cfg, ui.WeekStart, backend.AddDays(ui.WeekStart, 4))
 	if ui.WeekSupport == nil {
-		ui.WeekSupport = widget.NewCheck(shell.SupportCheckText(false), nil)
+		ui.WeekSupport = widget.NewCheck(text, nil)
 		// Seeded before the handler is attached: SetChecked fires OnChanged.
 		ui.WeekSupport.SetChecked(on)
 		ui.WeekSupport.OnChanged = func(on bool) {
@@ -1149,6 +1153,9 @@ func weekSupportControl(ui *shell.UI, rota bool) fyne.CanvasObject {
 		}
 		ui.WeekSupportView = shell.SupportChoice(ui.WeekSupport, rota)
 		return ui.WeekSupportView.View
+	}
+	if ui.WeekSupport.Text != text {
+		ui.WeekSupport.SetText(text)
 	}
 	ui.WeekSupportView.Set(rota)
 	if ui.WeekSupport.Checked != on {

@@ -79,7 +79,7 @@ func unpushedCommits(dir, repo, since, until string) []Commit {
 		}
 		issue, guessed := ParseCommitIssue(full, repo)
 		got = append(got, Commit{
-			Sha: Short(f[0]), Repo: repo, Date: CommitWorkDate(f[2]),
+			Sha: Short(f[0]), Repo: repo, Date: CommitWorkDate(f[2]), Time: f[2],
 			Message: first, Full: full, Issue: issue, IssueGuessed: guessed,
 			Branch: strings.TrimPrefix(f[1], "refs/heads/"), Local: true,
 		})
@@ -102,6 +102,23 @@ func mergeLocal(commits, local []Commit) []Commit {
 		}
 	}
 	return commits
+}
+
+// CommitTimeKey is how PendingResult.Times files a commit: its repo and short
+// sha, whatever length the sha was given in.
+func CommitTimeKey(repo, sha string) string {
+	return CommitRef{Repo: repo, Sha: Short(strings.TrimSpace(sha))}.Key()
+}
+
+// commitTimes is every commit's author timestamp by CommitTimeKey.
+func commitTimes(commits []Commit) map[string]string {
+	times := map[string]string{}
+	for _, c := range commits {
+		if c.Time != "" {
+			times[CommitTimeKey(c.Repo, c.Sha)] = c.Time
+		}
+	}
+	return times
 }
 
 // localKeys is the set of commits only on this machine, for tagging the saved

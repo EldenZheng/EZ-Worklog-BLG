@@ -71,7 +71,7 @@ does not tell you whether its minutes have been pushed.
 | **Purple Meeting, Bulk Review or Independent bubble** | These entry types create their own issue on push. Their purple styling stays after an issue reference is assigned. A regular Worklog or single Code Review follows its parent issue's organisation colour. |
 | **Purple outlined `Code review` badge** | A single Code Review entry, distinguished from ordinary development work. This badge describes the kind of work. |
 | **Maroon outlined `Missing Meeting Recording` badge** | A meeting without a recording link. The link is optional: the badge is a reminder and does not block saving or pushing. |
-| **Turquoise checkbox, `Support Week`, `180m support` or bar segment** | The **+180 min weekday support** preview described below. This is a fixed support colour, separate from organisation colours and local draft yellow. |
+| **Turquoise checkbox, `Support Week` or bar segment** | Previews one weekday support shift on each eligible day. |
 | **Blue weekend-support controls / bonus tile** | **Weekend** support slate creation and the earned support bonus on Report. This is separate from the turquoise weekday preview. |
 | **Green day background** | The daily target is **480 minutes / 8 hours**. Stronger green means GitHub already holds the target; paler green means the day reaches it when pending drafts, support or plans are included. A yellow short-day warning means some time is logged but the target is still short. |
 | **Light blue date during planning** | A possible drop date within the issue's sprint with enough free time. Gold marks the hovered destination and today's outline. |
@@ -97,14 +97,15 @@ create or move local plans. In Projects, clicking a figure opens its issues as
 bubbles with a GitHub title link, status/priority, repository/sprint, assignees
 and issue age. Hovering brightens a bubble; it does not change its state.
 
-### Weekday support: what the +180 checkbox does
+### Weekday support shifts
 
 ![Toggle weekday support: turquoise support segments appear on weekdays, then disappear when unticked](docs/weekday-support.gif)
 
-**+180 min weekday support (display only)** previews a **3-hour shift on each
-weekday**. For example, **300 minutes logged + 180 support = 480 minutes** in the
-projected reading. The logged amount remains 300 until you actually log and push
-that support work.
+By default, from **30 November 2026** the weekday support checkbox previews **270 minutes**
+per eligible weekday. Both rota slots, **9:00 am–1:30 pm** and **1:30 pm–6:00 pm**,
+last 4 hours 30 minutes. For example, 210 logged minutes plus one shift projects
+480 minutes for the day. Earlier weekdays default to 180 minutes. Both shift
+lengths are editable in **Settings > Salary**, beside the weekend support rates.
 
 - The control appears in Log Work, Log List and Sprint Calendar. Its selected
   weeks also feed Status, Report and the logging date picker. Report shows the
@@ -118,7 +119,7 @@ that support work.
   from Worklog owner) at the beginning of the issue or parent title, such as
   `Alex: Weekly Support …`.
 - A support shift with **positive minutes already logged** suppresses the
-  extra 180 for that date; a zero-minute rota slot does not. Sprint Calendar
+  preview for that date; a zero-minute rota slot does not. Sprint Calendar
   also avoids adding the preview over a real weekly-support block planned on
   the same date.
 - Manual choices are remembered per week in `support-weeks.json`, including
@@ -341,9 +342,9 @@ calendar's item types independently from Kanban. Blocks already planned from
 other sprints stay visible on their dates when you change the selected sprint;
 each block still obeys its own issue's sprint when moved.
 
-The turquoise **+180 min weekday support (display only)** control adds a
+The turquoise **weekday support (display only)** control adds a
 weekday projection, or shows **Support Week** when your rota is detected.
-See [weekday support](#weekday-support-what-the-180-checkbox-does) for its
+See [weekday support](#weekday-support-shifts) for its
 matching, saved-week choices and duplicate prevention.
 
 Click a bubble to edit local effort, complexity, notes, completion and time
@@ -552,8 +553,10 @@ to open **Sprint Calendar** on that week's dates. The planner's always-available
 **Report** separates earned receivable, projected receivable and weekend support
 bonus. It shows the payment breakdown, draft/support/plan contributions, and
 full-cycle versus weekdays-only projections for the remaining period. Seven
-qualifying weekend-support issues make one paid set at the rate in Settings;
-incomplete sets carry across periods. Its CSV export covers the selected payroll
+qualifying weekend-support issues make one paid set. The seventh issue's work
+date determines the rate. From 30 November 2026 the default is RM400 per set.
+Earlier sets use the previous rate saved in Settings. Incomplete sets carry
+across periods. Its CSV export covers the selected payroll
 period. **Log List > Export week** prepares the separate weekly email summary.
 
 ### Logging a commit
@@ -769,7 +772,7 @@ system's user-config folder under `EZ-Worklog/history/` (on Windows,
 backup** changes its folder; the chosen path is saved in `config.json`.
 This archive is not a backup of the other local files above.
 
-Company repositories, board views, salary and support payments belong in local
+Company repositories, board views, salary and personal support rates belong in local
 Settings, never in source code. `config.json` is ignored by Git but is plain text,
 not encrypted storage. GitHub Actions secrets are not used by this desktop app.
 Do not commit the config or include it in release archives. Removing a value in
@@ -777,8 +780,8 @@ a new commit does not remove it from older commits.
 
 When upgrading from a version with fixed meeting/review repositories, board
 views or support payments, enter those values in Settings before using the
-corresponding features. New installations leave these settings empty and assume
-no salary or support payment.
+corresponding features. New installations leave the salary and historical
+support rate empty.
 
 ## First run
 
@@ -797,7 +800,8 @@ or hosted Worklog server. GitHub remains the source for pushed records.
 | Board view URLs | Optional saved views for weekly links, one per line. Preserves view parameters; blank uses the configured project URLs. |
 | Meeting / Bulk review repository | Separate `owner/repo` destinations for meeting issues and daily bulk review issues. Required before pushing those kinds. |
 | Base salary per 21 days | Drives the Report tab's rate. A period pays for 21 working days regardless of what the calendar says. |
-| Support payment per set | Payment in the salary currency per seven qualifying issues. Blank means unset; incomplete sets still carry across periods. |
+| Weekend support per set | Separate rates for sets completed before and from 30 November 2026, in the salary currency. The later rate defaults to 400. |
+| Weekday support minutes | Shift lengths for worklog previews before and from 30 November 2026. The defaults are 180 and 270 minutes. |
 | Currency / Display in | Search dropdowns of the codes `open.er-api.com` has rates for. Display in is converted with a rate fetched from it, at most once a day; untick it to hide the conversion. |
 | Look back (days) | How far back the pending-commit scan goes. |
 | Push minutes to | Which issue field a push writes the entry's minutes to: **Worklog Reported(mins)** (default), **Worklog Approved(mins)**, or both. A retry or re-push uses the choice set at that time. |

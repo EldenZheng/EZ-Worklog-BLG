@@ -10,7 +10,7 @@ import (
 // SupportPendingKey keeps pencilled-in support separate from local drafts.
 const SupportPendingKey = "@support"
 
-// WeekdaySupportColor identifies the +180m weekday shift throughout the app.
+// WeekdaySupportColor identifies the weekday shift throughout the app.
 func WeekdaySupportColor() color.NRGBA {
 	if DarkSurface(theme.Current(), fyne.CurrentApp().Settings().ThemeVariant()) {
 		return color.NRGBA{R: 0x42, G: 0xd6, B: 0xc4, A: 0xff}

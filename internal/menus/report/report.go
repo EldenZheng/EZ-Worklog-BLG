@@ -122,9 +122,8 @@ func DrawReport(ui *shell.UI) {
 	}
 	// What the run-up could not make a set out of comes forward. A remainder,
 	// so a period never gets paid for work an earlier report already paid for.
-	carried := backend.WeekendSupportIssues(ui.ShownItems(runUp)) % backend.SupportSetSize
-	supportIssues := backend.WeekendSupportIssues(items)
-	supportSets, supportBonus := backend.WeekendSupportBonus(carried, supportIssues, ui.Cfg.SupportSetPay)
+	support := backend.WeekendSupportForPeriod(ui.Cfg, ui.ShownItems(runUp), items)
+	supportBonus := support.Bonus
 	totalReceivable := rep.Receivable + supportBonus
 
 	// Projected receivable is what the period would pay once everything pending
@@ -189,15 +188,15 @@ func DrawReport(ui *shell.UI) {
 		wdNote += fmt.Sprintf(" (pay divides by %d)", backend.Divisor)
 	}
 
-	supportDetail := fmt.Sprintf("%d issues, %d set(s)", supportIssues, supportSets)
-	if carried > 0 {
-		supportDetail = fmt.Sprintf("%d carried in + %s", carried, supportDetail)
+	supportDetail := fmt.Sprintf("%d issues, %d set(s)", support.Issues, support.Sets)
+	if support.CarriedIn > 0 {
+		supportDetail = fmt.Sprintf("%d carried in + %s", support.CarriedIn, supportDetail)
 	}
-	if left := (carried + supportIssues) % backend.SupportSetSize; left > 0 {
+	if left := (support.CarriedIn + support.Issues) % backend.SupportSetSize; left > 0 {
 		supportDetail += fmt.Sprintf(", %d carry to next", left)
 	}
 	supportNote := "Weekend support bonus (" + supportDetail + ")"
-	if ui.Cfg.SupportSetPay == 0 {
+	if support.HasUnpricedSet || ui.Cfg.SupportSetPayOn(toDate) == 0 {
 		supportNote += " — set the support payment in Settings"
 	}
 
@@ -236,7 +235,7 @@ func DrawReport(ui *shell.UI) {
 		supportTotal += m
 	}
 	paymentRows := []fyne.CanvasObject{
-		reportFactColored("Weekday support (+180 min on selected weekdays)", backend.HoursMins(supportTotal)+" pending · display only", shell.WeekdaySupportColor()),
+		reportFactColored("Weekday support on selected weekdays", backend.HoursMins(supportTotal)+" pending · display only", shell.WeekdaySupportColor()),
 		reportFact("Worklog receivable", money(rep.Receivable)),
 		reportFact("Weekend support bonus", money(supportBonus)),
 		reportText(supportNote),

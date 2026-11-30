@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/color"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,14 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		}
 		return "", ""
 	}
+	mDate.PushProbe = func() (backend.Row, string) {
+		if kind != backend.KindOther {
+			return backend.Row{}, ""
+		}
+		ref, _ := issueFieldRef(mIssue.Text)
+		return backend.Row{"id": newEntryID, "issue": ref, "date": mDate.ISO(), "logged_at": newEntrySavedAt}, ""
+	}
+	mDate.FollowIssue(mIssue)
 
 	// A single code review starts from the thing actually in hand: its PR, in
 	// any spelling. The linked issue is resolved from GitHub's metadata or the
@@ -220,12 +229,10 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		if kind == backend.KindBulkReview {
 			// Written from the sheet: the board gets the PR list, the issue
 			// the list with each PR's remarks under it.
+			// A list past RemarkCap is not refused: the board keeps the PRs
+			// that fit and the description lists every one.
 			remarksText = backend.CodeReviewList(reviewItems)
 			issueBody = backend.CodeReviewBody(reviewItems)
-			if len(remarksText) > backend.RemarkCap {
-				mMsg.SetText(fmt.Sprintf("Remarks are %d chars — trim to %d first.", len(remarksText), backend.RemarkCap))
-				return
-			}
 		} else {
 			if why := mText.Check(); why != "" {
 				mMsg.SetText(why)
@@ -330,6 +337,11 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			saved = updated
 			if perr == errReviewPushCancelled {
 				mMsg.SetText("Saved as draft — code reviews were not combined.")
+				resetForm()
+				return
+			}
+			if perr == errPushOrderCancelled {
+				mMsg.SetText("Saved as draft — not pushed: an earlier entry on this issue goes first.")
 				resetForm()
 				return
 			}
@@ -919,6 +931,22 @@ func PendingSections(groups []backend.Group) []pendingSection {
 // arrive, if set, brings the tiles in one after another across the sections.
 func sections(ui *shell.UI, groups []backend.Group, arrive *shell.Arrival) fyne.CanvasObject {
 	all := PendingSections(groups)
+	order := pushOrderNow(ui)
+	pendingOrderShown = order.signature()
+	// Within an issue the tiles stand in push order, the one to log first at
+	// the left; tiles without a number keep their place after them.
+	for _, s := range all {
+		if s.Issue == "" {
+			continue
+		}
+		sort.SliceStable(s.Groups, func(i, j int) bool {
+			a, b := order.Group(s.Groups[i]), order.Group(s.Groups[j])
+			if (a > 0) != (b > 0) {
+				return a > 0
+			}
+			return a < b
+		})
+	}
 	delays := shell.ArriveDelays(len(groups))
 	next := 0
 	var objs []fyne.CanvasObject
@@ -932,7 +960,7 @@ func sections(ui *shell.UI, groups []backend.Group, arrive *shell.Arrival) fyne.
 		if s.Issue != "" || len(all) > 1 {
 			objs = append(objs, sectionHeading(ui, s))
 		}
-		objs = append(objs, bubbleGrid(ui, s.Groups, s.Issue != "", arrive, delays[next:next+len(s.Groups)]))
+		objs = append(objs, bubbleGrid(ui, s.Groups, s.Issue != "", order, arrive, delays[next:next+len(s.Groups)]))
 		next += len(s.Groups)
 	}
 	return container.NewVBox(objs...)
@@ -972,11 +1000,11 @@ func sectionHeading(ui *shell.UI, s pendingSection) fyne.CanvasObject {
 
 // bubbleGrid is one block of tiles, wrapped into as many rows as the width
 // needs. underHeading travels down to the tiles so one in a named section does
-// not repeat the name printed above it.
-func bubbleGrid(ui *shell.UI, groups []backend.Group, underHeading bool, arrive *shell.Arrival, delays []time.Duration) fyne.CanvasObject {
+// not repeat the name printed above it, and each tile wears its place in order.
+func bubbleGrid(ui *shell.UI, groups []backend.Group, underHeading bool, order PushOrder, arrive *shell.Arrival, delays []time.Duration) fyne.CanvasObject {
 	bubbles := make([]fyne.CanvasObject, 0, len(groups))
 	for i := range groups {
-		bubbles = append(bubbles, GroupBubble(ui, groups[i], underHeading))
+		bubbles = append(bubbles, groupBubble(ui, groups[i], underHeading, order.Group(groups[i])))
 	}
 	bubbles = arrive.Reveal(bubbles, delays, nil)
 	return container.New(widgets.NewFlowGrid(BubbleMinWidth, BubbleMaxWidth, BubbleHeight).
@@ -1053,6 +1081,12 @@ const pendingTitleChars = 60
 // title would be the same on every tile, so the commit leads instead — that is
 // the only thing telling those tiles apart.
 func GroupBubble(ui *shell.UI, g backend.Group, underHeading bool) fyne.CanvasObject {
+	return groupBubble(ui, g, underHeading, 0)
+}
+
+// groupBubble is GroupBubble numbered with its place in its issue's push
+// order (PushOrder) when pushOrder is not 0.
+func groupBubble(ui *shell.UI, g backend.Group, underHeading bool, pushOrder int) fyne.CanvasObject {
 	info := ui.IssueInfo[g.Issue]
 	muted := theme.Color(theme.ColorNamePlaceHolder)
 	caption := func(s string) fyne.CanvasObject { return fitCaption(shell.Truncate(s, 56), muted) }
@@ -1119,7 +1153,7 @@ func GroupBubble(ui *shell.UI, g backend.Group, underHeading bool) fyne.CanvasOb
 		}
 	}
 	alignedFooter := container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), footer)
-	body := container.NewBorder(nil, container.NewVBox(alignedFooter, actionRow), nil, nil, titleLbl)
+	body := container.NewBorder(nil, container.NewVBox(alignedFooter, actionRow), nil, nil, withPushOrder(titleLbl, pushOrder))
 
 	// The card look every worklog bubble shares, the week strip's included: a
 	// dark org tint at rest that lightens under the pointer, the org bar
@@ -1301,24 +1335,30 @@ func (t *commitText) Values() (remarks, body string) {
 	return strings.TrimSpace(t.Remarks.Text), strings.TrimSpace(t.desc.Text)
 }
 
-// Check returns why the text cannot be saved, or "" when it can.
+// Check returns why the text cannot be saved, or "" when it can. Remarks past
+// RemarkCap are not a reason: the Worklog's description keeps the whole text
+// and the board's Remarks field takes the lines that fit (backend.CapRemarks).
 func (t *commitText) Check() string {
 	remarks, body := t.Values()
 	if !t.Split() {
-		if len(remarks) > backend.RemarkCap {
-			return fmt.Sprintf("Remarks are %d chars — trim to %d, or tick Separate worklog remarks.", len(remarks), backend.RemarkCap)
-		}
 		return ""
 	}
 	switch {
 	case remarks == "":
 		return "Worklog remarks are empty — write them or untick Separate worklog remarks."
-	case len(remarks) > backend.RemarkCap:
-		return fmt.Sprintf("Worklog remarks are %d chars — trim to %d first.", len(remarks), backend.RemarkCap)
 	case len(body) > backend.BodyCap:
 		return fmt.Sprintf("Description is %d chars — trim to %d first.", len(body), backend.BodyCap)
 	}
 	return ""
+}
+
+// remarksCount is a remarks box's count against RemarkCap. Past it, it says
+// the board gets what fits rather than asking for a trim.
+func remarksCount(n int) string {
+	if n <= backend.RemarkCap {
+		return fmt.Sprintf("%d / %d", n, backend.RemarkCap)
+	}
+	return fmt.Sprintf("%d / %d · board gets what fits", n, backend.RemarkCap)
 }
 
 // growWithText sizes the boxes to their text, for a form that scrolls as a
@@ -1382,9 +1422,9 @@ func CommitTextEditor(remarks, body string) *commitText {
 			descCount.SetText(fmt.Sprintf("%d / %d", len(descE.Text), backend.BodyCap))
 		} else {
 			descCaption.SetText("Worklog remarks")
-			descCount.SetText(fmt.Sprintf("%d / %d", len(descE.Text), backend.RemarkCap))
+			descCount.SetText(remarksCount(len(descE.Text)))
 		}
-		remCount.SetText(fmt.Sprintf("%d / %d", len(remE.Text), backend.RemarkCap))
+		remCount.SetText(remarksCount(len(remE.Text)))
 		// Offered once the text reaches the cap, and kept on screen while
 		// ticked so it can be unticked after the description is trimmed.
 		// A hidden tick takes no width, so the line has to make room for it.
@@ -1564,6 +1604,18 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		}
 		return rowPlace(probe), r["id"]
 	}
+	dateE.PushProbe = func() (backend.Row, string) {
+		probe := backend.Row{}
+		for k, v := range r {
+			probe[k] = v
+		}
+		if ref, err := issueFieldRef(issE.Text); err == nil {
+			probe["issue"] = ref
+		}
+		probe["date"] = dateE.ISO()
+		return probe, ""
+	}
+	dateE.FollowIssue(issE)
 	parentRepoE := widget.NewEntry()
 	parentRepoE.SetText(r["parent_repo"])
 	parentRepoE.SetPlaceHolder("exampleorg/repository")
@@ -1731,6 +1783,11 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 				refresh()
 				return
 			}
+			if perr == errPushOrderCancelled {
+				msg.SetText("Saved — not pushed: an earlier entry on this issue goes first.")
+				refresh()
+				return
+			}
 			if perr != nil {
 				msg.SetText("Saved, but push failed: " + perr.Error() + " Retry from this popup or the entry's push button.")
 				refresh()
@@ -1890,6 +1947,17 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 		ref, _ := issueFieldRef(issE.Text)
 		return rowPlace(backend.Row{"issue": ref}), ""
 	}
+	// Logged, these commits become an entry standing where they stand now.
+	groupRefs := make([]string, 0, len(g.Commits))
+	for _, c := range g.Commits {
+		groupRefs = append(groupRefs, backend.FormatCommitRef(c.Repo, c.Sha))
+	}
+	dateE.PushProbe = func() (backend.Row, string) {
+		ref, _ := issueFieldRef(issE.Text)
+		return backend.Row{"id": newEntryID, "issue": ref, "date": dateE.ISO(), "refs": strings.Join(groupRefs, ","),
+			"commit_date": g.Date, "commit_time": earliestCommitTime(g.Commits), "logged_at": newEntrySavedAt}, groupOrderKey(g)
+	}
+	dateE.FollowIssue(issE)
 
 	msg := newEditorStatus()
 	text := CommitTextEditor(g.Remarks, "")
@@ -1917,6 +1985,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 	}
 	modeVal := func() string { return "subissue" }
 
+	var pushLogged func(backend.Row)
 	doSave := func(push bool) {
 		picked := pickedCommits()
 		if len(picked) == 0 {
@@ -1960,7 +2029,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 		desc := shell.Truncate(RowLabel(ui, issue, picked), 200)
 		made, err := ui.Store.AppendRows([]backend.Row{{
 			"date": date, "minutes": strconv.Itoa(mins), "type": "commit",
-			"commit_date": backend.OrDefault(picked[0].Date, g.Date),
+			"commit_date": backend.OrDefault(picked[0].Date, g.Date), "commit_time": earliestCommitTime(picked),
 			"description": desc, "refs": strings.Join(shas, ","),
 			"issue": issue, "owner": ownE.Text,
 			"remarks": remarks, "issue_body": issueBody, "mode": modeVal(),
@@ -1993,6 +2062,14 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 			}
 			return
 		}
+		confirmPushOrder(ui, row, func() { pushLogged(row) }, func() {
+			msg.SetText("Saved locally — not pushed: an earlier entry on this issue goes first.")
+			DrawRecent(ui)
+		})
+	}
+	// pushLogged sends the entry doSave has just saved.
+	pushLogged = func(row backend.Row) {
+		mins := row.Minutes()
 		msg.SetText("Pushing…")
 		pushProgress, stop := ui.PushSpinner("Pushing to GitHub…")
 		var res backend.PushResult

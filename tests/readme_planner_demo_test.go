@@ -281,7 +281,7 @@ func recordPlannerDemo(t *testing.T, ui *shell.UI, w fyne.Window, dir, out strin
 	// The top bar shows actual, draft and planned time; support is display-only.
 	var support *widget.Check
 	walkCanvas(k.CalendarBody, func(o fyne.CanvasObject) {
-		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "+180") {
+		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "min weekday support") {
 			support = check
 		}
 	})
@@ -297,7 +297,7 @@ func recordPlannerDemo(t *testing.T, ui *shell.UI, w fyne.Window, dir, out strin
 	supportRec.stay(supportRec.shot(), 2800, true)
 	// A redraw replaces the checkbox; find the current control before unticking.
 	walkCanvas(k.CalendarBody, func(o fyne.CanvasObject) {
-		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "+180") {
+		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "min weekday support") {
 			support = check
 		}
 	})
@@ -305,7 +305,7 @@ func recordPlannerDemo(t *testing.T, ui *shell.UI, w fyne.Window, dir, out strin
 	supportRec.stay(supportRec.shot(), 1800, true)
 	supportRec.finish([4]float32{0, 0, w.Canvas().Size().Width, w.Canvas().Size().Height})
 	walkCanvas(k.CalendarBody, func(o fyne.CanvasObject) {
-		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "+180") {
+		if check, ok := o.(*widget.Check); ok && strings.Contains(check.Text, "min weekday support") {
 			support = check
 		}
 	})

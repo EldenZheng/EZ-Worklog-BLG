@@ -31,11 +31,17 @@ type CompactCheckGroup struct {
 	// whether the order changed.
 	OnLift func(option string, at fyne.Position)
 	OnLand func(moved bool)
+	// Badges, by option, sit just after each check's label (such as a count
+	// of what the option holds). The hover pill, the click and the drag all
+	// take a check and its badge as one. Set it before Refresh.
+	Badges map[string]fyne.CanvasObject
 
 	drop     *canvas.Rectangle
 	dragging string   // the option being dragged, "" when none
 	order    []string // the order a drop here makes; nil when it changes nothing
 	items    []fyne.CanvasObject
+	// widths are each item's check and badge together, as last laid out.
+	widths []float32
 
 	// pill is the hover highlight and hovered the check it stands behind, -1
 	// for none. pillMotion supplies the shared fade and slide.
@@ -69,11 +75,27 @@ func (g *CompactCheckGroup) CreateRenderer() fyne.WidgetRenderer {
 	return &compactChecksRenderer{WidgetRenderer: g.CheckGroup.CreateRenderer(), group: g}
 }
 
+// width is item i's check and its badge together.
+func (g *CompactCheckGroup) width(i int) float32 {
+	if i < len(g.widths) {
+		return g.widths[i]
+	}
+	return g.items[i].Size().Width
+}
+
+// badge is option i's badge, nil for none.
+func (g *CompactCheckGroup) badge(i int) fyne.CanvasObject {
+	if i < len(g.Options) {
+		return g.Badges[g.Options[i]]
+	}
+	return nil
+}
+
 // pillFrame is where the hover pill stands behind item i.
 func (g *CompactCheckGroup) pillFrame(i int) (fyne.Position, fyne.Size) {
 	item := g.items[i]
 	pad := theme.Padding()
-	return fyne.NewPos(item.Position().X-pad, 1), fyne.NewSize(item.Size().Width+pad*2, g.Size().Height-2)
+	return fyne.NewPos(item.Position().X-pad, 1), fyne.NewSize(g.width(i)+pad*2, g.Size().Height-2)
 }
 
 // hover moves the pill to check i, or fades it out for -1. Coming from
@@ -99,7 +121,7 @@ func (g *CompactCheckGroup) Dragged(e *fyne.DragEvent) {
 	if g.dragging == "" {
 		start := e.Position.Subtract(e.Dragged).X
 		for i, item := range g.items {
-			if start >= item.Position().X && start < item.Position().X+item.Size().Width {
+			if start >= item.Position().X && start < item.Position().X+g.width(i) {
 				g.dragging = g.Options[i]
 				// The check lifts out of the row: dimmed where it stood.
 				pos, size := g.pillFrame(i)
@@ -129,7 +151,7 @@ func (g *CompactCheckGroup) Dragged(e *fyne.DragEvent) {
 	slot := 0
 	for slot < len(others) {
 		item := g.items[others[slot]]
-		if item.Position().X+item.Size().Width/2 >= e.Position.X {
+		if item.Position().X+g.width(others[slot])/2 >= e.Position.X {
 			break
 		}
 		slot++
@@ -152,8 +174,8 @@ func (g *CompactCheckGroup) Dragged(e *fyne.DragEvent) {
 		if slot < len(others) {
 			x = g.items[others[slot]].Position().X - theme.Padding()/2
 		} else if len(others) > 0 {
-			last := g.items[others[len(others)-1]]
-			x = last.Position().X + last.Size().Width + theme.Padding()/2
+			last := others[len(others)-1]
+			x = g.items[last].Position().X + g.width(last) + theme.Padding()/2
 		}
 		g.drop.Move(fyne.NewPos(x-1.5, 0))
 		g.drop.Resize(fyne.NewSize(3, g.Size().Height))
@@ -263,10 +285,15 @@ type compactChecksRenderer struct {
 func (r *compactChecksRenderer) MinSize() fyne.Size {
 	s := fyne.Size{}
 	objects := r.checks()
-	for _, o := range objects {
+	for i, o := range objects {
 		m := o.MinSize()
 		s.Width += m.Width
 		s.Height = fyne.Max(s.Height, m.Height)
+		if b := r.group.badge(i); b != nil {
+			bm := b.MinSize()
+			s.Width += bm.Width
+			s.Height = fyne.Max(s.Height, bm.Height)
+		}
 	}
 	if len(objects) > 1 {
 		s.Width += float32(len(objects)-1) * theme.Padding()
@@ -274,11 +301,17 @@ func (r *compactChecksRenderer) MinSize() fyne.Size {
 	return s
 }
 
-// Objects are the hover pill, the checks, the catchers over them, and the
-// lift and drop line drawn over all.
+// Objects are the hover pill, the checks and their badges, the catchers over
+// them, and the lift and drop line drawn over all.
 func (r *compactChecksRenderer) Objects() []fyne.CanvasObject {
 	objects := []fyne.CanvasObject{r.group.pill}
-	objects = append(objects, r.checks()...)
+	checks := r.checks()
+	objects = append(objects, checks...)
+	for i := range checks {
+		if b := r.group.badge(i); b != nil {
+			objects = append(objects, b)
+		}
+	}
 	for _, t := range r.ticks {
 		objects = append(objects, t.Objects()...)
 	}
@@ -306,14 +339,23 @@ func (r *compactChecksRenderer) Layout(size fyne.Size) {
 	}
 	r.ticks = r.ticks[:len(checks)]
 	r.group.ticks = r.ticks
+	r.group.widths = make([]float32, len(checks))
 	for i, o := range checks {
 		m := o.MinSize()
 		o.Move(fyne.NewPos(x, (size.Height-m.Height)/2))
 		o.Resize(m)
 		r.ticks[i].PlaceOnCheck(o.Position(), m)
+		w := m.Width
+		if b := r.group.badge(i); b != nil {
+			bm := b.MinSize()
+			b.Move(fyne.NewPos(x+w, (size.Height-bm.Height)/2))
+			b.Resize(bm)
+			w += bm.Width
+		}
+		r.group.widths[i] = w
 		r.catchers[i].Move(o.Position())
-		r.catchers[i].Resize(m)
-		x += m.Width + theme.Padding()
+		r.catchers[i].Resize(fyne.NewSize(w, m.Height))
+		x += w + theme.Padding()
 	}
 	// The pill keeps to its check when the row lays out again.
 	if g := r.group; g.hovered >= 0 && g.hovered < len(checks) {

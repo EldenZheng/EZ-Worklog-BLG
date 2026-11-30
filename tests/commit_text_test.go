@@ -27,7 +27,8 @@ func TestCommitTextStaysOneBoxUnderCap(t *testing.T) {
 }
 
 // Reaching the cap offers the split; ticking it keeps the long text as the
-// issue body and copies it into remarks for the user to edit.
+// issue body and copies it into remarks for the user to edit. Neither way is
+// the cap a reason to refuse the save: the board gets what fits.
 func TestCommitTextSplitsLongDescription(t *testing.T) {
 	test.NewApp()
 	long := strings.Repeat("- a line of real commit work here\n", 60)
@@ -35,8 +36,8 @@ func TestCommitTextSplitsLongDescription(t *testing.T) {
 	if !ct.Separate.Visible() {
 		t.Fatal("split not offered at the cap")
 	}
-	if why := ct.Check(); why == "" {
-		t.Fatal("over-cap remarks passed check unsplit")
+	if why := ct.Check(); why != "" {
+		t.Fatalf("over-cap remarks should save unsplit: %q", why)
 	}
 	ct.Separate.SetChecked(true)
 	remarks, body := ct.Values()
@@ -46,8 +47,8 @@ func TestCommitTextSplitsLongDescription(t *testing.T) {
 	if remarks != body {
 		t.Fatal("the remarks should start with the complete description")
 	}
-	if why := ct.Check(); why == "" {
-		t.Fatal("over-cap remarks passed check split")
+	if why := ct.Check(); why != "" {
+		t.Fatalf("over-cap remarks should save split: %q", why)
 	}
 	ct.Remarks.SetText("- a short summary")
 	if why := ct.Check(); why != "" {

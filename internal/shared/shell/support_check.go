@@ -22,8 +22,7 @@ func (t supportTextTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVari
 
 // SupportView is the weekday support checkbox or, in the user's own support
 // week, a bold turquoise "Support Week" in its place: the rota already puts the
-// shift on every weekday, so there is nothing to tick (the +180 is pencilled
-// on by itself; see SupportPlaceholderFor). Show View.
+// shift on every weekday, so there is nothing to tick. Show View.
 type SupportView struct {
 	View  *fyne.Container
 	check fyne.CanvasObject
@@ -33,7 +32,7 @@ type SupportView struct {
 // SupportChoice wraps the support checkbox like GoldChoice does, swapped for
 // the "Support Week" label while rota is set.
 func SupportChoice(check *widget.Check, rota bool) *SupportView {
-	label := widget.NewLabelWithStyle(SupportCheckText(true), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	label := widget.NewLabelWithStyle("Support Week", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	v := &SupportView{
 		// The Kanban filter's hover, ripple and drawn tick, in support's colour.
 		check: container.NewThemeOverride(widgets.AnimatedTickChoiceInk(check, WeekdaySupportColor()),

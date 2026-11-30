@@ -67,10 +67,19 @@ type SprintBoard struct {
 	// fetched yet can still say how many it holds.
 	Loaded map[string]bool `json:"-"`
 	Counts map[string]int  `json:"-"`
+	// DoneCounts is how many of Counts are Done.
+	DoneCounts map[string]int `json:"-"`
 	// SearchCounts is Counts for the search SearchFor: how many items in each
-	// sprint not fetched yet answer it.
-	SearchCounts map[string]int `json:"-"`
-	SearchFor    string         `json:"-"`
+	// sprint not fetched yet answer it. SearchDoneCounts is how many of those
+	// are Done.
+	SearchCounts     map[string]int `json:"-"`
+	SearchDoneCounts map[string]int `json:"-"`
+	SearchFor        string         `json:"-"`
+}
+
+// IsDoneStatus says a status is Done, whatever its case or spacing.
+func IsDoneStatus(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "Done")
 }
 
 func (b SprintBoard) Field(name string) SprintField {
@@ -96,16 +105,23 @@ func (b SprintBoard) Current(date string) SprintIteration {
 	return SprintIteration{}
 }
 
-// HiddenDone keeps Done work for current and previous sprints. Unscheduled
-// items, unknown iterations and sprints that have not started stay hidden.
+// HiddenDone keeps Done work for the current sprint and the one that ended
+// last, and is never asked for theirs. Older sprints, sprints not started,
+// unscheduled items and unknown iterations keep theirs hidden.
 func (b SprintBoard) HiddenDone(it SprintItem, date string) bool {
-	if !strings.EqualFold(strings.TrimSpace(it.Status), "Done") {
+	if !IsDoneStatus(it.Status) {
 		return false
 	}
+	if it.SprintID == "" {
+		return true
+	}
 	for _, sprint := range b.Iterations() {
-		if sprint.ID != "" && sprint.ID == it.SprintID {
-			_, err := time.Parse("2006-01-02", sprint.StartDate)
-			return err != nil || sprint.Duration <= 0 || sprint.StartDate > date
+		if sprint.ID == it.SprintID {
+			if _, err := time.Parse("2006-01-02", sprint.StartDate); err != nil || sprint.Duration <= 0 {
+				return true
+			}
+			previous, _ := b.NeighbourSprints(date)
+			return !sprint.Contains(date) && sprint.ID != previous.ID
 		}
 	}
 	return true
