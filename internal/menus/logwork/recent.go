@@ -3,6 +3,7 @@ package logwork
 import (
 	_ "embed"
 	"fmt"
+	"image/color"
 	"net/url"
 	"strconv"
 	"strings"
@@ -48,15 +49,13 @@ func savedCommitDate(ui *shell.UI, saved string, refs []backend.CommitRef) strin
 }
 
 func localCommitDate(folders []string, refs []backend.CommitRef) string {
-	clones := backend.RepoClones(folders)
+	clones := backend.ClonesOf(folders)
 	for _, ref := range refs {
-		dir := clones[strings.ToLower(ref.Repo)]
-		if dir == "" {
-			continue
-		}
-		out, err := backend.Git(dir, nil, "", "show", "-s", "--format=%aI", "--end-of-options", ref.Sha+"^{commit}", "--")
-		if date := backend.CommitWorkDate(strings.TrimSpace(out)); err == nil && backend.ValidPlannerDate(date) {
-			return date
+		for _, dir := range clones[strings.ToLower(ref.Repo)] {
+			out, err := backend.Git(dir, nil, "", "show", "-s", "--format=%aI", "--end-of-options", ref.Sha+"^{commit}", "--")
+			if date := backend.CommitWorkDate(strings.TrimSpace(out)); err == nil && backend.ValidPlannerDate(date) {
+				return date
+			}
 		}
 	}
 	return ""
@@ -108,19 +107,38 @@ func DrawRecent(ui *shell.UI) {
 	// already on show, on the day it will be pushed with. What is left in this
 	// list is the work belonging to some other week — walk the strip to it, or
 	// drag it onto a day in view.
-	showAll := ui.ShowPushed != nil && ui.ShowPushed.Checked
+	showAll := SavedFilterOn(ui, FilterShowPushed)
+	showDrafts := ui.DraftsShown()
 	inStrip := map[string]bool{}
 	for _, d := range shell.WeekDates(ui.WeekStart) {
 		inStrip[d] = true
 	}
+	todayOnly := SavedFilterOn(ui, FilterTodayOnly)
 	var shown []backend.Row
-	pendingCount, onStrip := 0, 0
+	pendingCount, onStrip, hiddenPartial, otherDays, reviews, bulk := 0, 0, 0, 0, 0, 0
 	for _, r := range rows {
+		if hidePartialPush(ui, r) {
+			hiddenPartial++
+			continue
+		}
 		waiting := r["pushed_at"] == ""
-		if waiting {
-			if !ui.DraftsShown() {
-				continue
+		if reviewHidden(ui, r) {
+			switch {
+			case !waiting || !showDrafts:
+			case bulkReview(r):
+				bulk++
+			default:
+				reviews++
 			}
+			continue
+		}
+		if waiting && !draftShown(ui, r) {
+			if showDrafts && todayOnly {
+				otherDays++
+			}
+			continue
+		}
+		if waiting {
 			pendingCount++
 			if inStrip[r["date"]] {
 				onStrip++
@@ -128,6 +146,8 @@ func DrawRecent(ui *shell.UI) {
 			}
 		}
 		switch {
+		case waiting && backend.RowIsSupportSlate(r):
+			shown = append(shown, r)
 		case showAll:
 			if strings.HasPrefix(r["date"], shell.ThisMonth()) {
 				shown = append(shown, r)
@@ -140,8 +160,19 @@ func DrawRecent(ui *shell.UI) {
 	const maxShown = 25
 	hidden := 0
 	if len(shown) > maxShown {
-		hidden = len(shown) - maxShown
-		shown = shown[:maxShown]
+		kept := shown[:0]
+		ordinary := 0
+		for _, row := range shown {
+			if !backend.RowIsSupportSlate(row) {
+				ordinary++
+				if ordinary > maxShown {
+					hidden++
+					continue
+				}
+			}
+			kept = append(kept, row)
+		}
+		shown = kept
 	}
 
 	head := fmt.Sprintf("%d waiting to push", pendingCount)
@@ -152,7 +183,19 @@ func DrawRecent(ui *shell.UI) {
 	if onStrip > 0 {
 		head += fmt.Sprintf("   ·   %d on the week below", onStrip)
 	}
-	if !ui.DraftsShown() {
+	if hiddenPartial > 0 {
+		head += fmt.Sprintf("   ·   %d partially pushed hidden", hiddenPartial)
+	}
+	if otherDays > 0 {
+		head += fmt.Sprintf("   ·   %d from other days hidden", otherDays)
+	}
+	if reviews > 0 {
+		head += fmt.Sprintf("   ·   %d code review(s) hidden", reviews)
+	}
+	if bulk > 0 {
+		head += fmt.Sprintf("   ·   %d bulk review(s) hidden", bulk)
+	}
+	if !showDrafts {
 		head = "Drafts hidden by the filter"
 	}
 
@@ -168,6 +211,15 @@ func DrawRecent(ui *shell.UI) {
 	_, weekState := WeekWorklogs(ui, days)
 	if !savedShown(ui, days, weekState) {
 		ui.RecentBox.Objects = []fyne.CanvasObject{widget.NewLabelWithStyle("Loading from GitHub…", fyne.TextAlignLeading, fyne.TextStyle{Italic: true})}
+		var support []backend.Row
+		for _, row := range shown {
+			if backend.RowIsSupportSlate(row) {
+				support = append(support, row)
+			}
+		}
+		if len(support) > 0 {
+			ui.RecentBox.Objects = append(ui.RecentBox.Objects, entryTable(ui, support, order, func() { DrawRecent(ui) }))
+		}
 		ui.RecentBox.Refresh()
 		shell.Relayout(ui.LogBody)
 		DrawLogLegend(ui)
@@ -182,8 +234,12 @@ func DrawRecent(ui *shell.UI) {
 		objs = append(objs, entries)
 	case onStrip > 0:
 		// Nothing to list: everything waiting is standing on its day below.
-	case !ui.DraftsShown():
+	case !showDrafts:
 		// The heading says why; "everything has been pushed" may not be true.
+	case todayOnly:
+		objs = append(objs, widget.NewLabel("No drafts saved for today."))
+	case hiddenPartial > 0, reviews > 0, bulk > 0:
+		// The heading counts what the ticks hid; it is still waiting to push.
 	default:
 		objs = append(objs, widget.NewLabel("Everything logged has been pushed to GitHub."))
 	}
@@ -215,7 +271,7 @@ func DrawLogLegend(ui *shell.UI) {
 	}
 	if rows, err := ui.Store.ReadRows(); err == nil {
 		for _, r := range rows {
-			if r["pushed_at"] == "" {
+			if r["pushed_at"] == "" && !hidePartialPush(ui, r) {
 				byOrg[shell.RowOrg(r)]++
 			}
 		}
@@ -332,6 +388,9 @@ func RowTitle(ui *shell.UI, r backend.Row) string {
 	if title := strings.TrimSpace(r["display_title"]); title != "" {
 		return title
 	}
+	if backend.RowIsSupportSlate(r) {
+		return backend.OrDefault(r["worklog_title"], r["description"])
+	}
 	if r["type"] == backend.KindMeeting && strings.TrimSpace(r["meeting_title"]) != "" {
 		return strings.TrimSpace(r["meeting_title"])
 	}
@@ -389,6 +448,9 @@ func RowTile(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
 func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOrder int) fyne.CanvasObject {
 	accent := shell.RowAccentColor(ui.Cfg, r)
 	muted := theme.Color(theme.ColorNamePlaceHolder)
+	if backend.RowIsSupportSlate(r) {
+		muted = color.White
+	}
 	caption := func(s string) fyne.CanvasObject { return fitCaption(shell.Truncate(s, 56), muted) }
 
 	what := RowTitle(ui, r)
@@ -419,6 +481,8 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 		state = "partly saved on GitHub — retry push"
 	} else if r["pushed_at"] != "" {
 		state = "pushed " + strings.Replace(r["pushed_at"], "T", " ", 1)
+	} else if backend.RowIsSupportSlate(r) && r["date"] > shell.Today() {
+		state = "Available to push on " + r["date"]
 	}
 	// Minutes, not hours and minutes: this is the number that goes in the
 	// worklog field, and reading "1h 30m" here meant converting it back to 90
@@ -451,6 +515,14 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 	if copyRef := copyRefButton(r); copyRef != nil {
 		actionItems = append(actionItems, widgets.WithPointerCursor(copyRef))
 	}
+	if backend.RowIsSupportSlate(r) {
+		if preview := supportCustomerPreview(r); preview != "" {
+			footLines.Add(fitCaption(preview, muted))
+		}
+		return supportDraftTile(r, what, func(deleteView fyne.CanvasObject) fyne.CanvasObject {
+			return container.NewVBox(foot, insetSupportActions(container.NewHBox(append(actionItems, deleteView)...)))
+		}, edit.OnTapped, del.OnTapped)
+	}
 	actions := container.NewHBox(append(actionItems, widgets.WithPointerCursor(edit), widgets.WithPointerCursor(del))...)
 
 	// Nothing is cut: the grid grows every tile to the tallest one, and the
@@ -462,7 +534,7 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 	bg.StrokeWidth = 1
 	bg.CornerRadius = 10
 	stripe := canvas.NewRectangle(accent)
-	stripe.SetMinSize(fyne.NewSize(4, 0))
+	stripe.SetMinSize(fyne.NewSize(shell.CardStripeWidth, 0))
 	stripe.CornerRadius = 2
 	inner := container.NewBorder(nil, nil, stripe, nil, container.NewPadded(body))
 	content := container.NewStack(bg, container.NewPadded(inner))
@@ -471,7 +543,9 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 		tile.OnTap = edit.OnTapped
 		return tile
 	}
-	return shell.NewCardTappable(content, edit.OnTapped)
+	tile := shell.NewTappable(content, edit.OnTapped)
+	tile.Press = true
+	return tile
 }
 
 // minutesTag is what stands beside an entry's minutes: Legacy for one pending
@@ -533,16 +607,27 @@ func savedReferenceLine(r backend.Row, fallback string) fyne.CanvasObject {
 
 	var beside []fyne.CanvasObject
 	if r["type"] == backend.KindCommit || r["type"] == "" {
+		var refs []backend.CommitRef
 		for _, ref := range backend.ParseCommitRefs(r["refs"]) {
-			if ref.Sha == "" {
-				continue
+			if ref.Sha != "" {
+				refs = append(refs, ref)
 			}
+		}
+		for i, ref := range refs {
 			// Older rows have only a SHA. The issue can live in a different repo.
 			commitURL := ""
 			if ref.Repo != "" {
 				commitURL = fmt.Sprintf("https://github.com/%s/commit/%s", ref.Repo, ref.Sha)
 			}
-			beside = append(beside, shell.NewHoverLink(backend.Short(ref.Sha), commitURL))
+			// Several commits read as one list, "a1b2c3d, e4f5a6b".
+			text := backend.Short(ref.Sha)
+			if i < len(refs)-1 {
+				text += ","
+			}
+			beside = append(beside, shell.NewHoverLink(text, commitURL))
+		}
+		if len(refs) > 1 {
+			return container.New(&refFlowLayout{Full: full}, append([]fyne.CanvasObject{where}, beside...)...)
 		}
 	}
 	// A single review's Code review tag stands beside its minutes (minutesTag).
@@ -557,6 +642,56 @@ func savedReferenceLine(r backend.Row, fallback string) fyne.CanvasObject {
 		next = container.NewVBox(beside...)
 	}
 	return container.New(&RefTagLayout{Full: full}, where, next)
+}
+
+// refFlowLayout lays out an entry's issue reference and then its commits on
+// one line, "repo#12  a1b2c3d, e4f5a6b", wrapping a commit to the next line
+// only when the card is too narrow for it. The reference takes Full pixels
+// when it can. The height is worked out for the width of the last layout, as
+// widgets.FlowGrid does.
+type refFlowLayout struct {
+	Full  float32
+	width float32
+}
+
+// place walks the objects at width (0: one line), calling at for each with
+// its position and size, and returns the height used.
+func (l *refFlowLayout) place(objects []fyne.CanvasObject, width float32, at func(fyne.CanvasObject, fyne.Position, fyne.Size)) float32 {
+	refSize := objects[0].MinSize()
+	refW := l.Full
+	if width > 0 {
+		refW = min(l.Full, width)
+	}
+	at(objects[0], fyne.NewPos(0, 0), fyne.NewSize(refW, refSize.Height))
+	x, y, rowH := refW, float32(0), refSize.Height
+	for _, o := range objects[1:] {
+		m := o.MinSize()
+		if width > 0 && x > 0 && x+m.Width > width {
+			x, y, rowH = 0, y+rowH, 0
+		}
+		at(o, fyne.NewPos(x, y), m)
+		x += m.Width
+		rowH = max(rowH, m.Height)
+	}
+	return y + rowH
+}
+
+func (l *refFlowLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	l.width = size.Width
+	l.place(objects, size.Width, func(o fyne.CanvasObject, p fyne.Position, s fyne.Size) {
+		o.Move(p)
+		o.Resize(s)
+	})
+}
+
+func (l *refFlowLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	// As narrow as its widest piece: the card's width decides the wrapping.
+	width := objects[0].MinSize().Width
+	for _, o := range objects[1:] {
+		width = max(width, o.MinSize().Width)
+	}
+	height := l.place(objects, l.width, func(fyne.CanvasObject, fyne.Position, fyne.Size) {})
+	return fyne.NewSize(width, height)
 }
 
 // textWidthLayout holds a link at the width of its whole text. Only when the
@@ -617,7 +752,10 @@ func rowActions(ui *shell.UI, r backend.Row, refresh func()) (push, edit, del *s
 // ConfirmDelete puts up the two-button "really delete this?" popup for a saved
 // row, using the same red action and gold Cancel as Sprint Calendar Clear.
 func ConfirmDelete(ui *shell.UI, r backend.Row, refresh func()) {
-	const message = "Delete this entry? Its commits become pending again. (Anything already pushed to GitHub stays there.)"
+	message := "Delete this entry? Its commits become pending again. (Anything already pushed to GitHub stays there.)"
+	if backend.RowIsSupportSlate(r) {
+		message = "Delete this local support draft? Any Worklog already pushed stays on GitHub."
+	}
 	ui.ConfirmRemoval("Delete entry", message, "Delete", func() {
 		if err := ui.Store.DeleteRow(r["id"]); err != nil {
 			ui.Errf(err)

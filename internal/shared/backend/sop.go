@@ -542,6 +542,23 @@ func lookupWorklogRefs(refs []string) {
 		} `json:"data"`
 	}
 	if json.Unmarshal([]byte(out), &resp) != nil && err != nil {
+		// One ref GitHub cannot resolve (a pull request's number, a deleted
+		// issue, a #N mentioned in passing) fails the whole query, and the
+		// answers for the rest are lost with it. Halve the batch until that
+		// ref stands alone, then remember it as no Worklog so it is not asked
+		// again. Any other failure (no network) is left for the next fetch.
+		if !strings.Contains(err.Error(), "Could not resolve") {
+			return
+		}
+		if len(asked) > 1 {
+			mid := len(asked) / 2
+			lookupWorklogRefs(asked[:mid])
+			lookupWorklogRefs(asked[mid:])
+			return
+		}
+		worklogRefMu.Lock()
+		worklogRefCache[strings.ToLower(asked[0])] = worklogParent{}
+		worklogRefMu.Unlock()
 		return
 	}
 	worklogRefMu.Lock()

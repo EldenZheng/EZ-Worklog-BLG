@@ -421,9 +421,8 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 
 	saveBtn := widget.NewButton("Save draft", func() { mSave(false) })
 	pushBtn := widget.NewButton("Save & push", func() { mSave(true) })
-	mPushView := shell.GitHubButton(pushBtn)
 	// New worklogs always create sub-issues, so only the actions are needed.
-	actionRow := container.NewHBox(layout.NewSpacer(), saveBtn, mPushView)
+	actionRow := newWorklogActions(saveBtn, pushBtn, mDate, false).row
 
 	// Date on its own row so the picker's month can drop under it without
 	// fighting Minutes for width; Minutes rides alongside as a narrower field.
@@ -451,13 +450,12 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// -- kind selector --
 	// Switching kind slides the new form in from the side the choice moved to
 	// and eases the panel to its new height, rather than jumping.
-	kinds := []string{"Commits", "Worklog", "Code Review", "Bulk Review", "Meeting", "Independent", shell.WeekendSlateTab}
-	// The weekend support slate files a week of issues rather than a worklog, so
-	// it stands apart at the right end of the tabs with its own form.
-	slate := ui.NewWeekendSlate()
-	slatePane := slate.InlineView()
-	slatePane.Hide()
-	kindForm := shell.NewMorph(container.NewVBox(commitPane, manualPane, slatePane))
+	kinds := []string{"Commits", "Worklog", "Code Review", "Bulk Review", "Meeting", "Independent", shell.WeekdaySlateTab, shell.WeekendSlateTab}
+	weekdaySlate, weekendSlate := ui.NewWeekdaySlate(), ui.NewWeekendSlate()
+	weekdayPane, weekendPane := weekdaySlate.InlineView(), weekendSlate.InlineView()
+	weekdayPane.Hide()
+	weekendPane.Hide()
+	kindForm := shell.NewMorph(container.NewVBox(commitPane, manualPane, weekdayPane, weekendPane))
 	var formReflow func(bool)
 	shownKind := 0
 	seg := shell.NewUnderlineTabs(kinds, func(s string) {
@@ -471,13 +469,18 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			"Bulk Review": backend.KindBulkReview,
 			"Worklog":     backend.KindOther, "Independent": backend.KindIndependent,
 		}[s]
-		shell.ShowIf(slatePane, s == shell.WeekendSlateTab)
-		if s == shell.WeekendSlateTab {
+		shell.ShowIf(weekdayPane, s == shell.WeekdaySlateTab)
+		shell.ShowIf(weekendPane, s == shell.WeekendSlateTab)
+		if s == shell.WeekdaySlateTab || s == shell.WeekendSlateTab {
 			commitPane.Hide()
 			manualPane.Hide()
 			// The days arrive once the form has slid in, as the commits do.
 			if formReflow != nil {
-				slate.Arrive(shell.MorphTime)
+				if s == shell.WeekdaySlateTab {
+					weekdaySlate.Arrive(shell.MorphTime)
+				} else {
+					weekendSlate.Arrive(shell.MorphTime)
+				}
 			}
 		} else if kind == backend.KindCommit {
 			commitPane.Show()
@@ -533,9 +536,11 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			shownKind = picked
 		}
 	})
-	seg.Trailing = 1
-	// Blue like the Report's support bonus while not picked; gold once picked.
-	seg.Inks = map[string]color.Color{shell.WeekendSlateTab: shell.SupportAccent()}
+	seg.Trailing = 2
+	seg.Inks = map[string]color.Color{
+		shell.WeekdaySlateTab: shell.WeekdaySupportColor(),
+		shell.WeekendSlateTab: shell.SupportAccent(),
+	}
 	// One kind is always picked: tapping the picked one again keeps it.
 	seg.SetSelected("Commits")
 	// The hint line names what the push will file under; picking a new date
@@ -555,7 +560,6 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		}
 	}
 
-	showPushWhenDue(mPushView, mDate, false)
 	mDate.watchDay()
 
 	ui.RecentBox = container.NewVBox()
@@ -567,11 +571,14 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// entries, as folding Saved locally does.
 	recentMorph := shell.NewMorph(ui.RecentBox)
 	var savedReflow func(bool)
-	ui.ShowPushed = widget.NewCheck("Also show entries already pushed this month", func(bool) {
+	redrawSaved := func(bool) {
 		recentMorph.Snapshot()
 		DrawRecent(ui)
 		recentMorph.Change(0, savedReflow)
-	})
+	}
+	// One row of ticks, as the Kanban's column filter: the gold pill slides
+	// from tick to tick under the pointer.
+	savedFilters := savedFilterChecks(ui, func() { redrawSaved(true) })
 	if ui.DraftSort == "" {
 		ui.DraftSort = DraftSortDuration
 	}
@@ -581,9 +588,16 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		ui.DraftSort = selected
 		DrawRecent(ui)
 	}
-	draftSortControl := container.NewBorder(nil, nil, shell.GoldTickChoice(ui.ShowPushed),
+	// Room on the left for the pill around the first tick, and the row centred
+	// against the sort control so the pill keeps to the ticks' height. A row
+	// too wide for the panel scrolls sideways.
+	draftFilters := container.NewHScroll(container.NewVBox(layout.NewSpacer(),
+		container.New(layout.NewCustomPaddedLayout(0, 0, theme.Padding(), 0), shell.GoldChoice(savedFilters)),
+		layout.NewSpacer()))
+	draftSortControl := container.NewBorder(nil, nil, nil,
 		container.NewHBox(widget.NewLabel("Sort bubbles"),
-			container.New(layout.NewGridWrapLayout(fyne.NewSize(190, draftSortPick.MinSize().Height)), draftSortPick)))
+			container.New(layout.NewGridWrapLayout(fyne.NewSize(190, draftSortPick.MinSize().Height)), draftSortPick)),
+		draftFilters)
 	// Tabs, not radio buttons: the picked kind is bright with a gold line under
 	// it, and the line slides to the next one picked. A row too wide for the
 	// panel scrolls sideways rather than widening the page.
@@ -614,6 +628,8 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		}
 	}
 	formReflow = reflow(logCard)
+	weekdaySlate.Reflow = func() { formReflow(true) }
+	weekendSlate.Reflow = weekdaySlate.Reflow
 	pendingReflow = formReflow
 	savedReflow = func(final bool) { reflow(recentCard)(final) }
 	savedHead, savedArea := shell.CollapsibleTitle("Saved locally", savedList, false, nil, savedReflow)
@@ -1215,7 +1231,7 @@ func showWorklogEditor(ui *shell.UI, heading string, form editorForm) func() {
 		}
 	}
 	back := shell.FadeQuietButton(widget.NewButtonWithIcon("Back", theme.NavigateBackIcon(), closeEditor))
-	popup = ui.ShowEditorPopup(heading, back, form.actions, PopupShell(form))
+	popup, form.actions.reflow = ui.ShowEditorPopup(heading, back, form.actions.row, PopupShell(form))
 	return closeEditor
 }
 
@@ -1272,14 +1288,14 @@ type editorForm struct {
 	date    *WorklogDatePicker
 	Body    fyne.CanvasObject // the fields, sized to fit
 	remarks fyne.CanvasObject // stretches to the foot of the popup
-	actions fyne.CanvasObject
+	actions *worklogActions
 	msg     *editorStatus
 }
 
 // All is the whole form as one object, for callers that place it themselves
 // rather than splitting it across a popup shell.
 func (f editorForm) All() fyne.CanvasObject {
-	view := container.NewVBox(f.actions, f.msg.label, f.Body, f.remarks)
+	view := container.NewVBox(f.actions.row, f.msg.label, f.Body, f.remarks)
 	f.msg.view = view
 	return view
 }
@@ -1582,6 +1598,7 @@ func commitLine(date string) string {
 // and the commits stay accounted for.
 func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) editorForm {
 	isIndependent := r["type"] == backend.KindIndependent
+	isSupport := backend.RowIsSupportSlate(r)
 	createsOwnIssue := backend.RowCreatesOwnIssue(r)
 	refs := backend.RowCommitRefs(r)
 	commitDate := savedCommitDate(ui, r["commit_date"], refs)
@@ -1671,6 +1688,8 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		return "subissue"
 	}
 
+	// Pending commits picked to join this entry, written to it on save.
+	var added []JoinableCommit
 	save := func(push bool) {
 		date := dateE.ISO()
 		if date == "" {
@@ -1695,7 +1714,11 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			remarks, issueBody = text.Values()
 		}
 		mins, _ := strconv.Atoi(strings.TrimSpace(minE.Text))
-		if push && mins <= 0 {
+		if isSupport && mins < 0 {
+			msg.SetText("Worklog minutes cannot be negative.")
+			return
+		}
+		if push && mins <= 0 && !isSupport {
 			msg.SetText("Enter the minutes before pushing.")
 			return
 		}
@@ -1744,6 +1767,13 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			patch["parent_repo"] = strings.TrimSpace(parentRepoE.Text)
 			patch["parent_title"] = strings.TrimSpace(parentTitleE.Text)
 		}
+		var joined []backend.Commit
+		for _, j := range added {
+			joined = append(joined, j.Commit)
+		}
+		for k, v := range JoinCommitsPatch(r, joined) {
+			patch[k] = v
+		}
 		if err := ui.Store.UpdateRow(r["id"], patch); err != nil {
 			ui.Errf(err)
 			return
@@ -1754,11 +1784,25 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			r[k] = v
 		}
 		initialTitle = strings.TrimSpace(descE.Text)
+		// The joined commits are logged now: off the pending list.
+		for _, j := range added {
+			DropLoggedCommits(ui, j.Group, []backend.Commit{j.Commit})
+		}
+		if len(added) > 0 {
+			ui.RefreshLoggedShas()
+		}
+		added = nil
 		refresh()
 		if !push {
 			msg.SetText("Saved.")
 			if onFinished != nil {
 				onFinished()
+			}
+			// A pushed entry that took in commits gives them its Worklog's
+			// reference now, in the same rewrite as its first ones.
+			if len(joined) > 0 && backend.NeedsWorklogRefs(r) {
+				addWorklogRefs(ui, refresh)
+				return
 			}
 			ui.ShowDraftSavedInfo()
 			return
@@ -1834,10 +1878,30 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	} else {
 		header.Add(shell.IssueHyperlink(r["issue"]))
 	}
+	var addField fyne.CanvasObject
 	if !createsOwnIssue {
 		for _, ref := range refs {
 			header.Add(shell.CommitHyperlink(backend.Commit{Repo: ref.Repo, Sha: ref.Sha}))
 		}
+	}
+	if !createsOwnIssue && r["type"] == backend.KindCommit {
+		// A commit from the same day on the same issue joins this entry: its
+		// link goes beside the others and its message under the remarks.
+		addField = addCommitField(ui, r["issue"], backend.OrDefault(commitDate, r["date"]),
+			func() []backend.CommitRef {
+				have := backend.RowCommitRefs(r)
+				for _, j := range added {
+					have = append(have, backend.CommitRef{Repo: j.Commit.Repo, Sha: j.Commit.Sha})
+				}
+				return have
+			},
+			func(j JoinableCommit) {
+				added = append(added, j)
+				header.Add(shell.CommitHyperlink(j.Commit))
+				header.Refresh()
+				text.appendText(backend.BuildRemarks([]backend.Commit{j.Commit}))
+				msg.SetText(backend.Short(j.Commit.Sha) + " joins this entry when you save.")
+			})
 	}
 	if commitDate == "" && len(refs) > 0 && len(ui.Cfg.RepoFolders) > 0 {
 		folders := append([]string(nil), ui.Cfg.RepoFolders...)
@@ -1873,6 +1937,11 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			container.New(widgets.NewRatioRow(0.38, 0.62),
 				shell.Labeled("Repository", parentRepoE),
 				shell.Labeled("Standalone issue title", parentTitleE)))
+	} else if isSupport {
+		fieldRow = container.New(widgets.NewRatioRow(0.34, 0.33, 0.33),
+			shell.Labeled("Worklog date", widget.NewLabel(r["date"])),
+			shell.Labeled("Worklog owner", ownE),
+			shell.Labeled("Worklog mins", minE))
 	} else if createsOwnIssue {
 		fieldRow = container.New(widgets.NewRatioRow(0.34, 0.33, 0.33),
 			labelledPicker("Worklog date", dateE),
@@ -1892,6 +1961,9 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	if hasWorklogTitle {
 		descriptionField = container.New(widgets.NewRatioRow(0.5, 0.5), descriptionField, titleF.View)
 	}
+	if isSupport {
+		descriptionField = titleF.View
+	}
 	remPane := text.pane
 	if sheet != nil {
 		sheetScroll = container.NewVScroll(sheet.View)
@@ -1902,13 +1974,14 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		descriptionField = shell.Labeled("Meeting title", descE)
 		remPane = container.NewBorder(nil, meetingRecordingField(recordingE), nil, nil, remPane)
 	}
-	pushView := shell.GitHubButton(pushBtn)
-	showPushWhenDue(pushView, dateE, rowSent(r))
-	actions := container.NewHBox(saveBtn, pushView)
+	actions := newWorklogActions(saveBtn, pushBtn, dateE, rowSent(r))
+	top := append(notes, header)
+	if addField != nil {
+		top = append(top, addField)
+	}
 	return editorForm{
 		date: dateE,
-		Body: container.NewVBox(append(notes,
-			header,
+		Body: container.NewVBox(append(top,
 			fields,
 			descriptionField)...),
 		remarks: remPane,
@@ -1921,18 +1994,22 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 // commits written to the store; onFinished fires when nothing is left on screen
 // worth reading and the popup can close.
 func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit), onFinished func()) editorForm {
-	// commit checkboxes
-	checks := make([]*widget.Check, len(g.Commits))
-	var commitRows []fyne.CanvasObject
-	for i, c := range g.Commits {
+	// commit checkboxes, one per commit the entry would cover: the group's
+	// own, then any added from the same day below.
+	commits := append([]backend.Commit(nil), g.Commits...)
+	var checks []*widget.Check
+	commitList := container.NewVBox()
+	addCommitRow := func(c backend.Commit) {
 		chk := widget.NewCheck("", nil)
 		chk.SetChecked(true)
-		checks[i] = chk
-		row := container.NewBorder(nil, nil,
+		checks = append(checks, chk)
+		commitList.Add(container.NewBorder(nil, nil,
 			container.NewHBox(shell.GoldChoice(chk), shell.CommitHyperlink(c)),
 			widget.NewLabel(c.Repo),
-			widget.NewLabel(shell.Truncate(c.Message, 70)))
-		commitRows = append(commitRows, row)
+			widget.NewLabel(shell.Truncate(c.Message, 70))))
+	}
+	for _, c := range commits {
+		addCommitRow(c)
 	}
 
 	dateE := NewWorklogDatePicker(ui, g.Date)
@@ -1948,14 +2025,14 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 		return rowPlace(backend.Row{"issue": ref}), ""
 	}
 	// Logged, these commits become an entry standing where they stand now.
-	groupRefs := make([]string, 0, len(g.Commits))
-	for _, c := range g.Commits {
-		groupRefs = append(groupRefs, backend.FormatCommitRef(c.Repo, c.Sha))
-	}
 	dateE.PushProbe = func() (backend.Row, string) {
 		ref, _ := issueFieldRef(issE.Text)
+		groupRefs := make([]string, 0, len(commits))
+		for _, c := range commits {
+			groupRefs = append(groupRefs, backend.FormatCommitRef(c.Repo, c.Sha))
+		}
 		return backend.Row{"id": newEntryID, "issue": ref, "date": dateE.ISO(), "refs": strings.Join(groupRefs, ","),
-			"commit_date": g.Date, "commit_time": earliestCommitTime(g.Commits), "logged_at": newEntrySavedAt}, groupOrderKey(g)
+			"commit_date": g.Date, "commit_time": earliestCommitTime(commits), "logged_at": newEntrySavedAt}, groupOrderKey(g)
 	}
 	dateE.FollowIssue(issE)
 
@@ -1978,7 +2055,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 		var picked []backend.Commit
 		for i, chk := range checks {
 			if chk.Checked {
-				picked = append(picked, g.Commits[i])
+				picked = append(picked, commits[i])
 			}
 		}
 		return picked
@@ -2144,16 +2221,34 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 		dayFillReadout(ui, dateE, minE, ""),
 		titleF.View,
 	)
-	pushView := shell.GitHubButton(pushBtn)
-	showPushWhenDue(pushView, dateE, false)
-	actions := container.NewHBox(saveBtn, pushView)
+	// Other unlogged commits on this issue from the same day: a warning, and a
+	// dropdown to log them in this entry. Each added one is ticked under the
+	// group's own, and its message goes under the remarks, keeping any edits.
+	// Logging takes it off the pending list with the rest (DropLoggedCommits
+	// clears every bubble of this day and issue).
+	top := []fyne.CanvasObject{header, commitList}
+	warning := sameDayWarning(ui, g)
+	if warning != nil {
+		top = append(top, warning)
+	}
+	addField := addCommitField(ui, g.Issue, g.Date,
+		func() []backend.CommitRef { return refsOf(commits) },
+		func(j JoinableCommit) {
+			commits = append(commits, j.Commit)
+			addCommitRow(j.Commit)
+			text.appendText(backend.BuildRemarks([]backend.Commit{j.Commit}))
+			msg.SetText(backend.Short(j.Commit.Sha) + " is logged with this entry.")
+			if warning != nil && len(JoinableCommits(ui.Pending, g.Issue, g.Date, refsOf(commits))) == 0 {
+				warning.Hide()
+			}
+		})
+	if addField != nil {
+		top = append(top, addField)
+	}
+	actions := newWorklogActions(saveBtn, pushBtn, dateE, false)
 	return editorForm{
-		date: dateE,
-		Body: container.NewVBox(
-			header,
-			container.NewVBox(commitRows...),
-			fields,
-		),
+		date:    dateE,
+		Body:    container.NewVBox(append(top, fields)...),
 		remarks: text.pane,
 		actions: actions,
 		msg:     msg,

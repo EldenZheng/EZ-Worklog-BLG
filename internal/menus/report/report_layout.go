@@ -11,12 +11,11 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/shared/shell"
+	"worklog/internal/shared/widgets"
 )
 
 var (
-	ReportSupportSurface          = color.NRGBA{R: 0x0e, G: 0x29, B: 0x47, A: 0xff}
-	reportSupportHeader           = color.NRGBA{R: 0x16, G: 0x3a, B: 0x63, A: 0xff}
-	reportSupportBorder           = color.NRGBA{R: 0x2c, G: 0x5e, B: 0x91, A: 0xff}
+	ReportSupportSurface          = shell.WeekendSupportSurface
 	ReportSupportConversionAccent = color.NRGBA{R: 0x68, G: 0xd3, B: 0x91, A: 0xff}
 )
 
@@ -24,6 +23,15 @@ func reportText(text string) *widget.Label {
 	label := widget.NewLabel(text)
 	label.Wrapping = fyne.TextWrapWord
 	return label
+}
+
+// reportCaption is a footnote line: caption size, muted, wrapping.
+func reportCaption(text string) fyne.CanvasObject {
+	note := widget.NewRichText(&widget.TextSegment{Text: text, Style: widget.RichTextStyle{
+		ColorName: theme.ColorNamePlaceHolder, SizeName: theme.SizeNameCaptionText,
+	}})
+	note.Wrapping = fyne.TextWrapWord
+	return note
 }
 
 func reportWarning(text string) fyne.CanvasObject {
@@ -95,10 +103,8 @@ func reportMetricTintedWithAside(value, label, note, aside, conversion string, s
 // ordinary payable work and the yellow draft projection. action, if set, sits at
 // the right end of its heading.
 func reportMetricDarkBlue(value, label, note, conversion string, action fyne.CanvasObject) fyne.CanvasObject {
-	panel := reportPanelWithAction(label, action,
-		reportMetricContent(value, note, "", conversion, color.White, ReportSupportConversionAccent),
-		ReportSupportSurface, reportSupportHeader, reportSupportBorder)
-	return container.NewThemeOverride(panel, darkBlueReportTheme{Theme: theme.Current()})
+	return shell.WeekendSupportPanel(label, action,
+		reportMetricContent(value, note, "", conversion, color.White, ReportSupportConversionAccent))
 }
 
 func ReportSupportAccent() color.NRGBA { return shell.SupportAccent() }
@@ -109,18 +115,6 @@ func ReportConversionAccent() color.NRGBA {
 		return color.NRGBA{R: 0x68, G: 0xd3, B: 0x91, A: 0xff}
 	}
 	return color.NRGBA{R: 0x16, G: 0x83, B: 0x4f, A: 0xff}
-}
-
-type darkBlueReportTheme struct{ fyne.Theme }
-
-func (t darkBlueReportTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	switch name {
-	case theme.ColorNameForeground, theme.ColorNameForegroundOnPrimary:
-		return color.White
-	case theme.ColorNamePlaceHolder:
-		return color.NRGBA{R: 0xd5, G: 0xe4, B: 0xf3, A: 0xff}
-	}
-	return t.Theme.Color(name, variant)
 }
 
 func reportFact(label, value string) fyne.CanvasObject {
@@ -163,26 +157,7 @@ func reportPanel(title string, content fyne.CanvasObject) fyne.CanvasObject {
 // projected-receivable card uses the draft yellow so it reads as provisional
 // against the settled green panels beside it.
 func reportPanelTinted(title string, content fyne.CanvasObject, surface, header, border color.NRGBA) fyne.CanvasObject {
-	return reportPanelWithAction(title, nil, content, surface, header, border)
-}
-
-// reportPanelWithAction is reportPanelTinted with a control at the right end of
-// the heading band.
-func reportPanelWithAction(title string, action, content fyne.CanvasObject, surface, header, border color.NRGBA) fyne.CanvasObject {
-	background := canvas.NewRectangle(surface)
-	background.CornerRadius = 10
-	background.StrokeColor = border
-	background.StrokeWidth = 1
-	band := canvas.NewRectangle(header)
-	band.CornerRadius = 6
-	heading := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	heading.Wrapping = fyne.TextWrapWord
-	var head fyne.CanvasObject = heading
-	if action != nil {
-		head = container.NewBorder(nil, nil, nil, container.NewCenter(action), heading)
-	}
-	return container.NewStack(background, container.NewPadded(container.NewVBox(
-		container.NewStack(band, head), container.NewPadded(content))))
+	return shell.BandedPanel(title, nil, content, surface, header, border)
 }
 
 // draftPanelTones is the yellow tinting used for the projected receivable
@@ -199,3 +174,56 @@ func draftPanelTones() (surface, header, border color.NRGBA) {
 		color.NRGBA{R: 0xff, G: 0xe8, B: 0xa0, A: 0xff},
 		color.NRGBA{R: 0xc9, G: 0xa5, B: 0x3a, A: 0xff}
 }
+
+// overTargetPanel is a report section tinted with the beige of a day past
+// the payable 480, blended into the window's own background.
+func overTargetPanel(title string, content fyne.CanvasObject) fyne.CanvasObject {
+	ink := shell.OverTargetColor()
+	bg := theme.Color(theme.ColorNameBackground)
+	return reportPanelTinted(title, content,
+		shell.BlendColor(bg, ink, 0.10), shell.BlendColor(bg, ink, 0.22), shell.BlendColor(bg, ink, 0.70))
+}
+
+// periodProjection is one of the period's two "if every day left is worked"
+// figures. On the left its name, the days left in bold gold and the days gone
+// under them; on the right, side by side with a gap, worklog pay alone and
+// with the support bonus, each amount over its conversion in green. Every
+// number counts up with the tiles when the period arrives.
+func periodProjection(title, left, gone string, pay [2][2]string) fyne.CanvasObject {
+	text := func(s string, c color.Color, size float32, bold bool, align fyne.TextAlign) *canvas.Text {
+		t := canvas.NewText(s, c)
+		t.TextSize, t.TextStyle, t.Alignment = size, fyne.TextStyle{Bold: bold}, align
+		metricFigures = append(metricFigures, t)
+		return t
+	}
+	inset := func(o fyne.CanvasObject) fyne.CanvasObject {
+		return container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), o)
+	}
+	fg, muted := theme.Color(theme.ColorNameForeground), theme.Color(theme.ColorNamePlaceHolder)
+	sub := theme.Size(theme.SizeNameSubHeadingText)
+	name := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	days := container.NewVBox(name, inset(container.NewVBox(
+		text(left, widgets.LogoGold, sub, true, fyne.TextAlignLeading),
+		text(gone, muted, theme.CaptionTextSize(), false, fyne.TextAlignLeading))))
+
+	column := func(heading string, amounts [2]string) fyne.CanvasObject {
+		h := canvas.NewText(heading, muted)
+		h.TextSize, h.Alignment = theme.CaptionTextSize(), fyne.TextAlignTrailing
+		cells := []fyne.CanvasObject{h, text(amounts[0], fg, sub, true, fyne.TextAlignTrailing)}
+		if amounts[1] != "" {
+			cells = append(cells, text(amounts[1], ReportConversionAccent(), theme.TextSize(), true, fyne.TextAlignTrailing))
+		}
+		return container.NewVBox(cells...)
+	}
+	gap := canvas.NewRectangle(color.Transparent)
+	gap.SetMinSize(fyne.NewSize(theme.Padding()*6, 0))
+	money := inset(container.NewHBox(column("Worklog", pay[0]), gap, column("+ support", pay[1])))
+	row := container.NewBorder(nil, nil, nil, container.NewVBox(layout.NewSpacer(), money, layout.NewSpacer()), days)
+	// A gap under each projection, so the divider and the footnote do not sit
+	// on its figures.
+	return container.New(layout.NewCustomPaddedLayout(0, theme.Padding()*3, 0, 0), row)
+}
+
+// refreshRateIcon is a banknote, for the Report's "Refresh rate": the button
+// is about money, not about GitHub.
+var refreshRateIcon = theme.NewThemedResource(fyne.NewStaticResource("banknote.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#000" fill-rule="evenodd" d="M3 5.5h18a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 17V7A1.5 1.5 0 0 1 3 5.5Zm.5 2v9h17v-9ZM12 8.75a3.25 3.25 0 1 1 0 6.5a3.25 3.25 0 0 1 0-6.5ZM5 9.25a1 1 0 1 1 0 2a1 1 0 0 1 0-2Zm14 3.5a1 1 0 1 1 0 2a1 1 0 0 1 0-2Z"/></svg>`)))

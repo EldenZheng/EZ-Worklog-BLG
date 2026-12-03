@@ -68,7 +68,7 @@ func SupportTitlePrefix(cfg Config) string {
 // however it is written ("Team A Support", "Team A/Group A support",
 // "Support - Group A").
 var (
-	rotaSupportTitle = regexp.MustCompile(`(?i):\s*weekly\s+support\b|\bweekend\s+support\b`)
+	rotaSupportTitle = regexp.MustCompile(`(?i):\s*weekly\s+support\b|\b(?:weekend|weekday)\s+support\b`)
 	teamWord         = regexp.MustCompile(`(?i)\b(team|group)\b`)
 	supportWord      = regexp.MustCompile(`(?i)\bsupport\b`)
 )

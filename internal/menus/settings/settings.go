@@ -372,7 +372,9 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 			ui.Cfg.FxUpdated = shell.Today()
 			_ = ui.Store.SaveConfig(ui.Cfg)
 			refreshRateReadout()
-			msg.SetText(fmt.Sprintf("1 %s = %s %s (%s)", ui.Cfg.Currency, shell.CommaAmount(r), disp, ui.Cfg.FxUpdated))
+			// The header's readout shows the new rate; the message line under
+			// the page has nothing more to add.
+			msg.SetText("")
 		})
 	})
 
@@ -459,7 +461,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	// project boards on the bottom.
 	fieldsCol := container.NewVBox(
 		shell.LabeledHint("Repos and orgs", "One per line, or comma-separated. A bare org name scans every repo it owns.", repos),
-		shell.LabeledHint("Repo folders", "Your clones, one folder per line: a clone, or a folder of clones. The app adds each Worklog's reference to its commits there and force-pushes the branch.", repoFolders),
+		shell.LabeledHint("Repo folders", "Your clones, one folder per line: a clone, or a folder of clones (clones nested up to four folders down count too). The app adds each Worklog's reference to its commits there and force-pushes the branch.", repoFolders),
 		shell.LabeledHint("Project board URLs", "One per line. Status and Report read every board on the list, filtered to the worklog owner above.", projURL),
 		shell.LabeledHint("Board view URLs", "Optional saved views for weekly links. Blank uses the project boards above.", boardViews),
 		shell.LabeledHint("Kanban boards and filters", "Project URLs are read directly; shared view changes do not affect these filters. Applies to Kanban and Sprint Calendar.", kanbanFields),
@@ -487,9 +489,9 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	)
 	salarySection.Add(container.NewVBox(pairRows([]fyne.CanvasObject{
 		shell.LabeledHint("Weekend support from 30 Nov 2026", "Payment per set of seven issues in the salary currency. Defaults to 400.", newSupportPay),
-		shell.LabeledHint("Weekday support from 30 Nov 2026", "Minutes per shift for worklog previews. Defaults to 270.", newSupportMins),
+		shell.LabeledHint("Weekday support from 30 Nov 2026", "Minutes per shift for previews and new drafts. Defaults to 270.", newSupportMins),
 		shell.LabeledHint("Weekend support before 30 Nov 2026", "Payment per set completed before this date.", supportPay),
-		shell.LabeledHint("Weekday support before 30 Nov 2026", "Minutes per shift for earlier worklog previews. Defaults to 180.", supportMins),
+		shell.LabeledHint("Weekday support before 30 Nov 2026", "Minutes per shift for earlier previews and new drafts. Defaults to 180.", supportMins),
 	})...))
 	worklogFields := []fyne.CanvasObject{
 		shell.LabeledHint("Look back", "Days back the commit sweep scans for unlogged work.", back),

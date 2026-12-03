@@ -18,15 +18,16 @@ import (
 // time, so folding moves at the same pace as the hovers around it.
 const foldSlideTime = widgets.HoverDuration
 
-// Fold shows the top share of its content, cut off below, so a section can
-// slide open and shut. It is a Scrollable only because Fyne clips nothing
+// Fold clips its content along one axis so it can slide open and shut.
+// It is a Scrollable only because Fyne clips nothing
 // else; it never scrolls, and the patched wheel passes straight through it.
 type Fold struct {
 	widget.BaseWidget
-	Content fyne.CanvasObject
-	share   float32 // 0 shut, 1 fully open
-	open    bool
-	slide   *fyne.Animation
+	Content    fyne.CanvasObject
+	share      float32 // 0 shut, 1 fully open
+	open       bool
+	slide      *fyne.Animation
+	horizontal bool
 	// Duration and Curve, when set, replace the default slide's.
 	Duration time.Duration
 	Curve    fyne.AnimationCurve
@@ -41,6 +42,13 @@ func NewFold(content fyne.CanvasObject, open bool) *Fold {
 		f.Hide()
 	}
 	f.ExtendBaseWidget(f)
+	return f
+}
+
+// NewHorizontalFold opens and closes across the width of its content.
+func NewHorizontalFold(content fyne.CanvasObject, open bool) *Fold {
+	f := NewFold(content, open)
+	f.horizontal = true
 	return f
 }
 
@@ -90,6 +98,10 @@ func (f *Fold) Slide(open bool, relayout func(final bool)) {
 	})
 	slide.Curve = curve
 	f.slide = slide
+	if !animationsOn() {
+		slide.Tick(1)
+		return
+	}
 	slide.Start()
 }
 
@@ -103,13 +115,16 @@ func (f *Fold) CreateRenderer() fyne.WidgetRenderer {
 type foldRenderer struct{ f *Fold }
 
 func (f *Fold) layoutContent(size fyne.Size) {
-	full := f.Content.MinSize().Height
-	// The content stands still and is uncovered from the top down, as the
-	// Status day panel's pieces are: moving it as well read as a judder.
+	full := f.Content.MinSize()
+	// Only the visible portion changes. The clipped content keeps its size.
 	if f.Content.Position() != (fyne.Position{}) {
 		f.Content.Move(fyne.Position{})
 	}
-	if want := fyne.NewSize(size.Width, max(full, size.Height)); f.Content.Size() != want {
+	want := fyne.NewSize(size.Width, max(full.Height, size.Height))
+	if f.horizontal {
+		want = fyne.NewSize(max(full.Width, size.Width), size.Height)
+	}
+	if f.Content.Size() != want {
 		f.Content.Resize(want)
 	}
 }
@@ -122,6 +137,9 @@ func (r *foldRenderer) MinSize() fyne.Size {
 		return m
 	}
 	// Whole pixels while moving, so text does not shimmer between them.
+	if r.f.horizontal {
+		return fyne.NewSize(float32(math.Round(float64(m.Width*r.f.share))), m.Height)
+	}
 	return fyne.NewSize(m.Width, float32(math.Round(float64(m.Height*r.f.share))))
 }
 

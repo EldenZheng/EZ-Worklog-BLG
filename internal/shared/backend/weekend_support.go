@@ -1,21 +1,44 @@
 package backend
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// A weekend support slate is the week's support paperwork filed up front: under
-// the team's epic ("Adib, Elden, … : Weekend Support (09 Nov - 15 Nov)") one
-// epic of the user's own ("Elden Worklog: Weekend Support (09 Nov - 15 Nov)"),
-// and under that a blank worklog for each of the seven days, titled with the
-// day's shift and carrying the questions the day is reported against.
+// A weekend support slate groups daily Worklogs under the user's weekly epic,
+// which sits under the team's epic. Each Worklog is titled with its shift and
+// carries the questions the day is reported against.
 
 // WeekendSupportRemarks is the Worklog (Remarks) every day of the slate carries.
 const WeekendSupportRemarks = "Weekend Support"
+
+const (
+	KindWeekendSupport    = "weekend_support"
+	KindWeekdaySupport    = "weekday_support"
+	WeekdaySupportRemarks = "Weekday Support"
+	WeekdaySupportDays    = 5
+)
+
+func RowIsSupportSlate(r Row) bool {
+	return r["type"] == KindWeekendSupport || r["type"] == KindWeekdaySupport
+}
+
+type supportSlate struct {
+	kind, label string
+	days        int
+}
+
+var (
+	weekendSlate = supportSlate{KindWeekendSupport, WeekendSupportRemarks, SupportSetSize}
+	weekdaySlate = supportSlate{KindWeekdaySupport, WeekdaySupportRemarks, WeekdaySupportDays}
+)
 
 // WeekendSupportShift is the hours a day is covered: all day on a weekend or a
 // public holiday, otherwise either side of office hours.
@@ -51,16 +74,39 @@ func supportDay(t time.Time) string {
 
 // WeekendSupportRange is the week as the epics name it: "09 Nov - 15 Nov".
 func WeekendSupportRange(weekStart string) string {
+	return supportRange(weekStart, weekendSlate.days)
+}
+
+func supportRange(weekStart string, days int) string {
 	t, err := time.Parse("2006-01-02", weekStart)
 	if err != nil {
 		return weekStart
 	}
-	return t.Format("02 Jan") + " - " + t.AddDate(0, 0, 6).Format("02 Jan")
+	return t.Format("02 Jan") + " - " + t.AddDate(0, 0, days-1).Format("02 Jan")
 }
 
 // WeekendSupportEpicTitle names the user's own epic for the week.
 func WeekendSupportEpicTitle(cfg Config, weekStart string) string {
-	return fmt.Sprintf("%s Worklog: Weekend Support (%s)", DisplayName(cfg), WeekendSupportRange(weekStart))
+	return weekendSlate.epicTitle(cfg, weekStart)
+}
+
+func (s supportSlate) epicTitle(cfg Config, weekStart string) string {
+	return fmt.Sprintf("%s Worklog: %s (%s)", DisplayName(cfg), s.label, supportRange(weekStart, s.days))
+}
+
+func (s supportSlate) dayPrefix(cfg Config, date string) string {
+	if s.kind == KindWeekdaySupport {
+		t, _ := time.Parse(time.DateOnly, date)
+		return fmt.Sprintf("%s (%s)", SupportTitlePrefix(cfg), supportDay(t))
+	}
+	return weekendSupportDayPrefix(cfg, date)
+}
+
+func (s supportSlate) dayTitle(cfg Config, date string, holiday bool) string {
+	if s.kind == KindWeekdaySupport {
+		return s.dayPrefix(cfg, date)
+	}
+	return WeekendSupportDayTitle(cfg, date, holiday)
 }
 
 // weekendSupportDayPrefix is the part of a day's title that does not depend on
@@ -82,10 +128,64 @@ func WeekendSupportDayBody(ds string, holiday bool) string {
 	t, _ := time.Parse("2006-01-02", ds)
 	return fmt.Sprintf("Weekend Support Time: %s, %s, %d %s MYT\n\n"+
 		"Which customers reported issues before 9 a.m.?\n\nAnswer: \n\n"+
-		"Which customers reported issues after 6 p.m.?\n\nAnswer: \n\n"+
-		"Active Customers I Communicated With: \nActive Customers (No Direct Communication): \n\n"+
-		"Category::\n\nCreated issues ",
+		"Which customers reported issues after 6 p.m.?\n\nAnswer: \n\n"+supportBodyTail,
 		t.Weekday(), supportDay(t), t.Year(), WeekendSupportShift(ds, holiday))
+}
+
+const supportBodyTail = "Active Customers I Communicated With: \nActive Customers (No Direct Communication): \n\n" +
+	"Category::\n\nCreated issues "
+
+func (s supportSlate) dayBody(date string, holiday bool) string {
+	if s.kind == KindWeekdaySupport {
+		t, _ := time.Parse(time.DateOnly, date)
+		return fmt.Sprintf("Weekday Support: %s, %s, %d MYT\n\n", t.Weekday(), supportDay(t), t.Year()) +
+			"Which customers reported issues during your support shift?\n\nAnswer: \n\n" + supportBodyTail
+	}
+	return WeekendSupportDayBody(date, holiday)
+}
+
+// PendingWeekendSupportItems represents unpushed daily drafts for projections.
+// A partially pushed draft already present in the fetched Worklogs counts once.
+func PendingWeekendSupportItems(cfg Config, rows []Row, fetched []WorklogItem, from, to string) []WorklogItem {
+	seenURLs := make(map[string]bool)
+	seenTitles := make(map[string]bool)
+	titleKey := func(repo, date, title string) string {
+		// The shift can change from workday to holiday without creating another day.
+		base, _, _ := strings.Cut(strings.TrimSpace(title), ", (")
+		return strings.ToLower(repo + "|" + date + "|" + base)
+	}
+	for _, it := range fetched {
+		if it.URL != "" {
+			seenURLs[strings.ToLower(it.URL)] = true
+		}
+		if repo := it.Repo(); repo != "" && strings.Contains(strings.ToLower(it.Title), "weekend support") {
+			seenTitles[titleKey(repo, it.Date, it.Title)] = true
+		}
+	}
+	seenDrafts := make(map[string]bool)
+	var pending []WorklogItem
+	for _, row := range rows {
+		date := row["date"]
+		if row["type"] != KindWeekendSupport || row["pushed_at"] != "" || date < from || date > to || !ValidPlannerDate(date) {
+			continue
+		}
+		owner := strings.TrimSpace(OrDefault(row["owner"], cfg.WorklogOwner))
+		if cfg.WorklogOwner != "" && !strings.EqualFold(owner, strings.TrimSpace(cfg.WorklogOwner)) {
+			continue
+		}
+		org, repo, _, err := SplitIssue(row["issue"])
+		if err != nil {
+			continue
+		}
+		key := "local-support/" + strings.ToLower(row["issue"]+"/"+date+"/"+owner)
+		title := OrDefault(row["worklog_title"], WeekendSupportDayTitle(cfg, date, false))
+		if seenDrafts[key] || seenURLs[strings.ToLower(row["issue_url"])] || seenTitles[titleKey(org+"/"+repo, date, title)] {
+			continue
+		}
+		seenDrafts[key] = true
+		pending = append(pending, WorklogItem{Date: date, Title: WeekendSupportRemarks, URL: key, Minutes: row.Minutes(), Owner: owner})
+	}
+	return pending
 }
 
 var supportRangeRe = regexp.MustCompile(`\((\d{1,2}) ([A-Za-z]{3}) - (\d{1,2}) ([A-Za-z]{3})\)`)
@@ -118,24 +218,108 @@ func absDuration(d time.Duration) time.Duration {
 	return d
 }
 
-// SlateResult is what CreateWeekendSupportSlate filed. Notes say what was found
-// already there and reused; Problems say what did not get written.
-type SlateResult struct {
-	EpicURL  string
-	DayURLs  []string
-	Notes    []string
-	Problems []string
+// SaveWeekendSupportSlate adds local drafts for the missing days. A repeated
+// save preserves any existing answers, minutes, and push state.
+func (s *Store) SaveWeekendSupportSlate(cfg Config, parentLink, week string, holidays map[string]bool) ([]Row, error) {
+	return s.saveSupportSlate(cfg, parentLink, week, holidays, weekendSlate)
 }
 
-// CreateWeekendSupportSlate files the user's epic for the week under parentRef
-// and a blank worklog under it for each of the seven days. holidays marks the
-// weekdays covered all day.
-//
-// It can be run again: an epic or a day already filed under its title is reused
-// rather than filed twice, so a run cut short is finished by running it again.
-var CreateWeekendSupportSlate = createWeekendSupportSlate
+// SaveWeekdaySupportSlate adds missing workday drafts at the configured shift length.
+func (s *Store) SaveWeekdaySupportSlate(cfg Config, parentLink, week string, holidays map[string]bool) ([]Row, error) {
+	return s.saveSupportSlate(cfg, parentLink, week, holidays, weekdaySlate)
+}
 
-func createWeekendSupportSlate(cfg Config, parentRef, weekStart string, holidays map[string]bool, progress ...func(FetchProgress)) (SlateResult, error) {
+func (s *Store) saveSupportSlate(cfg Config, parentLink, week string, holidays map[string]bool, slate supportSlate) ([]Row, error) {
+	ref, err := IssueRefFromAny(parentLink)
+	if err != nil {
+		return nil, err
+	}
+	if !ValidPlannerDate(week) || WeekStartOf(week) != week {
+		return nil, GhErr("Choose a valid support week.")
+	}
+	if DisplayName(cfg) == "" {
+		return nil, GhErr("Set the worklog owner or display name in Settings before saving the slate.")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.readRowsLocked()
+	if err != nil {
+		return nil, err
+	}
+	saved := make(map[string]bool)
+	for _, row := range rows {
+		if row["type"] == slate.kind && strings.EqualFold(row["issue"], ref) {
+			saved[row["date"]] = true
+		}
+	}
+	var drafts []Row
+	for i := 0; i < slate.days; i++ {
+		date := AddDays(week, i)
+		if saved[date] || slate.kind == KindWeekdaySupport && holidays[date] {
+			continue
+		}
+		title := slate.dayTitle(cfg, date, holidays[date])
+		draft := Row{
+			"type": slate.kind, "date": date, "issue": ref, "mode": "subissue",
+			"owner": strings.TrimSpace(cfg.WorklogOwner), "description": title, "worklog_title": title,
+			"remarks": slate.label, "issue_body": slate.dayBody(date, holidays[date]),
+		}
+		if slate.kind == KindWeekdaySupport {
+			draft["minutes"] = strconv.Itoa(cfg.WeekdaySupportMinutes(date))
+		}
+		drafts = append(drafts, draft)
+	}
+	if len(drafts) == 0 {
+		return nil, nil
+	}
+	return s.appendRowsLocked(rows, drafts)
+}
+
+func findSupportEpic(parent IssueNode, title string) *SubIssue {
+	for i, sub := range parent.SubIssues.Nodes {
+		if strings.EqualFold(strings.TrimSpace(sub.Title), title) {
+			return &parent.SubIssues.Nodes[i]
+		}
+	}
+	return nil
+}
+
+func readSupportEpic(url string) (IssueNode, error) {
+	ref, err := IssueRefFromAny(url)
+	if err != nil {
+		return IssueNode{}, err
+	}
+	_, _, _, epic, err := GetIssueContext(ref)
+	return epic, err
+}
+
+func (s supportSlate) findDay(cfg Config, epic IssueNode, date string) *SubIssue {
+	prefix := strings.ToLower(s.dayPrefix(cfg, date))
+	for i, sub := range epic.SubIssues.Nodes {
+		if sub.URL != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(sub.Title)), prefix) {
+			return &epic.SubIssues.Nodes[i]
+		}
+	}
+	return nil
+}
+
+var supportPushMu sync.Mutex
+
+// PushWeekendSupportDraft files just this draft under the user's weekly epic.
+// The weekly epic is created lazily, at the first daily push.
+func PushWeekendSupportDraft(cfg Config, row Row, progress ...func(FetchProgress)) (PushResult, error) {
+	return pushSupportDraft(cfg, row, weekendSlate, progress...)
+}
+
+// PushSupportDraft files a weekday or weekend Worklog under its weekly epic.
+func PushSupportDraft(cfg Config, row Row, progress ...func(FetchProgress)) (PushResult, error) {
+	if row["type"] == KindWeekdaySupport {
+		return pushSupportDraft(cfg, row, weekdaySlate, progress...)
+	}
+	return PushWeekendSupportDraft(cfg, row, progress...)
+}
+
+func pushSupportDraft(cfg Config, row Row, slate supportSlate, progress ...func(FetchProgress)) (PushResult, error) {
 	emit := func(done int, stage string) {
 		for _, f := range progress {
 			if f != nil {
@@ -143,103 +327,182 @@ func createWeekendSupportSlate(cfg Config, parentRef, weekStart string, holidays
 			}
 		}
 	}
-	var res SlateResult
-	if strings.TrimSpace(DisplayName(cfg)) == "" {
-		return res, GhErr("Set the worklog owner or display name in Settings first; the slate is titled with it.")
+	date := row["date"]
+	if !ValidPlannerDate(date) {
+		return PushResult{}, GhErr("Choose a valid support date first.")
 	}
-	days := make([]string, 7)
-	for i := range days {
-		days[i] = AddDays(weekStart, i)
+	if slate.kind == KindWeekdaySupport && IsWeekend(date) {
+		return PushResult{}, GhErr("Weekday support must be dated Monday through Friday.")
 	}
-	emit(2, "Reading the epic")
-	o, r, _, parent, err := GetIssueContext(parentRef)
+	if !RowPushable(row, WorkDate(time.Now())) {
+		return PushResult{}, GhErr("This support day is dated %s, in the future. Push it on or after that day.", date)
+	}
+	if row.Minutes() < 0 {
+		return PushResult{}, GhErr("Worklog minutes cannot be negative.")
+	}
+	if DisplayName(cfg) == "" {
+		return PushResult{}, GhErr("Set the worklog owner or display name in Settings first.")
+	}
+	supportPushMu.Lock()
+	defer supportPushMu.Unlock()
+	weekStart := WeekStartOf(date)
+	emit(5, "Reading the team epic")
+	o, repo, _, parent, err := GetIssueContext(row["issue"])
 	if err != nil {
-		return res, err
+		return PushResult{}, err
 	}
-	chosen := pickProject(parent.ProjectItems.Nodes)
-	if chosen == nil {
-		res.Problems = append(res.Problems, "The epic isn't on a project board, so no fields were set.")
-	}
-
-	// The user's epic: reused when the week already has one.
-	epicTitle := WeekendSupportEpicTitle(cfg, weekStart)
-	var epic IssueNode
-	for _, s := range parent.SubIssues.Nodes {
-		if strings.EqualFold(strings.TrimSpace(s.Title), epicTitle) {
-			res.Notes = append(res.Notes, fmt.Sprintf("Reused #%d, already under the epic.", s.Number))
-			res.EpicURL = s.URL
-			break
-		}
-	}
-	if res.EpicURL == "" {
-		emit(5, "Creating "+epicTitle)
-		url, id, problems, err := createSlateIssue(o, r, parent.ID, epicTitle, "", "Epic")
+	epicTitle := slate.epicTitle(cfg, weekStart)
+	var epicURL string
+	var notes, problems []string
+	if sub := findSupportEpic(parent, epicTitle); sub != nil {
+		epicURL = sub.URL
+	} else {
+		mark := sha256.Sum256([]byte(parent.ID + "\n" + weekStart + "\n" + epicTitle))
+		kind := strings.ReplaceAll(slate.kind, "_", "-")
+		body := entryMarker(fmt.Sprintf("%s-%x", kind, mark))
+		found, err := findIssueByMarker(o, repo, body, weekStart)
 		if err != nil {
-			return res, err
+			return PushResult{}, err
 		}
-		res.EpicURL = url
-		res.Problems = append(res.Problems, problems...)
-		if chosen != nil {
-			res.Problems = append(res.Problems, placeOnBoard(&chosen.Project, id, "", "", "")...)
+		var id string
+		if found != nil {
+			_, problems = adoptWorklog(parent, found, nil)
+			if len(problems) > 0 {
+				return PushResult{}, GhErr("Could not link the weekly epic %s under the team epic. %s", found.URL, strings.Join(problems, " "))
+			}
+			epicURL, id = found.URL, found.ID
+			problems = setWeekendSupportEpicType(o, id)
+		} else {
+			emit(10, "Creating the weekly epic")
+			url, issueID, linked, issues, err := createSlateIssue(o, repo, parent.ID, epicTitle, body)
+			if err != nil {
+				return PushResult{}, err
+			}
+			if !linked {
+				return PushResult{}, GhErr("Could not link the weekly epic %s under the team epic. %s", url, strings.Join(issues, " "))
+			}
+			epicURL, id = url, issueID
+			problems = append(issues, setWeekendSupportEpicType(o, id)...)
 		}
 	}
-	emit(12, "Reading "+epicTitle)
-	epicRef, err := IssueRefFromAny(res.EpicURL)
-	if err == nil {
-		_, _, _, epic, err = GetIssueContext(epicRef)
-	}
+	epic, err := readSupportEpic(epicURL)
 	if err != nil {
-		res.Problems = append(res.Problems, "Could not read the new epic back: "+err.Error())
-		return res, nil
+		return PushResult{}, err
 	}
-
-	owner := strings.TrimSpace(cfg.WorklogOwner)
-	for i, ds := range days {
-		emit(15+i*12, "Filing "+ds)
-		prefix := strings.ToLower(weekendSupportDayPrefix(cfg, ds))
-		found := ""
-		for _, s := range epic.SubIssues.Nodes {
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Title)), prefix) {
-				found = s.URL
-				break
+	projects, projectErr := weekendSupportProjects(cfg, o, epic, parent)
+	if projectErr != nil {
+		problems = append(problems, projectErr.Error())
+	}
+	if chosen := pickProject(projects); chosen != nil && pickProject(epic.ProjectItems.Nodes) == nil {
+		problems = append(problems, placeWeekendSupportEpicOnBoard(&chosen.Project, epic.ID)...)
+	}
+	remarks := OrDefault(row["remarks"], slate.label)
+	body := loggedForBody(OrDefault(WorklogIssueBody(row, remarks), remarks), date)
+	title := OrDefault(row["worklog_title"], row["description"])
+	existing := FindSubIssueByURL(epic, row["issue_url"])
+	if existing == nil {
+		existing = FindSubIssueByMarker(epic, body)
+	}
+	if existing == nil && row["issue_url"] != "" {
+		found, err := lookupIssue(row["issue_url"])
+		if err != nil {
+			return PushResult{}, err
+		}
+		existing, problems = adoptWorklog(epic, found, problems)
+	}
+	if existing == nil {
+		existing = slate.findDay(cfg, epic, date)
+		if slate.kind == KindWeekendSupport && existing != nil && row.Minutes() == 0 && remarks == slate.label &&
+			isUnchangedSupportDraft(cfg, row, date, title) {
+			return PushResult{URL: existing.URL, Notes: []string{"This day already has a support Worklog on GitHub."}, Problems: problems}, nil
+		}
+	}
+	if existing == nil {
+		found, err := findIssueByMarker(o, repo, body, date)
+		if err != nil {
+			return PushResult{}, err
+		}
+		existing, problems = adoptWorklog(epic, found, problems)
+	}
+	owner := OrDefault(row["owner"], cfg.WorklogOwner)
+	if existing != nil {
+		// A fresh draft template must not erase answers entered on an older
+		// slate before it moved to Saved locally.
+		text := strings.TrimSpace(row["issue_body"])
+		if strings.TrimSpace(existing.Body) != "" && (text == strings.TrimSpace(slate.dayBody(date, false)) || text == strings.TrimSpace(slate.dayBody(date, true))) {
+			body = loggedForBody(existing.Body, date)
+		}
+		if body != existing.Body || title != existing.Title {
+			if _, err := Gh([]string{"issue", "edit", existing.URL, "--title", title, "--body", body}); err != nil {
+				problems = append(problems, "Could not update the support Worklog: "+err.Error())
 			}
 		}
-		if found != "" {
-			res.Notes = append(res.Notes, ds+" was already filed; left as it is.")
-			res.DayURLs = append(res.DayURLs, found)
-			continue
-		}
-		holiday := holidays[ds] && !IsWeekend(ds)
-		url, id, problems, err := createSlateIssue(o, r, epic.ID,
-			WeekendSupportDayTitle(cfg, ds, holiday), WeekendSupportDayBody(ds, holiday), "Worklog")
-		if err != nil {
-			res.Problems = append(res.Problems, ds+": "+err.Error())
-			continue
-		}
-		res.DayURLs = append(res.DayURLs, url)
-		res.Problems = append(res.Problems, problems...)
-		if chosen != nil {
-			res.Problems = append(res.Problems, placeOnBoard(&chosen.Project, id, ds, owner, WeekendSupportRemarks)...)
-		}
+		notes = append(notes, fmt.Sprintf("Reused the support Worklog for %s.", date))
+		return pushToProject(o, existing.URL, existing.ID, projects, date, owner,
+			row.Minutes(), remarks, notes, problems, emit, 45, 100, cfg.PushMinutesTo)
 	}
-	emit(100, "Done")
-	return res, nil
+	if date > WorkDate(time.Now()) {
+		return PushResult{}, GhErr("A new support Worklog cannot be created before %s.", date)
+	}
+	emit(30, "Creating the daily Worklog")
+	url, id, _, issues, err := createSlateIssue(o, repo, epic.ID, title, body)
+	if err != nil {
+		return PushResult{}, err
+	}
+	problems = append(problems, issues...)
+	if id == "" {
+		return PushResult{URL: url, Problems: problems}, nil
+	}
+	return pushToProject(o, url, id, projects, date, owner,
+		row.Minutes(), remarks, notes, problems, emit, 55, 100, cfg.PushMinutesTo)
 }
 
-// createSlateIssue files one issue assigned to the user, links it under parentID
-// and gives it an issue type. Only a failed create is an error: the issue is
+func weekendSupportProjects(cfg Config, org string, epic, team IssueNode) ([]projectItem, error) {
+	if len(epic.ProjectItems.Nodes) > 0 {
+		return epic.ProjectItems.Nodes, nil
+	}
+	if len(team.ProjectItems.Nodes) > 0 {
+		return team.ProjectItems.Nodes, nil
+	}
+	ref, err := ProjectForIssue(cfg, org)
+	if err != nil {
+		return nil, err
+	}
+	root := map[string]string{"orgs": "organization", "users": "user"}[ref.OwnerKind]
+	p, err := fetchWorklogProject(ref, root)
+	if err != nil {
+		return nil, err
+	}
+	if p.ID == "" {
+		return nil, GhErr("Could not read the ID of project %d for %s.", ref.Number, ref.Login)
+	}
+	return []projectItem{{Project: *p}}, nil
+}
+
+func isUnchangedSupportDraft(cfg Config, row Row, date, title string) bool {
+	for _, holiday := range []bool{false, true} {
+		if title == WeekendSupportDayTitle(cfg, date, holiday) &&
+			strings.TrimSpace(row["issue_body"]) == strings.TrimSpace(WeekendSupportDayBody(date, holiday)) {
+			return true
+		}
+	}
+	return false
+}
+
+// createSlateIssue files one issue assigned to the user and links it under
+// parentID. Only a failed create is an error: the issue is
 // there whatever goes wrong after, so later steps come back as problems.
-func createSlateIssue(owner, repo, parentID, title, body, issueType string) (url, id string, problems []string, err error) {
+func createSlateIssue(owner, repo, parentID, title, body string) (url, id string, linked bool, problems []string, err error) {
 	out, err := Gh([]string{
 		"issue", "create", "--repo", owner + "/" + repo, "--title", title,
 		"--body", body, "--assignee", "@me",
 	})
 	if err != nil {
-		return "", "", nil, err
+		return "", "", false, nil, err
 	}
 	url = lastLine(out)
 	if id, err = viewID(url); err != nil {
-		return url, "", []string{title + ": created but could not read its id: " + err.Error()}, nil
+		return url, "", false, []string{title + ": created but could not read its id: " + err.Error()}, nil
 	}
 	if _, e := Gh([]string{
 		"api", "graphql", "-f",
@@ -247,19 +510,28 @@ func createSlateIssue(owner, repo, parentID, title, body, issueType string) (url
 		"-F", "p=" + parentID, "-F", "c=" + id,
 	}, "GraphQL-Features: sub_issues"); e != nil {
 		problems = append(problems, title+": could not link as sub-issue: "+e.Error())
+	} else {
+		linked = true
 	}
-	if typeID, e := issueTypeID(owner, issueType); e == nil {
-		if e := setIssueType(id, typeID); e != nil {
-			problems = append(problems, title+": could not set the "+issueType+" type: "+e.Error())
-		}
-	}
-	return url, id, problems, nil
+	return url, id, linked, problems, nil
 }
 
-// placeOnBoard adds an issue to the board in its Created column and, for a day,
-// writes its Worklog date, owner and remarks. Minutes are left for the day's
-// own push.
-func placeOnBoard(proj *project, contentID, wdate, owner, remarks string) (problems []string) {
+func setWeekendSupportEpicType(org, id string) []string {
+	typeID, err := issueTypeID(org, "Epic")
+	if errors.Is(err, ErrNoIssueType) {
+		return nil
+	}
+	if err == nil {
+		err = setIssueType(id, typeID)
+	}
+	if err != nil {
+		return []string{"Could not set the weekly issue's Epic type: " + err.Error()}
+	}
+	return nil
+}
+
+// placeWeekendSupportEpicOnBoard puts the weekly epic in the Created column.
+func placeWeekendSupportEpicOnBoard(proj *project, contentID string) (problems []string) {
 	if contentID == "" {
 		return nil
 	}
@@ -291,22 +563,6 @@ func placeOnBoard(proj *project, contentID, wdate, owner, remarks string) (probl
 				"--field-id", f.ID, "--single-select-option-id", opt}); e != nil {
 				problems = append(problems, "Could not set Status to Created: "+e.Error())
 			}
-		}
-	}
-	for _, p := range []struct {
-		f           *field
-		flag, value string
-	}{
-		{findField(fields, "worklog", "date"), "--date", wdate},
-		{findField(fields, "worklog", "owner"), "--text", owner},
-		{findField(fields, "worklog", "remark"), "--text", remarks},
-	} {
-		if p.f == nil || p.value == "" {
-			continue
-		}
-		if _, e := Gh([]string{"project", "item-edit", "--project-id", proj.ID, "--id", item,
-			"--field-id", p.f.ID, p.flag, p.value}); e != nil {
-			problems = append(problems, fmt.Sprintf("%s: %s", p.f.Name, e.Error()))
 		}
 	}
 	return problems

@@ -154,7 +154,7 @@ func DrawWeekStrip(ui *shell.UI) {
 		// Numbered before the filters, as Saved locally is: see PushOrder.
 		order = shownPushOrder(ui, rows)
 		for _, r := range ui.ShownRows(rows) {
-			if !ui.RowMatchesSearch(r) {
+			if !ui.RowMatchesSearch(r) || hidePartialPush(ui, r) {
 				continue
 			}
 			if r["pushed_at"] != "" {
@@ -168,7 +168,7 @@ func DrawWeekStrip(ui *shell.UI) {
 	// setting, so one week's shift is never carried into another.
 	walkTo := func(start string) {
 		ui.WeekStart = start
-		DrawWeekStrip(ui)
+		DrawRecent(ui)
 	}
 	h := weekHeadFor(ui)
 	prev, next, here, refresh := h.prev, h.next, h.here, h.refresh
@@ -569,18 +569,19 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	// remains the default; creation order is useful when clearing drafts FIFO.
 	SortDraftRows(local, ui.DraftSort)
 
-	// Keep local whole for the shared totals; the draft key controls the yellow
-	// minutes independently of the purple plan.
-	drafts := ui.ShownDrafts(local)
+	// Keep local whole for the shared totals; the draft key and the today-only
+	// tick control the yellow minutes independently of the purple plan. Support
+	// bubbles are not drafts and stay on their day.
+	drafts := shownDrafts(ui, local)
 	draftByOrg := map[string]int{}
 	waiting := 0
 	for _, r := range drafts {
-		draftByOrg[strings.ToLower(shell.OrgOf(r["issue"]))] += r.Minutes()
+		draftByOrg[shell.DraftMeterKey(r)] += r.Minutes()
 		waiting += r.Minutes()
 	}
 	// The support shift pencilled in, if the placeholder is on and this day has
 	// not already got the real thing. Turquoise keeps it distinct from drafts.
-	placeholder := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, ds), ds, items)
+	placeholder := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, ds), ds, items, local...)
 	if placeholder > 0 {
 		draftByOrg[shell.SupportPendingKey] += placeholder
 		waiting += placeholder
@@ -599,11 +600,7 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 		// Today's heading is gold, like its outline.
 		head = container.NewThemeOverride(head, widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: widgets.LogoGold})
 	}
-	var col *shell.DayColumn
-	head = ui.DayLink(ds, dayLabel, head, func(_ fyne.CanvasObject, on bool) {
-		col.DateHovered = on
-		MarkDropTargets(ui)
-	})
+	head = ui.DayLink(ds, dayLabel, head, nil)
 	// Time planned on the Sprint Calendar, in its purple, beside the day's name
 	// as on the calendar: on the heading's line, so a day with a plan starts its
 	// cards level with one without.
@@ -660,15 +657,20 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	var body []fyne.CanvasObject
 	for _, r := range drafts {
 		refresh := func() { DrawRecent(ui) }
-		area := dayRowCard(ui, r, refresh, dup[r["id"]], order.Row(r))
-		area.SetHoverParent(func(bool) {
-			if ui.DragRow == nil {
-				MarkDropTargets(ui)
-			}
-		})
-		card := newDragTile(ui, r, area)
-		// A click opens the entry in the editor Saved locally opens it in.
-		card.OnTap = func() { openRowEditor(ui, r, refresh) }
+		var card fyne.CanvasObject
+		if backend.RowIsSupportSlate(r) {
+			card = supportDayCard(ui, r, refresh)
+		} else {
+			area := dayRowCard(ui, r, refresh, dup[r["id"]], order.Row(r))
+			area.SetHoverParent(func(bool) {
+				if ui.DragRow == nil {
+					MarkDropTargets(ui)
+				}
+			})
+			tile := newDragTile(ui, r, area)
+			tile.OnTap = func() { openRowEditor(ui, r, refresh) }
+			card = tile
+		}
 		if enter != nil {
 			body = append(body, shell.NewWipeFor(card, enter(len(body)), cardArriveSpan))
 			continue
@@ -680,9 +682,6 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	// the column under the pointer that is aiming at it.
 	frame := canvas.NewRectangle(color.Transparent)
 	frame.CornerRadius = shell.CellCornerRadius
-	dateHover := canvas.NewRectangle(color.Transparent)
-	dateHover.StrokeColor = color.Transparent
-	dateHover.CornerRadius = shell.CellCornerRadius
 	floor := canvas.NewRectangle(color.Transparent)
 	floor.SetMinSize(fyne.NewSize(0, backend.WeekColMinHeight))
 
@@ -697,7 +696,7 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	colLayout := &dayColumnLayout{}
 	contents := container.New(weekdayHeadingLayout{body: layout.NewVBoxLayout(), cols: colLayout},
 		append(body, cover, clip, edge, heading)...)
-	col = newDayColumn(ui, ds, container.New(colLayout, floor, frame, dateHover,
+	col := newDayColumn(ui, ds, container.New(colLayout, floor, frame,
 		container.NewPadded(contents)), frame)
 	colLayout.col = col
 	col.Edge, col.Cover, col.Clip = edge, cover, clip
@@ -705,7 +704,6 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	col.Heading = heading
 	col.HeadingContent = headingContent
 	col.HeadingFill = headingFill
-	col.DateHoverFrame = dateHover
 	col.Mins, col.Waiting = mins, waiting
 	// The day turns green once logged + drafts + planned reach the target, as
 	// on the Sprint Calendar. Waiting stays drafts and support only, the minutes
@@ -713,7 +711,7 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	col.Planned = planned
 	col.BaseFill = baseFill
 	frame.FillColor = col.BaseFill
-	frame.StrokeColor, frame.StrokeWidth = dayEdge(ds)
+	frame.StrokeColor, frame.StrokeWidth = dayEdge(ds, mins+waiting+planned)
 	return col
 }
 
@@ -722,6 +720,9 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 func DayScoreLine(mins int) string {
 	s := fmt.Sprintf("%d min · %d%%", mins, shell.PercentOf(mins))
 	if mins >= backend.Target {
+		if over := shell.OverTargetNote(mins); over != "" {
+			return s + " ✓ " + over
+		}
 		return s + " ✓"
 	}
 	return s + fmt.Sprintf(" (%dm left)", backend.Target-mins)
@@ -731,7 +732,106 @@ func DayScoreLine(mins int) string {
 // carries the same three actions in the same row as the tile in the list, so
 // the two read as the same card wherever it happens to be standing.
 func DayRowCard(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
+	if backend.RowIsSupportSlate(r) {
+		return supportDayCard(ui, r, refresh)
+	}
 	return dayRowCard(ui, r, refresh, false, 0)
+}
+
+// The calendar fixes each support template to its own day and keeps the same
+// surface as the drafts for other weeks in the list above.
+func supportDayCard(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
+	push, edit, del := rowActions(ui, r, refresh)
+	var pushView fyne.CanvasObject = shell.VGap(0)
+	if push != nil {
+		pushView = shell.CompactGitHubHoverButton(push)
+	}
+	title := backend.WeekendSupportRemarks
+	if r["type"] == backend.KindWeekdaySupport {
+		title = backend.WeekdaySupportRemarks
+	}
+	preview := supportCustomerPreview(r)
+	if preview == "" {
+		fallback := title
+		if r["type"] == backend.KindWeekendSupport {
+			fallback = backend.WeekendSupportDayTitle(ui.Cfg, r["date"], false)
+		}
+		preview = backend.OrDefault(RowTitle(ui, r), fallback)
+		if _, shift, ok := strings.Cut(preview, "Weekend Support Time: "); ok {
+			preview = shift
+		}
+	}
+	label := widget.NewLabel(preview)
+	label.Truncation = fyne.TextTruncateEllipsis
+	return supportDraftTile(r, title, func(deleteView fyne.CanvasObject) fyne.CanvasObject {
+		body := container.NewVBox(label)
+		switch {
+		case shell.RowPartlySaved(r):
+			body.Add(fitCaption("Partially pushed", color.White))
+		case r.Minutes() > 0:
+			body.Add(fitCaption(fmt.Sprintf("%d min", r.Minutes()), color.White))
+		}
+		body.Add(insetSupportActions(container.New(&cardActionsLayout{}, pushView, deleteView)))
+		return body
+	}, edit.OnTapped, del.OnTapped)
+}
+
+func supportCustomerPreview(r backend.Row) string {
+	var customers []string
+	seen := make(map[string]bool)
+	body := strings.ReplaceAll(r["issue_body"], "\r\n", "\n")
+	for paragraph := range strings.SplitSeq(body, "\n\n") {
+		answer, ok := strings.CutPrefix(strings.TrimSpace(paragraph), "Answer:")
+		if !ok {
+			continue
+		}
+		for customer := range strings.SplitSeq(answer, ",") {
+			customer = strings.Join(strings.Fields(customer), " ")
+			key := strings.ToLower(customer)
+			if customer == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			customers = append(customers, customer)
+		}
+	}
+	return strings.Join(customers, ", ")
+}
+
+// Support cards reserve the same left inset as the cards with an accent
+// stripe, so Push has the same room to its right.
+func insetSupportActions(actions fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(layout.NewCustomPaddedLayout(0, 0, theme.Padding()+shell.CardStripeWidth, 0), actions)
+}
+
+// supportDraftTile lights the panel and reveals Delete while the
+// pointer is anywhere on the card or its actions. A body click opens the editor.
+func supportDraftTile(r backend.Row, title string, body func(fyne.CanvasObject) fyne.CanvasObject, open, remove func()) fyne.CanvasObject {
+	del := shell.NewFadeIconButton(theme.DeleteIcon(), remove)
+	fade := shell.NewFader(del)
+	content, light := shell.SupportDraftPanel(title, body(fade.View), r["type"] == backend.KindWeekdaySupport)
+	card := shell.NewTappable(content, open)
+	card.Press = true
+	var over bool
+	inside := 0
+	updateHover := func() {
+		on := over || inside > 0
+		light(on)
+		fade.FadeTo(on)
+	}
+	card.OnHover = func(on bool) {
+		over = on
+		updateHover()
+	}
+	shell.AttachHoverChildren(content, func(on bool) {
+		if on {
+			inside++
+		} else {
+			inside = max(0, inside-1)
+		}
+		updateHover()
+	})
+	return card
 }
 
 // dayRowCard is DayRowCard, tagged when another entry on the same day goes to
@@ -815,10 +915,7 @@ func newDayColumn(ui *shell.UI, date string, body fyne.CanvasObject, frame *canv
 func MarkDropTargets(ui *shell.UI) {
 	matchedDays := markWeekMatches(ui)
 	for ds, col := range ui.WeekCols {
-		stroke, width := dayEdge(ds)
-		if ink := paintDateHover(col, ui.DragRow != nil); ink != nil {
-			stroke, width = ink, 2
-		}
+		stroke, width := dayEdge(ds, col.Mins+col.Waiting+col.Planned)
 		if ui.DragRow != nil && ds == ui.HoverDay {
 			adding := 0
 			if ui.DragRow["date"] != ds {
@@ -903,27 +1000,7 @@ func weekdayHeadingFill(base color.Color, done bool) color.Color {
 	if !done {
 		return shell.BlendColor(base, theme.Color(theme.ColorNameSuccess), 0.22)
 	}
-	return shell.BlendColor(base, color.Black, HeadingShade)
-}
-
-// HeadingShade is how much darker than its logged day a heading is.
-const HeadingShade = 0.3
-
-func paintDateHover(col *shell.DayColumn, dragging bool) color.Color {
-	base := weekdayHeadingFill(col.BaseFill, col.Mins >= backend.Target)
-	if col.DateHovered && !dragging {
-		ink, tint, alpha := color.Color(widgets.LogoGold), color.Color(widgets.LogoGold), float32(0.16)
-		if col.MeetsTarget(0) {
-			ink = theme.Color(theme.ColorNameSuccess)
-			tint, alpha = ink, 0.22
-		}
-		shell.FadeFrame(col.DateHoverFrame, widgets.WithAlpha(tint, alpha), color.Transparent, 0)
-		shell.FadeFrame(col.HeadingFill, shell.BlendColor(base, tint, alpha), color.Transparent, 0)
-		return ink
-	}
-	shell.FadeFrame(col.DateHoverFrame, color.Transparent, color.Transparent, 0)
-	shell.FadeFrame(col.HeadingFill, base, color.Transparent, 0)
-	return nil
+	return shell.ShadedHeadingFill(base)
 }
 
 // markWeekMatches lights every other card for the same issue or bulk review.
@@ -1169,7 +1246,12 @@ func weekSupportControl(ui *shell.UI, rota bool) fyne.CanvasObject {
 }
 
 // dayEdge is the resting outline, with today's date marked in gold.
-func dayEdge(date string) (color.Color, float32) {
+func dayEdge(date string, total int) (color.Color, float32) {
+	// Past the payable 480, today included: the beige outline, over the green
+	// the day is already filled with.
+	if total > backend.Target {
+		return shell.OverTargetColor(), 2
+	}
 	if date == shell.Today() {
 		return widgets.LogoGold, 2
 	}

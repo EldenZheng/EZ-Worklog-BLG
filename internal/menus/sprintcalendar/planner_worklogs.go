@@ -175,7 +175,7 @@ func DayTotals(k *shell.KanbanUI, date string, candidates []backend.SprintCandid
 	}
 	for _, r := range work.Drafts {
 		t.Draft += r.Minutes()
-		t.draftByOrg[shell.RowOrg(r)] += r.Minutes()
+		t.draftByOrg[shell.DraftMeterKey(r)] += r.Minutes()
 		// Drafts are waiting work, separate from the time allocated in a plan.
 		supportItems = append(supportItems, backend.WorklogItem{Title: r["issue_title"], ParentTitle: r["parent_title"]})
 	}
@@ -201,7 +201,7 @@ func DayTotals(k *shell.KanbanUI, date string, candidates []backend.SprintCandid
 		t.Planned += minutes
 		t.plannedBy[c.Key] += minutes
 	}
-	t.support = shell.SupportPlaceholderFor(k.Ui.Cfg, SupportOn(k.Ui, date), date, supportItems)
+	t.support = shell.SupportPlaceholderFor(k.Ui.Cfg, SupportOn(k.Ui, date), date, supportItems, work.Drafts...)
 	if t.support > 0 {
 		t.draftByOrg[shell.SupportPendingKey] += t.support
 	}

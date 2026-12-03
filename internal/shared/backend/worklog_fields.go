@@ -20,7 +20,18 @@ func worklogFieldsKey(ref projectRef) string {
 }
 
 func fetchWorklogFields(ref projectRef, root string) ([]field, error) {
-	query := `query($login:String!,$number:Int!){owner:OWNER(login:$login){projectV2(number:$number){fields(first:100){nodes{... on ProjectV2FieldCommon{id name} ` + issueFieldMetadata + `}}}}}`
+	p, err := fetchWorklogProject(ref, root)
+	if err != nil {
+		return nil, err
+	}
+	fields := p.Fields.Nodes
+	knownWorklogFields.Store(worklogFieldsKey(ref), fields)
+	return fields, nil
+}
+
+func fetchWorklogProject(ref projectRef, root string) (*project, error) {
+	query := `query($login:String!,$number:Int!){owner:OWNER(login:$login){projectV2(number:$number){id number title fields(first:100){nodes{
+		... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name}} ` + issueFieldMetadata + `}}}}}`
 	out, err := Gh([]string{"api", "graphql", "-f", "query=" + strings.Replace(query, "OWNER", root, 1),
 		"-f", "login=" + ref.Login, "-F", fmt.Sprintf("number=%d", ref.Number)})
 	if err != nil {
@@ -39,9 +50,7 @@ func fetchWorklogFields(ref projectRef, root string) ([]field, error) {
 	if response.Data.Owner == nil || response.Data.Owner.Project == nil {
 		return nil, GhErr("Could not find project %d for %s.", ref.Number, ref.Login)
 	}
-	fields := response.Data.Owner.Project.Fields.Nodes
-	knownWorklogFields.Store(worklogFieldsKey(ref), fields)
-	return fields, nil
+	return response.Data.Owner.Project, nil
 }
 
 func worklogFilterForFields(filter string, fields []field, preferDeprecated bool) string {

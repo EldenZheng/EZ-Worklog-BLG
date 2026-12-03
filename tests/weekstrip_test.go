@@ -69,7 +69,9 @@ func TestDayScoreLineSpellsOutWhatIsLeft(t *testing.T) {
 		{330, "330 min · 68% (150m left)"},
 		{0, "0 min · 0% (480m left)"},
 		{480, "480 min · 100% ✓"},
-		{540, "540 min · 112% ✓"}, // over target owes nothing
+		{540, "540 min · 112% ✓ (60m extra)"}, // past the target, by how much
+		{900, "900 min · 187% ✓ (MAX)"},       // the SOP's 15 hours
+		{960, "960 min · 200% ✓ (MAX +60m)"},
 	} {
 		if got := logwork.DayScoreLine(c.mins); got != c.want {
 			t.Fatalf("dayScoreLine(%d) = %q, want %q", c.mins, got, c.want)
@@ -865,7 +867,7 @@ func TestPushedEntriesCannotBeDragged(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ui.ShowPushed.SetChecked(true) // both on show
+	logwork.SetSavedFilter(ui, logwork.FilterShowPushed, true) // both on show
 	logwork.DrawRecent(ui)
 
 	tiles := dragTilesIn(ui.RecentBox)
@@ -1174,73 +1176,62 @@ func TestLogWorkWeekdayHeadingsStayAtTheTopWhenScrolled(t *testing.T) {
 	}
 }
 
-func TestLogWorkGoldDayPreviewFollowsTheHoveredDate(t *testing.T) {
+func TestLogWorkDateHoverHighlightsOnlyTheDateText(t *testing.T) {
 	ui := weekUI(t)
 	defer fyne.CurrentApp().Quit()
 	if _, err := ui.Store.AppendRows([]backend.Row{{"date": "2026-08-12", "minutes": "480", "description": "full day"}}); err != nil {
 		t.Fatal(err)
 	}
+	withProject(ui, "2026-08")
+	ui.ProjItems[shell.StatusCacheKey("2026-08")] = []backend.WorklogItem{{Date: "2026-08-13", Minutes: 480}}
 	logwork.DrawRecent(ui)
 	day := ui.WeekCols["2026-08-11"]
 	if day.HeadingFill.CornerRadius != day.Frame.CornerRadius ||
 		!sameColor(day.HeadingFill.FillColor, shell.BlendColor(theme.Color(theme.ColorNameBackground), color.White, 0.12)) {
 		t.Fatal("the header should retain rounded corners and a lighter day surface")
 	}
-	dateLink := func(day *shell.DayColumn) *shell.Tappable {
-		t.Helper()
-		var dateLink *shell.Tappable
-		walk(day.Heading, func(o fyne.CanvasObject) {
-			if link, ok := o.(*shell.Tappable); ok && link.OnHover != nil {
-				dateLink = link
+	variant := fyne.CurrentApp().Settings().ThemeVariant()
+	for _, date := range []string{"2026-08-11", "2026-08-12", "2026-08-13"} {
+		col := ui.WeekCols[date]
+		var link *shell.Tappable
+		var title *container.ThemeOverride
+		walk(col.Heading, func(o fyne.CanvasObject) {
+			row, ok := o.(*fyne.Container)
+			if !ok || len(row.Objects) != 2 {
+				return
+			}
+			ink, hasInk := row.Objects[0].(*container.ThemeOverride)
+			tap, hasTap := row.Objects[1].(*shell.Tappable)
+			if hasInk && hasTap && tap.OnHover != nil {
+				title, link = ink, tap
 			}
 		})
-		if dateLink == nil {
-			t.Fatal("the weekday heading should have a date link")
+		if link == nil {
+			t.Fatalf("the heading on %s should have a date link", date)
 		}
-		return dateLink
-	}
-	day.MouseIn(nil)
-	shell.SettleFades()
-	if day.DateHoverFrame.StrokeWidth != 0 {
-		t.Fatal("hovering the body of a day should leave the date preview clear")
-	}
-	day.MouseOut()
-	dateLink(day).MouseIn(nil)
-	shell.SettleFades()
-	for date, col := range ui.WeekCols {
-		frame := col.DateHoverFrame
-		if col == day {
-			if col.Frame.StrokeColor != widgets.LogoGold || frame.StrokeWidth != 0 || !sameColor(frame.FillColor, widgets.WithAlpha(widgets.LogoGold, 0.16)) {
-				t.Fatal("hovering a date should show a gold outline and overlay")
-			}
-		} else if frame.StrokeWidth != 0 || !sameColor(frame.FillColor, color.Transparent) {
-			t.Fatalf("hovering one date should leave %s clear", date)
+		ink := func() color.Color { return title.Theme.Color(theme.ColorNameForeground, variant) }
+		restInk := ink()
+		fill, heading := col.Frame.FillColor, col.HeadingFill.FillColor
+		stroke, width := col.Frame.StrokeColor, col.Frame.StrokeWidth
+		link.MouseIn(nil)
+		shell.SettleFades()
+		if !sameColor(ink(), widgets.LogoGold) {
+			t.Errorf("the date text on %s should turn gold on hover", date)
 		}
-	}
-	dateLink(day).MouseOut()
-	shell.SettleFades()
-	if day.DateHoverFrame.StrokeWidth != 0 || !sameColor(day.DateHoverFrame.FillColor, color.Transparent) {
-		t.Fatal("the date preview should clear when the pointer leaves")
+		if !sameColor(col.Frame.FillColor, fill) || !sameColor(col.HeadingFill.FillColor, heading) ||
+			!sameColor(col.Frame.StrokeColor, stroke) || col.Frame.StrokeWidth != width {
+			t.Errorf("hovering the date on %s changed its column or heading surface", date)
+		}
+		link.MouseOut()
+		if !sameColor(ink(), restInk) {
+			t.Errorf("the date text on %s should return to its resting color", date)
+		}
 	}
 	full := ui.WeekCols["2026-08-12"]
-	dateLink(full).MouseIn(nil)
-	shell.SettleFades()
-	green := theme.Color(theme.ColorNameSuccess)
-	headingBase := shell.BlendColor(full.BaseFill, green, 0.22)
-	if full.Frame.StrokeColor != green ||
-		!sameColor(full.HeadingFill.FillColor, shell.BlendColor(headingBase, green, 0.22)) ||
-		!sameColor(full.DateHoverFrame.FillColor, widgets.WithAlpha(green, 0.22)) {
-		t.Fatal("a completed day and its header should get a stronger green tint")
-	}
-	dateLink(full).MouseOut()
-	shell.SettleFades()
 	if l, d := luma(full.HeadingFill.FillColor), luma(full.BaseFill); l <= d {
 		t.Fatalf("a day filled by drafts keeps its brighter green heading, %v against %v", l, d)
 	}
 	// Logged in full, the heading turns a shade darker than its day.
-	withProject(ui, "2026-08")
-	ui.ProjItems[shell.StatusCacheKey("2026-08")] = []backend.WorklogItem{{Date: "2026-08-13", Minutes: 480}}
-	logwork.DrawRecent(ui)
 	done := ui.WeekCols["2026-08-13"]
 	if l, d := luma(done.HeadingFill.FillColor), luma(done.BaseFill); l >= d {
 		t.Fatalf("a logged day's heading should be darker than the day, %v against %v", l, d)

@@ -22,7 +22,7 @@ Built with [Fyne](https://fyne.io). All GitHub access goes through the
 
 | Tab | What it does |
 | --- | --- |
-| **Log Work** | Log commits or use Worklog, Code Review, Bulk Review, Meeting, Independent and Create Weekend Support Slate. Save a draft locally, then push when ready. [Entry types below](#ways-to-log-work). |
+| **Log Work** | Log commits or use Worklog, Code Review, Bulk Review, Meeting, Independent, Create Weekday Support Slate and Create Weekend Support Slate. Save a draft locally, then push when ready. [Entry types below](#ways-to-log-work). |
 | **Log List** | The week by day and issue: GitHub worklogs, local drafts, planned minutes, weekly progress, pending issues and **Export week** for an email summary. |
 | **Commit List** | Browse pushed commits by week, grouped by day and issue, with links back to GitHub. |
 | **Meeting update** | A Thursday-to-Thursday commit calendar beside the local worklog entries for the same eight days, ready for the weekly update. |
@@ -128,8 +128,11 @@ lengths are editable in **Settings > Salary**, beside the weekend support rates.
   manual preview; rota-derived support follows the board data.
 
 The preview creates no worklog row, issue or plan block and pushes no minutes.
-It is separate from **Create Weekend Support Slate** and Report's bonus for
-sets of seven qualifying weekend-support issues.
+Use **Create Weekday Support Slate** in Log Work to save Monday–Friday drafts
+using the configured shift lengths. Tap a public holiday to skip its draft.
+A saved draft replaces the preview for that date. The first push creates your
+weekly epic beneath the team epic you provide.
+Report's weekend support bonus still uses sets of seven qualifying weekend-support issues.
 
 ### Projects: all your projects in one place
 
@@ -497,7 +500,8 @@ GitHub links.
 | **Bulk Review** | A growing two-column PR/minutes sheet. It totals the rows and creates one daily `<Name> Code Review: <date>` issue in the configured bulk-review repository on push. |
 | **Meeting** | Meeting and ad-hoc time with an editable issue title, notes and optional recording link, filed in the configured meeting repository. |
 | **Independent** | Work with no existing issue: choose a repository, enter the new parent issue's title and description, then the worklog details. The parent and its worklog are created on the first push. |
-| **Create Weekend Support Slate** | Paste the team's support epic, choose the week and mark any weekday public holidays. The green creation action writes your own weekly epic and seven blank daily worklogs to GitHub. Weekdays cover before/after office hours; weekends and marked holidays cover the full day. Running again reuses matching titles, so a partial run can be completed. |
+| **Create Weekday Support Slate** | Paste the team's support epic, choose the week, and tap any public holidays to skip them. **Save drafts** opens that week in **Saved locally** with turquoise drafts prefilled with the shift minutes from Settings. Push each entry on or after its Malaysia date. The first push creates your weekly epic. |
+| **Create Weekend Support Slate** | Paste the team's support epic, choose the week, and tap any weekday public holidays. **Save drafts** opens that week in the **Saved locally** calendar and puts a dark-blue draft on each day. Each draft has its own shift, title, and support questions. Push each entry on or after its Malaysia date. The first push creates your weekly epic, and past days get a `Logged for YYYY-MM-DD` line. |
 
 **Save locally** keeps a draft under **Saved locally, not pushed yet**; **Save &
 push** sends it to GitHub. Drafts can be sorted by duration or earliest creation.
@@ -556,7 +560,9 @@ full-cycle versus weekdays-only projections for the remaining period. Seven
 qualifying weekend-support issues make one paid set. The seventh issue's work
 date determines the rate. From 30 November 2026 the default is RM400 per set.
 Earlier sets use the previous rate saved in Settings. Incomplete sets carry
-across periods. Its CSV export covers the selected payroll
+across periods. **Support bonus** shows the projection when there are saved daily
+support drafts. A partially pushed Worklog counts once. The payable totals use
+the earned support bonus. Its CSV export covers the selected payroll
 period. **Log List > Export week** prepares the separate weekly email summary.
 
 ### Logging a commit
@@ -801,12 +807,12 @@ or hosted Worklog server. GitHub remains the source for pushed records.
 | Meeting / Bulk review repository | Separate `owner/repo` destinations for meeting issues and daily bulk review issues. Required before pushing those kinds. |
 | Base salary per 21 days | Drives the Report tab's rate. A period pays for 21 working days regardless of what the calendar says. |
 | Weekend support per set | Separate rates for sets completed before and from 30 November 2026, in the salary currency. The later rate defaults to 400. |
-| Weekday support minutes | Shift lengths for worklog previews before and from 30 November 2026. The defaults are 180 and 270 minutes. |
+| Weekday support minutes | Shift lengths for previews and new weekday support drafts before and from 30 November 2026. The defaults are 180 and 270 minutes. |
 | Currency / Display in | Search dropdowns of the codes `open.er-api.com` has rates for. Display in is converted with a rate fetched from it, at most once a day; untick it to hide the conversion. |
 | Look back (days) | How far back the pending-commit scan goes. |
 | Push minutes to | Which issue field a push writes the entry's minutes to: **Worklog Reported(mins)** (default), **Worklog Approved(mins)**, or both. A retry or re-push uses the choice set at that time. |
 | AI for titles | The AI command-line assistant (Claude Code, Codex or Gemini CLI, whichever are installed) that **Suggest** asks for a Worklog title from the remarks. It runs on that CLI's own sign-in; Claude Code on a subscription uses your plan, not API credit. **None** hides Suggest. |
-| Repo folders | Folders containing your local clones. Clone discovery and local Git log scans share at most two workers, or one on machines with one or two logical CPUs, to reduce startup contention. |
+| Repo folders | Folders containing your local clones. Clones nested up to four folders down are found too (a library cloned inside a project, such as `<project>/micro-fe/projects/<library>`), skipping hidden folders, `node_modules` and build output. When a repository is cloned in several places, a commit's reference is added in the clone the commit was made in. Clone discovery and local Git log scans share at most two workers, or one on machines with one or two logical CPUs, to reduce startup contention. |
 | Clean up after (days) | Forgets ignored commits and commit details on pushed entries after this many days (or the lookback, if longer). The worklog entries stay. Blank keeps everything. |
 | Finished report range (months) | Months per page in Projects' Finished report; clicking its month label opens all weeks. |
 | History backup | Back up the legacy worklog range, inspect storage, or use **…** to move/clear the archive. No push-mode or Anthropic-key setting is needed. |

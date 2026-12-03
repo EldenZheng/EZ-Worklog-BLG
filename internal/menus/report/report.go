@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -44,13 +45,15 @@ func BuildReportTab(ui *shell.UI) fyne.CanvasObject {
 		DrawReport(ui)
 		ui.LoadReport(true)
 	})
+	// The exchange rate on its own, for the conversions: GitHub is not asked.
+	ui.RepRate = widget.NewButtonWithIcon("Refresh rate", refreshRateIcon, func() { ui.RefreshRate(true) })
 	navigation := container.NewHBox(prev, ui.RepTitle, next)
 	ui.RepCount = shell.NewWorklogCount(ui.ReportApproved, func(approved bool) {
 		ui.ReportApproved = approved
 		ui.ReplayArrival("report")
 		DrawReport(ui)
 	})
-	actions := container.NewHBox(layout.NewSpacer(), widget.NewLabel("Worklog"), ui.RepCount, refresh, exportBtn)
+	actions := container.NewHBox(layout.NewSpacer(), widget.NewLabel("Worklog"), ui.RepCount, refresh, ui.RepRate, exportBtn)
 	head := container.New(widgets.NewFlowGrid(max(float32(360), actions.MinSize().Width), 0, 40), navigation, actions)
 
 	ui.RepBox = container.NewStack()
@@ -67,6 +70,19 @@ func DrawReport(ui *shell.UI) {
 		return
 	}
 	ui.RepTitle.SetText(shell.ReportPeriodName(ui.RepMonth))
+	if ui.RepRate != nil {
+		// Only while the report converts, and not while a rate is on its way.
+		if ui.Cfg.HideConversion || strings.TrimSpace(ui.Cfg.DisplayCurrency) == "" {
+			ui.RepRate.Hide()
+		} else {
+			ui.RepRate.Show()
+		}
+		if ui.RateLoading {
+			ui.RepRate.Disable()
+		} else {
+			ui.RepRate.Enable()
+		}
+	}
 	if !ui.HasCfg {
 		ui.RepBox.Objects = []fyne.CanvasObject{container.NewVBox(ui.RepHead, widget.NewLabel("Open Settings first."))}
 		ui.RepBox.Refresh()
@@ -115,7 +131,26 @@ func DrawReport(ui *shell.UI) {
 	// below this line — payable days, receivable, complete/logged — is what
 	// the board holds, because that is what will actually be paid. Work still
 	// sitting on this machine gets a projection of its own further down.
-	draftByDay := ui.DraftMinutesByDay(fromDate, toDate)
+	savedRows, _ := ui.Store.ReadRows()
+	drafts := ui.ShownDrafts(ui.ShownRows(savedRows))
+	fetchFrom, _, _ := backend.ReportFetchBounds(ui.RepMonth)
+	pendingSupport := backend.PendingWeekendSupportItems(ui.Cfg, drafts, fetched, fetchFrom, toDate)
+	draftByDay := map[string]int{}
+	for _, r := range drafts {
+		if r["type"] != backend.KindWeekendSupport && r["pushed_at"] == "" && r["date"] >= fromDate && r["date"] <= toDate {
+			draftByDay[r["date"]] += r.Minutes()
+		}
+	}
+	projectedRunUp := append([]backend.WorklogItem(nil), ui.ShownItems(runUp)...)
+	projectedSupportItems := append([]backend.WorklogItem(nil), items...)
+	for _, it := range pendingSupport {
+		if it.Date < fromDate {
+			projectedRunUp = append(projectedRunUp, it)
+		} else {
+			projectedSupportItems = append(projectedSupportItems, it)
+			draftByDay[it.Date] += it.Minutes
+		}
+	}
 	draftTotal := 0
 	for _, m := range draftByDay {
 		draftTotal += m
@@ -124,16 +159,15 @@ func DrawReport(ui *shell.UI) {
 	// so a period never gets paid for work an earlier report already paid for.
 	support := backend.WeekendSupportForPeriod(ui.Cfg, ui.ShownItems(runUp), items)
 	supportBonus := support.Bonus
+	projectedSupport := backend.WeekendSupportForPeriod(ui.Cfg, projectedRunUp, projectedSupportItems)
 	totalReceivable := rep.Receivable + supportBonus
 
 	// Projected receivable is what the period would pay once everything pending
 	// lands: every draft on this machine, the support shifts pencilled in, and
 	// the Sprint Calendar's plans. The pay math is the same, run on totals merged
 	// with them by day so pending time that finishes an under-target day lifts
-	// payable days accordingly. The weekend support bonus is kept as-is — a
-	// draft's contribution to a support set is only known once it is pushed
-	// with its issue attached, and inflating the projection would read as a
-	// promise this figure cannot keep.
+	// payable days accordingly. These totals carry forward the earned support
+	// bonus. The Support bonus card shows the estimate from saved support drafts.
 	projectedTotals := map[string]int{}
 	for d, m := range totals {
 		projectedTotals[d] = m
@@ -160,7 +194,6 @@ func DrawReport(ui *shell.UI) {
 		}
 		return rep.DisplayCurrency + " " + shell.CommaAmount(v*rep.FxRate)
 	}
-	conv := converted(totalReceivable)
 	// Unticking Display in in Settings takes every converted figure off the tab.
 	showConversion := !ui.Cfg.HideConversion
 	convertedTag := func(v float64) string {
@@ -169,19 +202,12 @@ func DrawReport(ui *shell.UI) {
 		}
 		return "Converted: " + converted(v)
 	}
-	withConverted := func(text string, v float64) string {
-		if !showConversion {
-			return text
-		}
-		return text + " · " + converted(v)
-	}
 
 	// Working days are read off the calendar, so the tile is right even for a
 	// period nobody has logged a minute into yet.
 	wdGone, wdTotal := backend.WorkingDaysProgress(fromDate, toDate, shell.Today())
 	daysGone, daysTotal := backend.CalendarDaysProgress(fromDate, toDate, shell.Today())
-	wdLeft := wdTotal - wdGone
-	wdNote := fmt.Sprintf("Working days gone — %d left", wdLeft)
+	wdNote := fmt.Sprintf("%d/%d working days gone", wdGone, wdTotal)
 	if wdTotal != backend.Divisor {
 		// Pay still divides by 21 whatever the calendar says; say so rather
 		// than let a 22-day period read like a miscount.
@@ -195,9 +221,14 @@ func DrawReport(ui *shell.UI) {
 	if left := (support.CarriedIn + support.Issues) % backend.SupportSetSize; left > 0 {
 		supportDetail += fmt.Sprintf(", %d carry to next", left)
 	}
-	supportNote := "Weekend support bonus (" + supportDetail + ")"
+	supportCardAmount, supportCardDetail := supportBonus, supportDetail
+	if len(pendingSupport) > 0 {
+		supportCardAmount = projectedSupport.Bonus
+		supportCardDetail = fmt.Sprintf("Projected · %d set%s including %d saved draft%s",
+			projectedSupport.Sets, shell.Plural(projectedSupport.Sets), len(pendingSupport), shell.Plural(len(pendingSupport)))
+	}
 	if support.HasUnpricedSet || ui.Cfg.SupportSetPayOn(toDate) == 0 {
-		supportNote += " — set the support payment in Settings"
+		supportCardDetail += " — set the support payment in Settings"
 	}
 
 	// The yellow "projected" tile sits beside the settled one so the two
@@ -216,8 +247,8 @@ func DrawReport(ui *shell.UI) {
 	stats := container.New(widgets.NewFlowGrid(220, 0, 126),
 		reportMetricWithAside(money(totalReceivable), "Payable", payableNote, payableBeforeSupport, convertedTag(totalReceivable)),
 		reportMetricTintedWithAside(money(projectedTotalReceivable), "Payable after pendings", projectedNote, projectedBeforeSupport, convertedTag(projectedTotalReceivable), draftSurface, draftHeader, draftBorder),
-		reportMetricDarkBlue(money(supportBonus), "Support bonus", supportDetail, convertedTag(supportBonus),
-			// Files the week's weekend support epic and its seven days.
+		reportMetricDarkBlue(money(supportCardAmount), "Support bonus", supportCardDetail, convertedTag(supportCardAmount),
+			// Opens the weekly form for saving daily support drafts.
 			shell.QuietButton(widget.NewButtonWithIcon("", theme.ContentAddIcon(), func() { ui.ShowWeekendSlatePopup() }))),
 	)
 	timeStats := container.New(widgets.NewFlowGrid(220, 0, 126),
@@ -229,40 +260,38 @@ func DrawReport(ui *shell.UI) {
 	)
 	fullCycle, fullDays := RemainingCycleProjection(ui.Cfg, projectedTotals, fromDate, toDate, shell.Today(), false)
 	weekdays, weekdayDays := RemainingCycleProjection(ui.Cfg, projectedTotals, fromDate, toDate, shell.Today(), true)
-	fullPay, weekdayPay := fullCycle.Receivable+supportBonus, weekdays.Receivable+supportBonus
-	supportTotal := 0
-	for _, m := range supportByDay {
-		supportTotal += m
+	fullPay, weekdayPay := fullCycle.Receivable, weekdays.Receivable
+	// What is left of the period and what it pays if every day left is
+	// worked: the two counts and the two projections read together.
+	var periodRows []fyne.CanvasObject
+	if rep.BaseSalary == 0 {
+		periodRows = append(periodRows, reportText("Set your base salary in Settings to see what this period is worth."))
 	}
-	paymentRows := []fyne.CanvasObject{
-		reportFactColored("Weekday support on selected weekdays", backend.HoursMins(supportTotal)+" pending · display only", shell.WeekdaySupportColor()),
-		reportFact("Worklog receivable", money(rep.Receivable)),
-		reportFact("Weekend support bonus", money(supportBonus)),
-		reportText(supportNote),
-		widget.NewSeparator(),
-		reportFact("Payable days × "+money(rep.DailyRate), fmt.Sprintf("%.2f", rep.PayableDays)),
+	// Each projection as worklog pay alone, then with the support bonus, and
+	// the conversion of each under it. The bonus is the Support bonus card's:
+	// what is earned, plus the sets the saved support drafts would complete,
+	// since the worklog pay beside it counts drafts too.
+	payPair := func(v float64) [2][2]string {
+		pair := [2][2]string{{money(v)}, {money(v + supportCardAmount)}}
+		if showConversion {
+			pair[0][1], pair[1][1] = converted(v), converted(v+supportCardAmount)
+		}
+		return pair
 	}
-	if showConversion {
-		paymentRows = append(paymentRows, reportFactColored("Converted receivable", conv, widgets.LogoGold))
+	periodRows = append(periodRows,
+		periodProjection("Full remaining cycle", fmt.Sprintf("%d day%s left", fullDays, shell.Plural(fullDays)),
+			fmt.Sprintf("%d/%d calendar days gone", daysGone, daysTotal), payPair(fullPay)),
+		widget.NewSeparator(),
+		periodProjection("Full weekdays only", fmt.Sprintf("%d weekday%s left", weekdayDays, shell.Plural(weekdayDays)),
+			wdNote, payPair(weekdayPay)))
+	foot := "8h on every day left, today included, over what is logged, drafted and planned. " +
+		"+ support adds the support bonus, saved support drafts included."
+	if showConversion && rep.FxRate != 0 && rep.DisplayCurrency != "" {
+		foot += fmt.Sprintf(" Rate 1 %s = %s %s, updated %s.", rep.Currency, shell.CommaAmount(rep.FxRate),
+			rep.DisplayCurrency, backend.OrDefault(rep.FxUpdated, "never"))
 	}
-	paymentRows = append(paymentRows,
-		widget.NewSeparator(),
-		reportFact("Full remaining cycle", money(fullPay)),
-		reportText(withConverted(fmt.Sprintf("%d days left including weekends at 8h/day", fullDays), fullPay)),
-		reportFact("Full weekdays only", money(weekdayPay)),
-		reportText(withConverted(fmt.Sprintf("%d weekdays left at 8h/day", weekdayDays), weekdayPay)),
-		reportText("Projections include drafts, support shifts and plans, top up today, and keep the support bonus already earned."))
-	payment := reportSection("Payment breakdown", paymentRows...)
-	activity := reportSection("Period at a glance",
-		reportFact("Calendar days gone", fmt.Sprintf("%d/%d", daysGone, daysTotal)),
-		reportText(fmt.Sprintf("%d calendar days left · includes weekends; today is remaining", daysTotal-daysGone)),
-		widget.NewSeparator(),
-		reportFact("Complete / logged", fmt.Sprintf("%d/%d", rep.DaysComplete, rep.DaysLogged)),
-		reportFact("Working days gone", fmt.Sprintf("%d/%d", wdGone, wdTotal)),
-		reportText(wdNote),
-		widget.NewSeparator(),
-		reportFact("Worklog items", strconv.Itoa(len(items))),
-		reportText("Worklog owner: "+backend.OrDefault(ui.Cfg.WorklogOwner, "all")))
+	periodRows = append(periodRows, reportCaption(foot))
+	period := reportSection("Period at a glance", periodRows...)
 
 	// The chart is per day, so it needs the split per day — the period totals
 	// only say who the month belonged to, not which day was whose. Every day in
@@ -347,44 +376,11 @@ func DrawReport(ui *shell.UI) {
 		}
 		dayDetails = append(dayDetails, reportSection("Days under 480", rows...))
 	}
-	// Days over 480 are intentionally not listed. Their full time still counts
-	// in Time logged while payable time remains capped by the existing pay math.
-	// With no salary set every figure on the tab is a real zero, which reads as
-	// a month that earned nothing rather than as a setting nobody has filled in.
-	summary := "Set your base salary in Settings to see what this period is worth."
-	if rep.BaseSalary != 0 {
-		summary = fmt.Sprintf("%s over 21 working days, %s per full day.",
-			money(rep.BaseSalary), money(rep.DailyRate))
-	}
-	if supportBonus > 0 {
-		summary += fmt.Sprintf(" Worklog receivable %s + weekend support %s = %s.",
-			money(rep.Receivable), money(supportBonus), money(totalReceivable))
-	}
-	if rep.FxRate != 0 && showConversion {
-		summary += fmt.Sprintf(" Rate 1 %s = %s %s, updated %s.",
-			rep.Currency, shell.CommaAmount(rep.FxRate), rep.DisplayCurrency, rep.FxUpdated)
-	}
-	notes := []fyne.CanvasObject{reportText(summary)}
-	if draftTotal > 0 {
-		notes = append(notes, reportWarning(fmt.Sprintf(
-			"%s in this period is saved on this machine and not pushed — drawn yellow on the "+
-				"chart and left out of every figure above but Payable after pendings. Push it from "+
-				"Log work to have it count.",
-			backend.HoursMins(draftTotal))))
-	}
-	if plannedTotal > 0 {
-		notes = append(notes, reportText(fmt.Sprintf(
-			"%s in this period is planned on the Sprint Calendar and not done yet — drawn purple on "+
-				"the chart and counted only in Payable after pendings and the projections.",
-			backend.HoursMins(plannedTotal))))
-	}
-
 	top := container.NewVBox(stats, chart, shell.FilterGroup(layout.NewVBoxLayout(), split...))
-	bottom := container.NewVBox(timeStats, container.New(widgets.NewFlowGrid(300, 0, 0), payment, activity))
-	if len(dayDetails) > 0 {
-		bottom.Add(container.New(widgets.NewFlowGrid(300, 0, 0), dayDetails...))
-	}
-	bottom.Add(reportSection("How this is calculated", notes...))
+	lower := append([]fyne.CanvasObject{period, overTargetSection(rep, projected)}, dayDetails...)
+	// The period's two pay columns need their width: a narrower cell would
+	// run its figures into each other.
+	bottom := container.NewVBox(timeStats, container.New(widgets.NewFlowGrid(max(float32(300), period.MinSize().Width), 0, 0), lower...))
 	ui.RepBox.Objects = []fyne.CanvasObject{shell.ShortPage(container.NewVBox(ui.RepHead, top), container.NewVScroll(bottom), 260)}
 	ui.RepBox.Refresh()
 	shell.Relayout(ui.RepBody)
@@ -399,6 +395,76 @@ func DrawReport(ui *shell.UI) {
 	dayChart.Arrive(arrive)
 	arrive.CountUp(metricFigures)
 	metricFigures = nil
+}
+
+// overTargetTop is how many days past 480 the SOP is expected to count. Not
+// final: until it is, the list only marks them.
+const overTargetTop = 5
+
+// overTargetSection is the time the period's days hold past the payable 480,
+// tinted with the beige of such a day: how much in all, then every day that ran over,
+// the most extra first. What that time is worth is not settled, so it carries
+// no amount.
+func overTargetSection(rep, projected backend.Report) fyne.CanvasObject {
+	over := append(rep.Over[:0:0], rep.Over...)
+	sort.SliceStable(over, func(i, j int) bool {
+		if over[i].Minutes != over[j].Minutes {
+			return over[i].Minutes > over[j].Minutes
+		}
+		return over[i].Date < over[j].Date
+	})
+	note := fmt.Sprintf("%d day%s over 480", len(over), shell.Plural(len(over)))
+	if len(over) == 0 {
+		note = "No day over 480 yet"
+		top, topDay := 0, ""
+		for d, m := range rep.Totals {
+			if m > top || (m == top && d < topDay) {
+				top, topDay = m, d
+			}
+		}
+		if top > 0 {
+			note += fmt.Sprintf(" · highest %s, %s", backend.HoursMins(top), reportDay(topDay))
+		}
+	}
+	if more := projected.OvertimeMin - rep.OvertimeMin; more > 0 {
+		note += fmt.Sprintf(" · +%s once pendings land", backend.HoursMins(more))
+	}
+	rows := []fyne.CanvasObject{reportMetricContent(backend.HoursMins(rep.OvertimeMin), note, "", "", theme.Color(theme.ColorNameForeground), nil)}
+	if len(over) > 0 {
+		rows = append(rows, widget.NewSeparator(),
+			container.NewGridWithColumns(3, shell.Bold("Date"), shell.Bold("Logged (min)"), shell.Bold("Extra (min)")))
+		for i, x := range over {
+			extra := strconv.Itoa(x.Minutes - backend.Target)
+			if x.Minutes >= backend.DayMax {
+				extra += " MAX"
+			}
+			date := x.Date
+			if i < overTargetTop {
+				date = fmt.Sprintf("%d. %s", i+1, x.Date)
+			}
+			var row fyne.CanvasObject = container.NewGridWithColumns(3,
+				widget.NewLabel(date), widget.NewLabel(strconv.Itoa(x.Minutes)), widget.NewLabel(extra))
+			if i < overTargetTop {
+				// The days the SOP's limit of five would take, numbered, in gold.
+				row = container.NewThemeOverride(container.NewGridWithColumns(3,
+					shell.Bold(date), shell.Bold(strconv.Itoa(x.Minutes)), shell.Bold(extra)),
+					widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: widgets.LogoGold})
+			}
+			rows = append(rows, row)
+		}
+		if len(over) > overTargetTop {
+			rows = append(rows, reportCaption(fmt.Sprintf("Top %d in gold: the SOP's limit, not final yet.", overTargetTop)))
+		}
+	}
+	return overTargetPanel("Extra past 480", container.NewVBox(rows...))
+}
+
+// reportDay is a date as the report's readouts say it: "Tue 11 Aug".
+func reportDay(date string) string {
+	if t, err := time.Parse("2006-01-02", date); err == nil {
+		return t.Format("Mon 2 Jan")
+	}
+	return date
 }
 
 func exportCSV(ui *shell.UI) {

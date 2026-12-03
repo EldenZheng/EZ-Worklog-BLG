@@ -451,7 +451,14 @@ const pickerCellMinHeight = 74
 // already sitting here unpushed.
 func DayOwedLine(mins, draft int) string {
 	left := backend.Target - mins - draft
+	// Past the target, how far past it ("(180m extra)", "(MAX)") stands where
+	// the tick would, in the room "(90m left)" takes.
+	over := shell.OverTargetNote(mins + draft)
 	switch {
+	case over != "" && draft > 0:
+		return fmt.Sprintf("+%dm %s", draft, over)
+	case over != "":
+		return over
 	case left <= 0 && draft > 0:
 		return fmt.Sprintf("+%dm ✓", draft)
 	case left <= 0:
@@ -631,12 +638,10 @@ func dayFillReadout(ui *shell.UI, p *WorklogDatePicker, minE *widget.Entry, excl
 				sections = append(sections, shell.TextSection{Text: fmt.Sprintf("%d min on pending log, then %s",
 					waiting, DayScoreLine(mins+waiting)), Ink: widgets.LogoGold})
 			}
-			if shell.Hooks.SupportOn != nil {
-				if support := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, date), date, items); support > 0 {
-					waiting += support
-					sections = append(sections, shell.TextSection{Text: fmt.Sprintf("+%d min support (display only), then %s",
-						support, DayScoreLine(mins+waiting)), Ink: shell.WeekdaySupportColor()})
-				}
+			if support := ui.SupportPlaceholdersByDay(date, date, items)[date]; support > 0 {
+				waiting += support
+				sections = append(sections, shell.TextSection{Text: fmt.Sprintf("+%d min support (display only), then %s",
+					support, DayScoreLine(mins+waiting)), Ink: shell.WeekdaySupportColor()})
 			}
 			entry := parseMins()
 			if entry > 0 {

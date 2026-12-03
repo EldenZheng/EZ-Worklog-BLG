@@ -134,7 +134,7 @@ func TestCodeReviewInputsResolveWithoutFetchButtonsAndBulkGrows(t *testing.T) {
 	if kinds == nil {
 		t.Fatal("missing Log Work kind selector")
 	}
-	wantOrder := []string{"Commits", "Worklog", "Code Review", "Bulk Review", "Meeting", "Independent", "Create Weekend Support Slate"}
+	wantOrder := []string{"Commits", "Worklog", "Code Review", "Bulk Review", "Meeting", "Independent", "Create Weekday Support Slate", "Create Weekend Support Slate"}
 	if len(kinds.Options) != len(wantOrder) {
 		t.Fatalf("Log Work selector options = %v, want %v", kinds.Options, wantOrder)
 	}
@@ -142,6 +142,9 @@ func TestCodeReviewInputsResolveWithoutFetchButtonsAndBulkGrows(t *testing.T) {
 		if kinds.Options[i] != want {
 			t.Fatalf("Log Work selector options = %v, want %v", kinds.Options, wantOrder)
 		}
+	}
+	if !sameColor(kinds.Inks[shell.WeekdaySlateTab], shell.WeekdaySupportColor()) {
+		t.Fatal("the Weekday Support slate tab should be turquoise")
 	}
 	kinds.SetSelected("Bulk Review")
 	if !contains(labels(tab), "Creates/reuses its own issue in "+ui.Cfg.BulkCodeReviewRepo) {

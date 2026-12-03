@@ -227,6 +227,52 @@ func TestWorklogRefsStopWhereARewriteIsNotSafe(t *testing.T) {
 	_ = store
 }
 
+// A library cloned inside a project (<project>/micro-fe/projects/<library>)
+// is found under the repo folder. Of several clones of one repository, the
+// commit is rewritten in the one it was made in, not the first found; a copy
+// inside node_modules is never looked at.
+func TestWorklogRefsUseTheNestedCloneHoldingTheCommit(t *testing.T) {
+	f := newRewriteFixture(t)
+	top := tempDir(t)
+	cloneOfApp := func(dir string) {
+		gitT(t, top, "clone", "--quiet", f.remote, dir)
+		gitT(t, dir, "remote", "set-url", "origin", "https://github.com/rw-org/app.git")
+		gitT(t, dir, "config", "url."+filepath.ToSlash(f.remote)+".insteadOf", "https://github.com/rw-org/app.git")
+	}
+	decoy := filepath.Join(top, "app-copy")
+	cloneOfApp(decoy)
+	if err := os.MkdirAll(filepath.Join(top, "host", "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ignored := filepath.Join(top, "host", "node_modules", "app")
+	cloneOfApp(ignored)
+	nested := filepath.Join(top, "host", "micro-fe", "projects", "app")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.clone, nested); err != nil {
+		t.Fatal(err)
+	}
+	f.clone = nested
+
+	got := backend.ClonesOf([]string{top})["rw-org/app"]
+	if len(got) != 2 || got[0] != decoy || got[1] != nested {
+		t.Fatalf("want the shallow copy, then the nested clone, and nothing in node_modules: %v", got)
+	}
+	store, _, made := f.store(t, f.c)
+	batches := backend.PlanWorklogRefs(backend.Config{RepoFolders: []string{top}}, made)
+	if len(batches) != 1 || batches[0].Problem != "" || batches[0].Dir != nested {
+		t.Fatalf("C was made in the nested clone and must be rewritten there: %+v", batches)
+	}
+	done, err := store.RunWorklogRefs(batches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitT(t, nested, "rev-parse", "refs/heads/feat") != done.Commits[0].New {
+		t.Fatal("the nested clone's branch should move to the rewritten commit")
+	}
+}
+
 // The Worklog's Refs line takes the place of the parent issue's at the top of
 // the message: one Refs line, never two stacked.
 func TestWorklogRefsReplaceTheParentRefsLine(t *testing.T) {

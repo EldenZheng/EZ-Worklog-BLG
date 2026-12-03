@@ -208,8 +208,8 @@ func TestHoveringOrCarryingACardMarksItsMatches(t *testing.T) {
 	logwork.MarkDropTargets(ui)
 	areas["other"].MouseIn(&desktop.MouseEvent{})
 	assertMatches()
-	if col := ui.WeekCols["2026-08-13"]; col.Frame.StrokeColor != widgets.LogoGold || col.DateHoverFrame.StrokeWidth != 0 {
-		t.Fatal("a completed drop target with a duplicate should show just one gold outline")
+	if frame := ui.WeekCols["2026-08-13"].Frame; frame.StrokeColor != widgets.LogoGold || frame.StrokeWidth != 2 {
+		t.Fatal("the gold duplicate outline should take precedence on a completed drop target")
 	}
 	ui.DragRow, ui.HoverDay = nil, ""
 	logwork.MarkDropTargets(ui)

@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 
+	"worklog/internal/menus/logwork"
 	"worklog/internal/menus/report"
 	"worklog/internal/menus/status"
 	"worklog/internal/shared/backend"
@@ -188,5 +189,64 @@ func TestOnlyAWorkedDayCanBeShort(t *testing.T) {
 		if got := shell.IsShortDay(mins); got != want {
 			t.Fatalf("isShortDay(%d) = %v, want %v", mins, got, want)
 		}
+	}
+}
+
+// A day past the payable 480 keeps the done green and gets a beige outline:
+// on Status's month and on Log Work's week, today included.
+func TestDaysPastTheTargetGetABeigeOutline(t *testing.T) {
+	ui := statusUI(t)
+	defer fyne.CurrentApp().Quit()
+	ui.HasCfg = true
+	ui.CalMonth = "2026-11"
+	ui.Cfg.ProjectURL = "https://github.com/orgs/exampleorg/projects/9"
+	key := shell.StatusCacheKey(ui.CalMonth)
+	ui.ProjItems[key] = []backend.WorklogItem{
+		{Date: "2026-11-23", Minutes: 600, URL: "https://github.com/exampleorg/repo/issues/1"},
+		{Date: "2026-11-24", Minutes: 480, URL: "https://github.com/exampleorg/repo/issues/2"},
+	}
+	ui.ProjLoaded[key] = true
+	ui.Win.Resize(fyne.NewSize(1600, 1000))
+	status.DrawCalendar(ui)
+	beige := shell.OverTargetColor()
+	outlined, greenOver := 0, false
+	walk(ui.CalBox, func(o fyne.CanvasObject) {
+		if r, ok := o.(*canvas.Rectangle); ok {
+			if r.StrokeWidth == 2 && sameColor(r.StrokeColor, beige) {
+				outlined++
+			}
+			if sameColor(r.FillColor, beige) {
+				t.Fatal("past the target is an outline, not a fill")
+			}
+		}
+	})
+	if outlined != 1 {
+		t.Fatalf("only the day past 480 should have the beige outline, got %d", outlined)
+	}
+	if !contains(labels(ui.CalBox), "(120m extra)") || contains(labels(ui.CalBox), "(0m extra)") {
+		t.Fatalf("the Status cell past 480 should say how far: %v", labels(ui.CalBox))
+	}
+	if !sameColor(shell.DayState(600, 0).Fill, shell.DayState(480, 0).Fill) {
+		greenOver = true
+	}
+	if greenOver {
+		t.Fatal("a day past the target should keep the done green")
+	}
+
+	ui.WeekStart = "2026-11-23"
+	ui.Win.SetContent(logwork.BuildLogTab(ui))
+	logwork.DrawWeekStrip(ui)
+	over, done := ui.WeekCols["2026-11-23"], ui.WeekCols["2026-11-24"]
+	if over == nil || done == nil {
+		t.Fatal("the week should have both days")
+	}
+	if !sameColor(over.Frame.StrokeColor, beige) || over.Frame.StrokeWidth != 2 {
+		t.Fatalf("the Log Work day past 480 should be outlined beige: %v", over.Frame.StrokeColor)
+	}
+	if sameColor(done.Frame.StrokeColor, beige) {
+		t.Fatal("a day at exactly 480 is not past the target")
+	}
+	if !sameColor(over.BaseFill, shell.DayFill(480, 0)) {
+		t.Fatal("the Log Work day past 480 should keep the done green fill")
 	}
 }

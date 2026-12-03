@@ -246,12 +246,12 @@ func listDayColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local [
 	draftByOrg := map[string]int{}
 	waiting := 0
 	for _, r := range ui.ShownDrafts(local) {
-		draftByOrg[shell.RowOrg(r)] += r.Minutes()
+		draftByOrg[shell.DraftMeterKey(r)] += r.Minutes()
 		waiting += r.Minutes()
 	}
 	// Pencilled-in support counts toward the same score as drafts but has
 	// its own turquoise segment.
-	placeholder := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, ds), ds, items)
+	placeholder := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, ds), ds, items, local...)
 	if placeholder > 0 {
 		draftByOrg[shell.SupportPendingKey] += placeholder
 		waiting += placeholder
@@ -352,7 +352,7 @@ func weekProgressPanel(ui *shell.UI, days []string, byDay map[string][]backend.W
 			}
 			localByDay[r["date"]] = append(localByDay[r["date"]], r)
 			if ui.DraftsShown() {
-				draftByOrg[shell.RowOrg(r)] += r.Minutes()
+				draftByOrg[shell.DraftMeterKey(r)] += r.Minutes()
 				waiting += r.Minutes()
 			}
 		}
@@ -368,7 +368,7 @@ func weekProgressPanel(ui *shell.UI, days []string, byDay map[string][]backend.W
 	// into it.
 	placeholder := 0
 	for _, d := range days {
-		if m := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, d), d, byDay[d]); m > 0 {
+		if m := shell.SupportPlaceholderFor(ui.Cfg, shell.Hooks.SupportOn(ui, d), d, byDay[d], localByDay[d]...); m > 0 {
 			placeholder += m
 			draftByOrg[shell.SupportPendingKey] += m
 		}

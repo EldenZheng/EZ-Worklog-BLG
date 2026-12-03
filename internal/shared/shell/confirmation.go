@@ -27,11 +27,14 @@ func (ui *UI) ShowLongNotice(title string, body, footer fyne.CanvasObject) *widg
 }
 
 // ShowEditorPopup uses the shared popup frame around a form with its own
-// fields, actions and scrolling layout.
-func (ui *UI) ShowEditorPopup(title string, back, actions, editor fyne.CanvasObject) *widget.PopUp {
+// fields, actions and scrolling layout. The callback reflows the heading
+// when the width of its actions changes.
+func (ui *UI) ShowEditorPopup(title string, back, actions, editor fyne.CanvasObject) (*widget.PopUp, func()) {
 	heading := container.NewBorder(nil, nil, container.NewCenter(back), container.NewCenter(actions), popupHeading(title))
 	body := framedPopupPanel(FitPopup(editor), 0)
-	return ui.showFramedPopup(popupFrame(heading, body, nil), ui.PopupSizeFor(editor))
+	return ui.showFramedPopup(popupFrame(heading, body, nil), ui.PopupSizeFor(editor)), func() {
+		Reflow(false, heading)
+	}
 }
 
 // A zero size fits the message. Longer notices can supply a reading viewport.

@@ -528,6 +528,146 @@ func TestTheDraftKeyHidesDrafts(t *testing.T) {
 	}
 }
 
+// Support bubbles are not drafts: switching Draft logs off leaves them.
+func TestTheDraftKeyKeepsSupportBubbles(t *testing.T) {
+	ui := weekUI(t)
+	t.Cleanup(fyne.CurrentApp().Quit)
+	if _, err := ui.Store.AppendRows([]backend.Row{
+		{"type": backend.KindWeekdaySupport, "date": ui.WeekStart, "worklog_title": "Weekday on the calendar"},
+		{"type": backend.KindWeekendSupport, "date": backend.AddDays(ui.WeekStart, 6), "worklog_title": "Weekend on the calendar"},
+		{"type": backend.KindWeekdaySupport, "date": backend.AddDays(ui.WeekStart, 7), "worklog_title": "Weekday in the list"},
+		{"type": backend.KindWeekendSupport, "date": backend.AddDays(ui.WeekStart, 7), "worklog_title": "Weekend in the list"},
+		{"type": backend.KindWeekdaySupport, "date": shell.Today(), "pushed_at": shell.Today(), "worklog_title": "Pushed weekday bubble"},
+		{"type": backend.KindWeekendSupport, "date": shell.Today(), "pushed_at": shell.Today(), "worklog_title": "Pushed weekend bubble"},
+		{"type": backend.KindCommit, "date": shell.Today(), "pushed_at": shell.Today(), "description": "Ordinary pushed entry"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logwork.SetSavedFilter(ui, logwork.FilterShowPushed, true)
+	check := func(shown bool) {
+		t.Helper()
+		for _, title := range []string{"Weekday Support", "Weekend Support"} {
+			if got := labels(ui.WeekBox); contains(got, title) != shown {
+				t.Fatalf("support on the calendar should have visibility %t: %v", shown, got)
+			}
+		}
+		for _, title := range []string{"Weekday in the list", "Weekend in the list", "Pushed weekday bubble", "Pushed weekend bubble"} {
+			if got := labels(ui.RecentBox); contains(got, title) != shown {
+				t.Fatalf("%q should have visibility %t: %v", title, shown, got)
+			}
+		}
+		if got := labels(ui.RecentBox); !contains(got, "Ordinary pushed entry") {
+			t.Fatalf("the already-pushed option should still show ordinary entries: %v", got)
+		}
+	}
+	check(true)
+	tapKey(t, ui.LogLegend, shell.DraftLogsLabel)
+	if ui.DraftsShown() {
+		t.Fatal("the tap should switch Draft logs off")
+	}
+	check(true)
+	tapKey(t, ui.LogLegend, shell.DraftLogsLabel)
+	check(true)
+}
+
+// The today-only tick leaves today's drafts and the support bubbles, in the
+// list and on the week.
+func TestTodayDraftsOnly(t *testing.T) {
+	ui := weekUI(t)
+	t.Cleanup(fyne.CurrentApp().Quit)
+	today := shell.Today()
+	yesterday := backend.AddDays(today, -1)
+	elsewhere := backend.AddDays(ui.WeekStart, 14)
+	if _, err := ui.Store.AppendRows([]backend.Row{
+		{"type": backend.KindCommit, "date": today, "minutes": "30", "issue": "exampleorg/sample-intranet#42", "description": "Today's draft"},
+		{"type": backend.KindCommit, "date": yesterday, "minutes": "30", "issue": "exampleorg/sample-intranet#42", "description": "Yesterday's draft"},
+		{"type": backend.KindCommit, "date": elsewhere, "minutes": "30", "issue": "exampleorg/sample-intranet#42", "description": "Draft in the list"},
+		{"type": backend.KindWeekdaySupport, "date": elsewhere, "worklog_title": "Weekday in the list"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ui.WeekStart = backend.WeekStartOf(today)
+	logwork.DrawRecent(ui)
+	all := append(labels(ui.RecentBox), labels(ui.WeekBox)...)
+	for _, title := range []string{"Today's draft", "Yesterday's draft", "Draft in the list", "Weekday in the list"} {
+		if !contains(all, title) {
+			t.Fatalf("%q should show before the tick: %v", title, all)
+		}
+	}
+	logwork.SetSavedFilter(ui, logwork.FilterTodayOnly, true)
+	all = append(labels(ui.RecentBox), labels(ui.WeekBox)...)
+	for title, want := range map[string]bool{
+		"Today's draft": true, "Yesterday's draft": false, "Draft in the list": false, "Weekday in the list": true,
+	} {
+		if contains(all, title) != want {
+			t.Fatalf("%q should have visibility %t with the tick: %v", title, want, all)
+		}
+	}
+	logwork.SetSavedFilter(ui, logwork.FilterTodayOnly, false)
+	all = append(labels(ui.RecentBox), labels(ui.WeekBox)...)
+	if !contains(all, "Yesterday's draft") {
+		t.Fatalf("clearing the tick should bring the other days back: %v", all)
+	}
+}
+
+// The code-review tick hides single reviews and the bulk tick bulk reviews,
+// each in the list and on the week, leaving the other drafts. A bulk draft
+// saved as a code review with no issue counts as bulk.
+func TestHideCodeAndBulkReviews(t *testing.T) {
+	ui := weekUI(t)
+	t.Cleanup(fyne.CurrentApp().Quit)
+	elsewhere := backend.AddDays(ui.WeekStart, 14)
+	if _, err := ui.Store.AppendRows([]backend.Row{
+		{"type": backend.KindCodeReview, "date": ui.WeekStart, "minutes": "20", "issue": "exampleorg/sample-intranet#42", "display_title": "Review on the week"},
+		{"type": backend.KindCodeReview, "date": elsewhere, "minutes": "20", "issue": "exampleorg/sample-intranet#43", "display_title": "Review in the list"},
+		{"type": backend.KindBulkReview, "date": ui.WeekStart, "minutes": "20", "remarks": "https://github.com/o/r/pull/1 (20m)", "display_title": "Bulk on the week"},
+		{"type": backend.KindBulkReview, "date": elsewhere, "minutes": "20", "remarks": "https://github.com/o/r/pull/2 (20m)", "display_title": "Bulk in the list"},
+		{"type": backend.KindCodeReview, "date": elsewhere, "minutes": "10", "remarks": "https://github.com/o/r/pull/3 (10m)", "display_title": "Interim bulk draft"},
+		{"type": backend.KindCommit, "date": ui.WeekStart, "minutes": "30", "issue": "exampleorg/sample-intranet#42", "display_title": "Ordinary draft"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logwork.DrawRecent(ui)
+	check := func(reviews, bulk bool) {
+		t.Helper()
+		all := append(labels(ui.RecentBox), labels(ui.WeekBox)...)
+		for title, want := range map[string]bool{
+			"Review on the week": reviews, "Review in the list": reviews,
+			"Bulk on the week": bulk, "Bulk in the list": bulk, "Interim bulk draft": bulk,
+			"Ordinary draft": true,
+		} {
+			if contains(all, title) != want {
+				t.Fatalf("%q should have visibility %t: %v", title, want, all)
+			}
+		}
+	}
+	check(true, true)
+	logwork.SetSavedFilter(ui, logwork.FilterHideReviews, true)
+	check(false, true)
+	logwork.SetSavedFilter(ui, logwork.FilterHideBulk, true)
+	check(false, false)
+	logwork.SetSavedFilter(ui, logwork.FilterHideReviews, false)
+	check(true, false)
+	logwork.SetSavedFilter(ui, logwork.FilterHideBulk, false)
+	check(true, true)
+}
+
+// The ticks are not a saved preference, but they last while the app is open:
+// building the tab again keeps them.
+func TestSavedFiltersLastTheSession(t *testing.T) {
+	ui := weekUI(t)
+	t.Cleanup(fyne.CurrentApp().Quit)
+	logwork.SetSavedFilter(ui, logwork.FilterHideReviews, true)
+	logwork.SetSavedFilter(ui, logwork.FilterTodayOnly, true)
+	ui.Win.SetContent(logwork.BuildLogTab(ui))
+	if got := ui.SavedFilterChecks.Selected; !contains(got, logwork.FilterHideReviews) || !contains(got, logwork.FilterTodayOnly) || len(got) != 2 {
+		t.Fatalf("the rebuilt row should keep its ticks: %v", got)
+	}
+	if !logwork.SavedFilterOn(ui, logwork.FilterHideReviews) || logwork.SavedFilterOn(ui, logwork.FilterShowPushed) {
+		t.Fatalf("the ticks on should be those picked: %v", ui.SavedFilters)
+	}
+}
+
 // Tapping a key replays the content's entrance as well as fading its button.
 func TestTappingTheKeyReplaysTheArrival(t *testing.T) {
 	ui := statusUI(t)

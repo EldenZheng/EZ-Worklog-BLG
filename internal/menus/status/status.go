@@ -264,6 +264,13 @@ func dayCell(ui *shell.UI, ds string, day int, byOrg map[string]int, draft, plan
 			plan.Color = shell.PlannerPlanColor
 			lines = append(lines, plan)
 		}
+		// Past the payable 480, everything on the day counted: how far, in
+		// the beige of the cell's outline.
+		if over := shell.OverTargetNote(m + draft + support + planned); over != "" {
+			extra := coloured(over, state.TextColor)
+			extra.Color = shell.OverTargetColor()
+			lines = append(lines, extra)
+		}
 	}
 
 	body := container.NewVBox(append([]fyne.CanvasObject{dayLbl, layout.NewSpacer()}, lines...)...)
@@ -271,6 +278,11 @@ func dayCell(ui *shell.UI, ds string, day int, byOrg map[string]int, draft, plan
 	border.StrokeColor = theme.Color(theme.ColorNameInputBorder)
 	border.StrokeWidth = 1
 	border.CornerRadius = shell.CellCornerRadius
+	// Past the payable 480, drafts and plans counted as the fill counts them:
+	// a beige outline over the done green.
+	if m+draft+support+planned > backend.Target {
+		border.StrokeColor, border.StrokeWidth = shell.OverTargetColor(), 2
+	}
 	if ds == ui.SelDay {
 		border.StrokeColor = theme.Color(theme.ColorNamePrimary)
 		border.StrokeWidth = 2
@@ -355,7 +367,7 @@ func DrawDayPanel(ui *shell.UI) {
 	// the target, split by org, with the split spelled out underneath.
 	body := []fyne.CanvasObject{
 		head,
-		widget.NewLabelWithStyle(fmt.Sprintf("%d/%d min (%d%%)", total, backend.Target, pc),
+		widget.NewLabelWithStyle(strings.TrimSpace(fmt.Sprintf("%d/%d min (%d%%) %s", total, backend.Target, pc, shell.OverTargetNote(total))),
 			fyne.TextAlignLeading, fyne.TextStyle{Monospace: true}),
 		ui.ProgressBar("detail", ui.SelDay, byOrg, nil, backend.Target, 12),
 	}

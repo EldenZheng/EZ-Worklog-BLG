@@ -23,6 +23,10 @@ var errReviewPushCancelled = errors.New("code review was not combined; the entry
 // an earlier one on its issue still waiting asks first (confirmPushOrder);
 // held back, done gets errPushOrderCancelled.
 func pushSavedEntry(ui *shell.UI, r backend.Row, done func(backend.Row, backend.PushResult, []backend.PullRequestPlan, error)) {
+	if backend.RowIsSupportSlate(r) {
+		pushSavedEntryNow(ui, r, done)
+		return
+	}
 	confirmPushOrder(ui, r, func() { pushSavedEntryNow(ui, r, done) }, func() {
 		done(r, backend.PushResult{}, nil, errPushOrderCancelled)
 	})
@@ -37,6 +41,10 @@ func pushSavedEntryNow(ui *shell.UI, r backend.Row, done func(backend.Row, backe
 	// The Worklog and its commits' references share this one progress bar.
 	var plans []backend.PullRequestPlan
 	ui.Async(func() error {
+		if backend.RowIsSupportSlate(r) {
+			res, pushErr = backend.PushSupportDraft(ui.Cfg, r, progress)
+			return nil
+		}
 		r, pushErr = resolveForPush(ui, r)
 		if pushErr != nil {
 			return nil

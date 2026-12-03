@@ -157,6 +157,40 @@ func StateRank(s string) int {
 // PercentOf scores minutes against the daily target.
 func PercentOf(mins int) int { return int(float64(mins) / float64(backend.Target) * 100) }
 
+// OverTargetNote says how far a day's total runs past the payable 480, in
+// the same short form as "(150m left)": "(180m extra)", then "(MAX)" at the
+// SOP's 15 hours and "(MAX +60m)" past them. "" up to the target.
+func OverTargetNote(total int) string {
+	switch {
+	case total > backend.DayMax:
+		return fmt.Sprintf("(MAX +%dm)", total-backend.DayMax)
+	case total == backend.DayMax:
+		return "(MAX)"
+	case total > backend.Target:
+		return fmt.Sprintf("(%dm extra)", total-backend.Target)
+	}
+	return ""
+}
+
+// OverTargetColor is the beige outline of a day past the payable 480: the
+// fill stays the done green, the edge says it holds time the target does not
+// pay for. Lighter on a dark window, deeper on a light one, so it reads on
+// both.
+func OverTargetColor() color.NRGBA {
+	r, g, b, _ := theme.Color(theme.ColorNameBackground).RGBA()
+	if r+g+b < 3*0x8000 {
+		return color.NRGBA{R: 0xd8, G: 0xd0, B: 0xa4, A: 0xff}
+	}
+	return color.NRGBA{R: 0x9a, G: 0x90, B: 0x5c, A: 0xff}
+}
+
+// OverTargetWash is the beige behind a day past the payable 480 where a
+// column is washed rather than outlined: the Report chart's. As light as the
+// short-day yellow.
+func OverTargetWash() color.Color {
+	return BlendColor(theme.Color(theme.ColorNameBackground), OverTargetColor(), shortTint)
+}
+
 // DayFill is the colour behind a day. A finished day is green so the week can
 // be read without counting: full green once GitHub holds the target, a paler
 // green while the day only reaches it by counting what is still waiting.
@@ -170,6 +204,11 @@ func DayFill(mins, waiting int) color.Color {
 	default:
 		return color.Transparent
 	}
+}
+
+// ShadedHeadingFill gives a heading the darker shade used on a completed day.
+func ShadedHeadingFill(body color.Color) color.NRGBA {
+	return BlendColor(body, color.Black, 0.30)
 }
 
 // shortTint is how much warning colour a day worked but left short of the

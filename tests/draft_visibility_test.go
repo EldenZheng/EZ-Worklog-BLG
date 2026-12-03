@@ -143,9 +143,10 @@ func TestADayTheDraftsCompleteReadsGreenNotShort(t *testing.T) {
 		t.Fatalf("a day the drafts complete should read green, got %v", readout.Color)
 	}
 
-	// The chart says the same thing behind the bar.
+	// The chart says the same thing behind the bar. Drafts landing it on 480
+	// exactly: past it, the column is beige instead.
 	days := []report.ChartDay{
-		{Date: "2026-08-14", ByOrg: map[string]int{"exampleorg": 360}, Total: 360, Draft: 180},
+		{Date: "2026-08-14", ByOrg: map[string]int{"exampleorg": 360}, Total: 360, Draft: 120},
 		{Date: "2026-08-15", ByOrg: map[string]int{"exampleorg": 360}, Total: 360, Draft: 60},
 	}
 	c := report.NewDayChart(backend.Config{Repos: []string{"exampleorg"}}, days, backend.Target)

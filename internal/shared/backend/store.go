@@ -68,6 +68,7 @@ func (s *Store) SaveSupportWeeks(weeks map[string]bool) error {
 
 const (
 	Target    = 480  // payable minutes per day
+	DayMax    = 900  // most the SOP lets a day hold: 15 hours
 	Divisor   = 21   // base salary covers this many working days
 	RemarkCap = 1024 // GitHub project text field cutoff
 	// bodyCap is GitHub's own limit on an issue body, the only ceiling a
@@ -216,6 +217,9 @@ type Config struct {
 	// TitleCLI is the AI command-line assistant Suggest asks for a Worklog
 	// title ("claude", "codex", "gemini"); blank turns Suggest off.
 	TitleCLI string `json:"title_cli,omitempty"`
+	// The team epics last used to save support slates.
+	WeekendSlateEpic string `json:"weekend_slate_epic,omitempty"`
+	WeekdaySlateEpic string `json:"weekday_slate_epic,omitempty"`
 }
 
 // MaxReportMonths is the longest page Settings takes for the finished report.
@@ -387,6 +391,10 @@ func (s *Store) AppendRows(newRows []Row) ([]Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.appendRowsLocked(rows, newRows)
+}
+
+func (s *Store) appendRowsLocked(rows, newRows []Row) ([]Row, error) {
 	made := make([]Row, 0, len(newRows))
 	now := time.Now().Format("2006-01-02T15:04:05")
 	for _, n := range newRows {

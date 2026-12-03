@@ -344,6 +344,11 @@ func (r *DayChartRenderer) Layout(size fyne.Size) {
 		default:
 			s.Highlight.FillColor = color.Transparent
 		}
+		// Everything stacked on the day running past the payable 480 washes
+		// the column beige, a wash like the done and short ones.
+		if day.Total+day.Draft+day.Support+day.Planned > c.goal {
+			s.Highlight.FillColor = shell.OverTargetWash()
+		}
 		s.Highlight.Move(fyne.NewPos(slotX, plotTop))
 		s.Highlight.Resize(fyne.NewSize(slotW, (plotBottom-plotTop)*arrived))
 		s.Highlight.Refresh()
@@ -479,6 +484,9 @@ func chartWithReadout(ui *shell.UI, days []ChartDay, fromDate, toDate string) (f
 		}
 		line := fmt.Sprintf("%s — %s of %s", when.Format("Mon 2 Jan"),
 			backend.HoursMins(d.Total), backend.HoursMins(backend.Target))
+		if over := shell.OverTargetNote(d.Total); over != "" {
+			line += " " + over
+		}
 		for _, org := range shell.OrgsByShare(ui.Cfg, d.ByOrg) {
 			line += fmt.Sprintf("   ·   %s %s", org, backend.HoursMins(d.ByOrg[org]))
 		}

@@ -61,7 +61,8 @@ func TestSavedBubblesLinkTheIssueAndItsCommits(t *testing.T) {
 		walk(bubble, func(o fyne.CanvasObject) {
 			switch l := o.(type) {
 			case *shell.HoverLink:
-				links[l.Text] = l.URL.String()
+				// Several commits read as a list: "a8d4121, bbbc222".
+				links[strings.TrimSuffix(l.Text, ",")] = l.URL.String()
 			case *shell.HoverTag:
 				if l.Text == "tasks#48" {
 					t.Error("the issue should be a plain link, not a bubble")

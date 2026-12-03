@@ -163,7 +163,7 @@ func TestRecentShowsOnlyUnpushed(t *testing.T) {
 
 	// Ticking the box reveals this month's pushed row; the stale one from last
 	// month falls outside the month window by design.
-	ui.ShowPushed.SetChecked(true)
+	logwork.SetSavedFilter(ui, logwork.FilterShowPushed, true)
 	got = labels(ui.RecentBox)
 	if !contains(got, "pushed already") {
 		t.Fatalf("checked box should reveal pushed entries: %v", got)

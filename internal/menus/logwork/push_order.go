@@ -91,6 +91,9 @@ func rowCommitTime(r backend.Row, pending backend.PendingResult) time.Time {
 func pushItems(rows []backend.Row, pending backend.PendingResult) map[string][]pushItem {
 	byIssue := map[string][]pushItem{}
 	for _, r := range rows {
+		if backend.RowIsSupportSlate(r) {
+			continue
+		}
 		key := pushOrderKey(r["issue"])
 		if rowSent(r) || r["id"] == "" || key == "" {
 			continue

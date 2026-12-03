@@ -95,6 +95,9 @@ func refsAfterPush(ui *shell.UI, r backend.Row, res *backend.PushResult, progres
 		default:
 			emit(pushShare(r)+(100-pushShare(r))*i/max(1, len(batches))+5, "Pushing the branch")
 			done, err := ui.Store.RunWorklogRefs(b)
+			if err == nil {
+				fyne.Do(func() { RemapPending(ui, done) })
+			}
 			switch {
 			case err != nil:
 				_ = ui.Store.MarkRefsIncomplete(b, err.Error())
@@ -109,6 +112,62 @@ func refsAfterPush(ui *shell.UI, r backend.Row, res *backend.PushResult, progres
 	}
 	emit(100, "Done")
 	return finished
+}
+
+// RemapPending points the pending list at a rewrite's new commits. The
+// commits after a logged one on its branch get new IDs too, and the list
+// holds the old ones until it is next fetched: logging one of those would
+// save an ID no branch holds any more. Saved entries and ignored commits are
+// remapped by the rewrite itself. Runs on the UI thread.
+func RemapPending(ui *shell.UI, b backend.RewriteBatch) {
+	newOf := map[string]string{}
+	for _, c := range b.Commits {
+		if c.New != "" {
+			newOf[backend.Short(strings.ToLower(c.Old))] = strings.ToLower(c.New)
+		}
+	}
+	if len(newOf) == 0 {
+		return
+	}
+	// The new ID, written as long as the old one was.
+	twin := func(repo, sha string) (string, bool) {
+		if !strings.EqualFold(strings.TrimSpace(repo), b.Repo) {
+			return "", false
+		}
+		n, ok := newOf[backend.Short(strings.ToLower(strings.TrimSpace(sha)))]
+		if !ok {
+			return "", false
+		}
+		return n[:min(max(len(strings.TrimSpace(sha)), 7), len(n))], true
+	}
+	changed := false
+	for gi := range ui.Pending.Groups {
+		for ci, c := range ui.Pending.Groups[gi].Commits {
+			n, ok := twin(c.Repo, c.Sha)
+			if !ok {
+				continue
+			}
+			ui.Pending.Groups[gi].Commits[ci].Sha = n
+			changed = true
+		}
+	}
+	for key, t := range ui.Pending.Times {
+		repo, sha, _ := strings.Cut(key, "@")
+		if n, ok := twin(repo, sha); ok {
+			delete(ui.Pending.Times, key)
+			ui.Pending.Times[backend.CommitTimeKey(repo, n)] = t
+		}
+	}
+	for key, on := range ui.Pending.Local {
+		repo, sha, _ := strings.Cut(key, "@")
+		if n, ok := twin(repo, sha); ok {
+			delete(ui.Pending.Local, key)
+			ui.Pending.Local[backend.CommitRef{Repo: repo, Sha: n}.Key()] = on
+		}
+	}
+	if changed {
+		RenderPending(ui)
+	}
 }
 
 // checkDraftsMerged looks up, off the UI thread, whether saved entries'
@@ -251,6 +310,9 @@ func confirmRewrites(ui *shell.UI, batches []backend.RewriteBatch, refresh func(
 			return nil
 		}, func() {
 			stop()
+			if err == nil {
+				RemapPending(ui, done)
+			}
 			refresh()
 			ui.RefreshLoggedShas()
 			switch {

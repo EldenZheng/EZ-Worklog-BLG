@@ -84,13 +84,13 @@ func SupportCheckText(cfg backend.Config, from, to string) string {
 // SupportPlaceholderFor is the minutes to pencil onto one day: a weekday shift
 // where the placeholder is switched on, or the rota has put an empty slot on
 // the day (the user's support week, which needs no ticking), and the board
-// does not already hold a logged one.
+// does not already hold a logged shift or a saved weekday support draft.
 //
 // Nothing is written anywhere. It is a sketch of a rota that has been worked but
 // not yet logged, so the week can be read as it will stand rather than as it
 // stands before a known piece of work goes on — and switching it off, or walking
 // to another week, takes it straight back off again.
-func SupportPlaceholderFor(cfg backend.Config, on bool, ds string, items []backend.WorklogItem) int {
+func SupportPlaceholderFor(cfg backend.Config, on bool, ds string, items []backend.WorklogItem, drafts ...backend.Row) int {
 	if !on && !OnSupportRota(cfg, items) {
 		return 0
 	}
@@ -100,6 +100,12 @@ func SupportPlaceholderFor(cfg backend.Config, on bool, ds string, items []backe
 	}
 	if HasWeeklySupport(cfg, items) {
 		return 0
+	}
+	for _, r := range drafts {
+		if r["type"] == backend.KindWeekdaySupport && r["date"] == ds && r["pushed_at"] == "" &&
+			strings.EqualFold(backend.OrDefault(r["owner"], cfg.WorklogOwner), cfg.WorklogOwner) {
+			return 0
+		}
 	}
 	return cfg.WeekdaySupportMinutes(ds)
 }
@@ -128,11 +134,15 @@ func ShiftWeek(start string, delta int) string {
 // WeekRangeLabel names a week the way a person would say it, only spelling out
 // the month or the year twice when the week actually crosses one.
 func WeekRangeLabel(start string) string {
+	return weekRangeLabel(start, 7)
+}
+
+func weekRangeLabel(start string, days int) string {
 	a, err := time.Parse("2006-01-02", strings.TrimSpace(start))
 	if err != nil {
 		return start
 	}
-	b := a.AddDate(0, 0, 6)
+	b := a.AddDate(0, 0, days-1)
 	switch {
 	case a.Year() != b.Year():
 		return fmt.Sprintf("%s – %s", a.Format("2 Jan 2006"), b.Format("2 Jan 2006"))

@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/shared/backend"
+	"worklog/internal/shared/widgets"
 )
 
 // ---- small tappable card, used for calendar cells ----
@@ -118,7 +119,8 @@ type UI struct {
 
 	// SlateEpic is the weekend support epic last typed into the slate form, so
 	// the popup and the Log Work tab start from it.
-	SlateEpic string
+	SlateEpic        string
+	WeekdaySlateEpic string
 
 	// SavedShownWeek is the week Log Work's Saved locally section has been shown
 	// for once everything behind it loaded. Until then the section is held back,
@@ -158,11 +160,17 @@ type UI struct {
 	// The bottom list is a to-do, not a history: it shows what is still waiting
 	// to reach GitHub. This ticks over to the full month when the pushed ones
 	// are wanted back.
-	ShowPushed *widget.Check
-	DraftSort  string // Duration or Created (earliest first)
+	//
+	// SavedFilters are the ticks over Saved locally that are on, by label.
+	// They last while the app is open and are never saved to disk.
+	// SavedFilterChecks is the row that shows them, once the tab is built.
+	SavedFilters      map[string]bool
+	SavedFilterChecks *widgets.CompactCheckGroup
+	DraftSort         string // Duration or Created (earliest first)
 	// Count choices belong to Status and Report. Both default to reported.
 	StatusApproved, ReportApproved bool
 	CalCount, RepCount             *GoldSelect
+	RepRate                        *widget.Button // Report's "Refresh rate"
 
 	CalTitle        *widget.Label
 	CalSummary      *widget.Label

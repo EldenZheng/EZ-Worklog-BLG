@@ -25,7 +25,7 @@ var localScanSlots = make(chan struct{}, localScanLimit())
 func (c CommitRef) Key() string { return commitKey(c) }
 
 // LocalCommits reads the author's unpushed commits, authored since..until
-// (RFC 3339), in every clone of a configured repo. A clone that cannot be read
+// (RFC 3339), in every clone of a configured repo, nested ones included. A clone that cannot be read
 // is skipped: this list only adds to what GitHub reports.
 func LocalCommits(cfg Config, since, until string) []Commit {
 	var todo []repoClone
@@ -46,9 +46,17 @@ func LocalCommits(cfg Config, since, until string) []Commit {
 		}()
 	}
 	wg.Wait()
+	// A repository cloned in several places can hold one commit twice.
 	var out []Commit
+	seen := map[string]bool{}
 	for _, r := range results {
-		out = append(out, r...)
+		for _, c := range r {
+			key := strings.ToLower(c.Repo + "@" + c.Sha)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, c)
+			}
+		}
 	}
 	return out
 }

@@ -101,6 +101,93 @@ func ScrollPanel(content fyne.CanvasObject) (fyne.CanvasObject, *container.Scrol
 	return PanelFrame(scroll), scroll
 }
 
+// BandedPanel draws a tinted panel with a distinct heading band.
+func BandedPanel(title string, action, content fyne.CanvasObject, surface, header, border color.Color) fyne.CanvasObject {
+	panel, _, _ := bandedPanel(bandedPanelTitle(title), action, content, surface, header, border)
+	return panel
+}
+
+func bandedPanelTitle(title string) *widget.Label {
+	heading := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	heading.Wrapping = fyne.TextWrapWord
+	return heading
+}
+
+func bandedPanel(heading, action, content fyne.CanvasObject, surface, header, border color.Color) (*fyne.Container, *canvas.Rectangle, *canvas.Rectangle) {
+	background := canvas.NewRectangle(surface)
+	background.CornerRadius = 10
+	background.StrokeColor = border
+	background.StrokeWidth = 1
+	band := canvas.NewRectangle(header)
+	band.CornerRadius = 6
+	if action != nil {
+		heading = container.NewBorder(nil, nil, nil, container.NewCenter(action), heading)
+	}
+	return container.NewStack(background, container.NewPadded(container.NewVBox(
+		container.NewStack(band, heading), container.NewPadded(content)))), background, band
+}
+
+var (
+	WeekendSupportSurface = color.NRGBA{R: 0x0e, G: 0x29, B: 0x47, A: 0xff}
+	weekendSupportHeader  = color.NRGBA{R: 0x16, G: 0x3a, B: 0x63, A: 0xff}
+	weekendSupportBorder  = color.NRGBA{R: 0x2c, G: 0x5e, B: 0x91, A: 0xff}
+	WeekdaySupportSurface = color.NRGBA{R: 0x0d, G: 0x36, B: 0x35, A: 0xff}
+	weekdaySupportHeader  = color.NRGBA{R: 0x14, G: 0x50, B: 0x4d, A: 0xff}
+	weekdaySupportBorder  = color.NRGBA{R: 0x2b, G: 0x84, B: 0x7a, A: 0xff}
+)
+
+// WeekendSupportPanel gives the Report bonus the same tones as the saved slate.
+func WeekendSupportPanel(title string, action, content fyne.CanvasObject) fyne.CanvasObject {
+	panel := BandedPanel(title, action, content, WeekendSupportSurface, weekendSupportHeader, weekendSupportBorder)
+	return container.NewThemeOverride(panel, weekendSupportTheme{Theme: theme.Current()})
+}
+
+// SupportDraftPanel tints the body and gives the heading half the
+// shading of a completed day, using the same motion as a StripeBubble.
+func SupportDraftPanel(title string, content fyne.CanvasObject, weekday bool) (fyne.CanvasObject, func(bool)) {
+	base := weekendSupportTheme{Theme: theme.Current()}
+	surface := WeekendSupportSurface
+	header, border := weekendSupportHeader, weekendSupportBorder
+	if weekday {
+		surface, header, border = WeekdaySupportSurface, weekdaySupportHeader, weekdaySupportBorder
+	}
+	panel, frame, band := bandedPanel(bandedPanelTitle(title), nil, content, surface, header, border)
+	hoverFill := BlendColor(surface, border, 0.175)
+	hoverEdge := BlendColor(border, color.White, 0.28)
+	hoverHeader := MixColor(hoverFill, ShadedHeadingFill(hoverFill), 0.5)
+	var glow Glow
+	var lit bool
+	return container.NewThemeOverride(panel, base), func(on bool) {
+		if lit == on {
+			return
+		}
+		lit = on
+		target := float32(0)
+		if on {
+			target = 1
+		}
+		glow.To(target, func(level float32) {
+			frame.FillColor = MixColor(surface, hoverFill, level)
+			frame.StrokeColor = MixColor(border, hoverEdge, level)
+			band.FillColor = MixColor(header, hoverHeader, level)
+			frame.Refresh()
+			band.Refresh()
+		})
+	}
+}
+
+type weekendSupportTheme struct{ fyne.Theme }
+
+func (t weekendSupportTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	switch name {
+	case theme.ColorNameForeground, theme.ColorNameForegroundOnPrimary:
+		return color.White
+	case theme.ColorNamePlaceHolder:
+		return color.NRGBA{R: 0xd5, G: 0xe4, B: 0xf3, A: 0xff}
+	}
+	return t.Theme.Color(name, variant)
+}
+
 // SectionTitle is a gold heading with a separator under it, used to name a
 // panel or a group inside one.
 func SectionTitle(title string) fyne.CanvasObject {

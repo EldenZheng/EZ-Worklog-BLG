@@ -28,8 +28,6 @@ type DayColumn struct {
 	Heading        fyne.CanvasObject
 	HeadingContent fyne.CanvasObject
 	HeadingFill    *canvas.Rectangle
-	DateHoverFrame *canvas.Rectangle
-	DateHovered    bool
 	// Edge redraws the day's outline over its cards while the heading is
 	// pinned. Cards then pass behind the heading and show round it, inside
 	// the day, as in a Kanban column, without running over its top edge.
@@ -144,13 +142,8 @@ func (c *DayColumn) FollowHeading() {
 	}
 	y := c.Heading.Position().Y
 	size := c.Body.Size()
-	for _, r := range []*canvas.Rectangle{c.Frame, c.DateHoverFrame} {
-		if r == nil {
-			continue
-		}
-		r.Move(fyne.NewPos(0, y))
-		r.Resize(fyne.NewSize(size.Width, max(0, size.Height-y)))
-	}
+	c.Frame.Move(fyne.NewPos(0, y))
+	c.Frame.Resize(fyne.NewSize(size.Width, max(0, size.Height-y)))
 	e, cover, clip := c.Edge, c.Cover, c.Clip
 	if e == nil || cover == nil || clip == nil {
 		return

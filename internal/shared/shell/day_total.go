@@ -38,8 +38,18 @@ func (ui *UI) SupportPlaceholdersByDay(from, to string, items []backend.WorklogI
 		return out
 	}
 	logged := itemsByDay(items)
+	drafts := map[string][]backend.Row{}
+	if ui.Store != nil {
+		if rows, err := ui.Store.ReadRows(); err == nil {
+			for _, r := range rows {
+				if r["type"] == backend.KindWeekdaySupport && r["pushed_at"] == "" {
+					drafts[r["date"]] = append(drafts[r["date"]], r)
+				}
+			}
+		}
+	}
 	for ds := from; ds <= to; ds = backend.AddDays(ds, 1) {
-		if m := SupportPlaceholderFor(ui.Cfg, Hooks.SupportOn(ui, ds), ds, logged[ds]); m > 0 {
+		if m := SupportPlaceholderFor(ui.Cfg, Hooks.SupportOn(ui, ds), ds, logged[ds], drafts[ds]...); m > 0 {
 			out[ds] = m
 		}
 	}
@@ -68,7 +78,7 @@ func (ui *UI) DayTotalFill(ds string, items []backend.WorklogItem, local []backe
 		waiting += r.Minutes()
 	}
 	on := Hooks.SupportOn != nil && Hooks.SupportOn(ui, ds)
-	waiting += SupportPlaceholderFor(ui.Cfg, on, ds, items)
+	waiting += SupportPlaceholderFor(ui.Cfg, on, ds, items, local...)
 	if Hooks.PlannedMinutes != nil {
 		waiting += Hooks.PlannedMinutes(ui, ds, items, local)
 	}

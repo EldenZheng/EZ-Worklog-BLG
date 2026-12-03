@@ -417,7 +417,8 @@ func MatchFill() color.Color {
 // Matched reports whether the bubble is edged in gold, or on its way to it.
 func (b *StripeBubble) Matched() bool { return b.matched }
 
-const stripeWidth = 4
+// CardStripeWidth is the width reserved for the accent stripe on cards.
+const CardStripeWidth = 4
 
 // bubbleRadius is the rounding of a StripeBubble's corners.
 const bubbleRadius = 10
@@ -471,9 +472,9 @@ func (b *StripeBubble) paint(level float32) {
 func (b *StripeBubble) placeStripe(size fyne.Size) {
 	pad := theme.Padding()
 	// Slides in from just outside the bubble's left edge to its slot.
-	x := pad - (pad+stripeWidth+8)*(1-max(b.hover.level, b.match.level))
+	x := pad - (pad+CardStripeWidth+8)*(1-max(b.hover.level, b.match.level))
 	b.stripe.Move(fyne.NewPos(x, 2*pad))
-	b.stripe.Resize(fyne.NewSize(stripeWidth, max(size.Height-4*pad, 0)))
+	b.stripe.Resize(fyne.NewSize(CardStripeWidth, max(size.Height-4*pad, 0)))
 }
 
 // Lightable is anything drawn as a bubble that lights up under the pointer:
@@ -688,13 +689,13 @@ type stripeBubbleRenderer struct{ b *StripeBubble }
 func (r *stripeBubbleRenderer) insets() (left, top, right, bottom float32) {
 	pad := theme.Padding()
 	if r.b.Compact {
-		return 2*pad + stripeWidth, pad, pad, pad
+		return 2*pad + CardStripeWidth, pad, pad, pad
 	}
 	bottom = 2 * pad
 	if r.b.TightBottom {
 		bottom = pad
 	}
-	return 3*pad + stripeWidth, 2 * pad, 2 * pad, bottom
+	return 3*pad + CardStripeWidth, 2 * pad, 2 * pad, bottom
 }
 
 func (r *stripeBubbleRenderer) Layout(size fyne.Size) {

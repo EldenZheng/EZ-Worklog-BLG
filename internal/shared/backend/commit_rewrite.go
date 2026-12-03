@@ -89,10 +89,10 @@ func RepoFromRemote(url string) string {
 	return m[1] + "/" + m[2]
 }
 
-// RepoClones maps each GitHub repository (lowercase owner/repo) to a clone of
-// it in folders: each folder that is a clone, and each clone directly inside
-// one. The remote's configured URL is read as written, so a URL rewritten by
-// insteadOf still names the repository it stands for.
+// RepoClones maps each GitHub repository (lowercase owner/repo) to its first
+// clone in folders (see cloneDirs for where clones are looked for). The
+// remote's configured URL is read as written, so a URL rewritten by insteadOf
+// still names the repository it stands for.
 func RepoClones(folders []string) map[string]string {
 	clones := map[string]string{}
 	for _, c := range cloneList(folders) {
@@ -103,36 +103,123 @@ func RepoClones(folders []string) map[string]string {
 	return clones
 }
 
+// ClonesOf maps each GitHub repository (lowercase owner/repo) to every clone
+// of it in folders, in the order found. A library can be cloned inside
+// several projects, and a commit is only in the one it was made in.
+func ClonesOf(folders []string) map[string][]string {
+	clones := map[string][]string{}
+	for _, c := range cloneList(folders) {
+		key := strings.ToLower(c.repo)
+		clones[key] = append(clones[key], c.dir)
+	}
+	return clones
+}
+
+// cloneHolding picks, of the clones of one repository, the one sha was made
+// in: the first with a local branch that holds it, else the first that has
+// it at all, else the first. Nothing is fetched.
+func cloneHolding(dirs []string, sha string) string {
+	if len(dirs) == 1 {
+		return dirs[0]
+	}
+	has := ""
+	for _, dir := range dirs {
+		full, err := git(dir, "rev-parse", "--verify", "--quiet", sha+"^{commit}")
+		if err != nil || full == "" {
+			continue
+		}
+		if on, _ := git(dir, "for-each-ref", "--contains", full, "--count=1", "--format=%(refname)", "refs/heads/"); on != "" {
+			return dir
+		}
+		if has == "" {
+			has = dir
+		}
+	}
+	if has != "" {
+		return has
+	}
+	return dirs[0]
+}
+
 type repoClone struct{ repo, dir string }
 
-// cloneList is every clone in folders with the repository it is of, in the
-// order found, so the first clone of a repository wins as before. The remotes
-// share the small local-scan budget with git log reads, so a folder with many
-// clones does not launch a core's worth of git processes at startup.
-func cloneList(folders []string) []repoClone {
+// cloneSearchDepth is how far below a repo folder clones are looked for: deep
+// enough for a library cloned inside a project's clone, such as
+// <project>/micro-fe/projects/<library>.
+const cloneSearchDepth = 4
+
+// cloneSearchLimit caps the folders looked at under one repo folder, so a
+// folder set too high (a whole drive) cannot stall the scan.
+const cloneSearchLimit = 20000
+
+// skipCloneSearch is a folder never searched for clones: hidden ones such as
+// .git, dependencies and build output.
+func skipCloneSearch(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch strings.ToLower(name) {
+	case "node_modules", "bower_components", "vendor", "dist", "build", "out", "bin", "obj", "target", "coverage", "tmp":
+		return true
+	}
+	return false
+}
+
+// cloneDirs is every folder holding a .git (a directory, or the file of a
+// submodule or worktree) among folders and the folders up to
+// cloneSearchDepth below each, one repo folder after another and the
+// shallowest first within each, so a clone directly inside still wins over
+// one nested deeper.
+func cloneDirs(folders []string) []string {
 	var dirs []string
+	seen := map[string]bool{}
 	for _, folder := range folders {
 		folder = strings.TrimSpace(folder)
 		if folder == "" {
 			continue
 		}
-		dirs = append(dirs, folder)
-		entries, err := os.ReadDir(folder)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				dirs = append(dirs, filepath.Join(folder, e.Name()))
+		level, looked := []string{folder}, 0
+		for depth := 0; len(level) > 0; depth++ {
+			var next []string
+			for _, dir := range level {
+				key := strings.ToLower(filepath.Clean(dir))
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+					dirs = append(dirs, dir)
+				}
+				if depth == cloneSearchDepth || looked >= cloneSearchLimit {
+					continue
+				}
+				looked++
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					continue
+				}
+				for _, e := range entries {
+					if e.IsDir() && !skipCloneSearch(e.Name()) {
+						next = append(next, filepath.Join(dir, e.Name()))
+					}
+				}
 			}
+			level = next
 		}
 	}
+	return dirs
+}
+
+// cloneList is every clone in folders with the repository it is of, in the
+// order cloneDirs finds them, so the first clone of a repository wins as
+// before. The remotes share the small local-scan budget with git log reads,
+// so a folder with many clones does not launch a core's worth of git
+// processes at startup.
+func cloneList(folders []string) []repoClone {
+	dirs := cloneDirs(folders)
 	repos := make([]string, len(dirs))
 	var wg sync.WaitGroup
 	for i, dir := range dirs {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
-			continue
-		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -145,10 +232,8 @@ func cloneList(folders []string) []repoClone {
 	}
 	wg.Wait()
 	var out []repoClone
-	seen := map[string]bool{}
 	for i, repo := range repos {
-		if repo != "" && !seen[strings.ToLower(repo)] {
-			seen[strings.ToLower(repo)] = true
+		if repo != "" {
 			out = append(out, repoClone{repo, dirs[i]})
 		}
 	}
@@ -199,6 +284,9 @@ type RewriteCommit struct {
 	// top of the message naming one of them gives way to the Worklog's, so a
 	// commit keeps one Refs line instead of stacking a second.
 	Replaces []string `json:"replaces,omitempty"`
+	// Extra is a merge commit's other parents, kept as they are: only the
+	// branch's own line (each commit's first parent) is rewritten.
+	Extra []string `json:"extra,omitempty"`
 }
 
 // RewriteBatch is every commit to rewrite on one branch, and the journal entry
@@ -261,17 +349,30 @@ func PlanWorklogRefs(cfg Config, rows []Row) []RewriteBatch {
 		}
 	}
 	sort.Strings(repos)
-	clones := RepoClones(cfg.RepoFolders)
+	clones := ClonesOf(cfg.RepoFolders)
 	var batches []RewriteBatch
 	for _, key := range repos {
 		targets := byRepo[key]
-		dir := clones[key]
-		if dir == "" {
+		dirs := clones[key]
+		if len(dirs) == 0 {
 			batches = append(batches, RewriteBatch{Repo: targets[0].repo, RowIDs: rowIDsOf(targets),
 				Problem: fmt.Sprintf("No clone of %s in Settings > Repo folders.", targets[0].repo)})
 			continue
 		}
-		batches = append(batches, planRepo(dir, targets[0].repo, targets)...)
+		// Each commit is rewritten in the clone it was made in, so that
+		// clone's branch moves with GitHub's.
+		var order []string
+		byDir := map[string][]refTarget{}
+		for _, t := range targets {
+			dir := cloneHolding(dirs, t.sha)
+			if byDir[dir] == nil {
+				order = append(order, dir)
+			}
+			byDir[dir] = append(byDir[dir], t)
+		}
+		for _, dir := range order {
+			batches = append(batches, planRepo(dir, targets[0].repo, byDir[dir])...)
+		}
 	}
 	return batches
 }
@@ -499,23 +600,27 @@ func planRange(dir string, b RewriteBatch, refs map[string][]string, onGitHub bo
 	if err != nil || base == "" {
 		return b, "Commit " + Short(oldest) + " is the first in its repository and cannot be rewritten here."
 	}
-	out, err := git(dir, "rev-list", "--reverse", "--topo-order", "--parents", base+".."+tip)
-	if err != nil {
-		return b, "Could not read " + branch + ": " + err.Error()
+	// The branch's own line, each commit's first parent: a merge from
+	// another branch (main merged in to settle a conflict) is rebuilt on the
+	// rewritten line with the same files, and what it merged in is left as it is.
+	commits, why := firstParentLine(dir, branch, base, tip, oldest)
+	if why != "" {
+		return b, why
 	}
-	prev := base
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 || f[1] != prev {
-			return b, branch + " has a merge commit after " + Short(oldest) + "; this version only rewrites straight history."
-		}
-		subject, _ := git(dir, "log", "-1", "--format=%s", f[0])
-		b.Commits = append(b.Commits, RewriteCommit{Old: f[0], Subject: subject, Refs: refs[f[0]]})
-		prev = f[0]
+	for _, c := range commits {
+		c.Refs = refs[c.Old]
+		b.Commits = append(b.Commits, c)
 	}
 	for full := range refs {
 		if !b.hasCommit(full) {
-			return b, "Commit " + Short(full) + " is not in " + branch + "'s history."
+			return b, "Commit " + Short(full) + " came into " + branch + " through a merge from another branch, so it cannot be rewritten here."
+		}
+	}
+	// GitHub's tip is rewritten with the rest, or lies under them; one that a
+	// merge brought in from the side would drop off GitHub's branch.
+	if remote != "" && !b.hasCommit(remote) {
+		if _, err := git(dir, "merge-base", "--is-ancestor", remote, base); err != nil {
+			return b, "GitHub's " + branch + " came into your local one through a merge. Pull it with --rebase first."
 		}
 	}
 	if out, _ := git(dir, "config", "--bool", "commit.gpgsign"); out == "true" {
@@ -523,6 +628,39 @@ func planRange(dir string, b RewriteBatch, refs map[string][]string, onGitHub bo
 	}
 	b.choosePush()
 	return b, ""
+}
+
+// firstParentLine lists the commits from just after from up to to, oldest
+// first, following each commit's first parent: the branch's own line. A merge
+// on it keeps its other parents in Extra. Problem (named after name) when the
+// line does not run back to from, or when a merge brings oldest, the first
+// commit to be rewritten, in again from the side: the old commits would then
+// stay in the branch beside their rewritten twins.
+func firstParentLine(dir, name, from, to, oldest string) ([]RewriteCommit, string) {
+	out, err := git(dir, "rev-list", "--reverse", "--first-parent", "--parents", from+".."+to)
+	if err != nil {
+		return nil, "Could not read " + name + ": " + err.Error()
+	}
+	var line []RewriteCommit
+	prev := from
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) < 2 || f[1] != prev {
+			return nil, fmt.Sprintf("The commits on %s after %s came in through a merge from another branch, so they cannot be rewritten here.", name, Short(from))
+		}
+		for _, side := range f[2:] {
+			if _, err := git(dir, "merge-base", "--is-ancestor", oldest, side); err == nil {
+				return nil, fmt.Sprintf("A merge on %s brings %s in again from another branch; rewriting it would leave the old commits there too.", name, Short(oldest))
+			}
+		}
+		subject, _ := git(dir, "log", "-1", "--format=%s", f[0])
+		line = append(line, RewriteCommit{Old: f[0], Subject: subject, Extra: f[2:]})
+		prev = f[0]
+	}
+	return line, ""
 }
 
 // choosePush sets PushOld, the commit whose rewritten twin becomes GitHub's
@@ -622,7 +760,7 @@ func (s *Store) RunWorklogRefs(b RewriteBatch) (RewriteBatch, error) {
 	}
 	newOf := map[string]string{}
 	for i, c := range b.Commits {
-		made, err := recreateCommit(b.Dir, c.Old, parent, c.Refs, c.Replaces, b.Sign)
+		made, err := recreateCommit(b.Dir, c.Old, append([]string{parent}, c.Extra...), c.Refs, c.Replaces, b.Sign)
 		if err != nil {
 			return b, err
 		}
@@ -752,37 +890,34 @@ func (s *Store) syncLocal(b *RewriteBatch) error {
 	if _, err := git(b.Dir, "merge-base", "--is-ancestor", b.OldLocal, cur); err != nil {
 		return fmt.Errorf("Your local %s no longer contains the old commits. Pull it with --rebase.", b.Branch)
 	}
-	out, err := git(b.Dir, "rev-list", "--reverse", "--parents", b.OldLocal+".."+cur)
-	if err != nil {
-		return err
+	line, why := firstParentLine(b.Dir, "your local "+b.Branch, b.OldLocal, cur, b.Commits[0].Old)
+	if why != "" {
+		return fmt.Errorf("%s Move it across with git pull --rebase.", why)
 	}
-	parent, prev := b.NewLocal, b.OldLocal
+	parent := b.NewLocal
 	var carried []RewriteCommit
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 || f[1] != prev {
-			return fmt.Errorf("Your local %s gained a merge commit; move it across with git pull --rebase.", b.Branch)
-		}
-		made, err := recreateCommit(b.Dir, f[0], parent, nil, nil, b.Sign)
+	for _, c := range line {
+		made, err := recreateCommit(b.Dir, c.Old, append([]string{parent}, c.Extra...), nil, nil, b.Sign)
 		if err != nil {
 			return err
 		}
-		subject, _ := git(b.Dir, "log", "-1", "--format=%s", f[0])
-		carried = append(carried, RewriteCommit{Old: f[0], New: made, Subject: subject})
-		parent, prev = made, f[0]
+		c.New = made
+		carried = append(carried, c)
+		parent = made
 	}
 	b.Commits = append(b.Commits, carried...)
 	b.OldLocal, b.NewLocal = cur, parent
 	if err := s.saveRewrite(*b); err != nil {
 		return err
 	}
-	_, err = git(b.Dir, "update-ref", ref, b.NewLocal, b.OldLocal)
+	_, err := git(b.Dir, "update-ref", ref, b.NewLocal, b.OldLocal)
 	return err
 }
 
-// recreateCommit makes old's twin on parent: the same tree, author and
-// committer, with refs added to its message (see AddWorklogRefs).
-func recreateCommit(dir, old, parent string, refs, replaces []string, sign bool) (string, error) {
+// recreateCommit makes old's twin on parents (a merge has several): the same
+// tree, author and committer, with refs added to its message (see
+// AddWorklogRefs).
+func recreateCommit(dir, old string, parents, refs, replaces []string, sign bool) (string, error) {
 	raw, err := Git(dir, nil, "", "cat-file", "commit", old)
 	if err != nil {
 		return "", err
@@ -802,7 +937,11 @@ func recreateCommit(dir, old, parent string, refs, replaces []string, sign bool)
 		}
 	}
 	env := append(identityEnv("AUTHOR", author), identityEnv("COMMITTER", committer)...)
-	args := []string{"commit-tree", tree, "-p", parent, "-F", "-"}
+	args := []string{"commit-tree", tree}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	args = append(args, "-F", "-")
 	if sign {
 		args = append(args, "-S")
 	}

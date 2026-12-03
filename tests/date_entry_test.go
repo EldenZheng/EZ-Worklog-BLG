@@ -220,9 +220,12 @@ func TestDayOwedLine(t *testing.T) {
 		{240, 0, "(240m left)"},
 		{0, 0, "(480m left)"},
 		{480, 0, "✓"},
-		{600, 0, "✓"}, // over target owes nothing
+		{600, 0, "(120m extra)"}, // past the target, by how much
 		{240, 150, "+150m (90m left)"},
 		{300, 180, "+180m ✓"}, // the drafts carry it over
+		{480, 180, "+180m (180m extra)"},
+		{600, 300, "+300m (MAX)"},
+		{700, 300, "+300m (MAX +100m)"},
 		{0, 150, "+150m (330m left)"},
 	} {
 		if got := logwork.DayOwedLine(c.mins, c.draft); got != c.want {

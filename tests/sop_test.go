@@ -5,10 +5,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/menus/logwork"
 	"worklog/internal/shared/backend"
@@ -55,6 +59,77 @@ func TestSOPPushAllowsPastAndTodayButNotFuture(t *testing.T) {
 	if buttonNamed(logwork.RowTile(ui, pushed, func() {}), "Re-push") == nil {
 		t.Fatal("a pushed entry keeps Re-push")
 	}
+}
+
+func TestWorklogSaveActionsSlideWhenDateChanges(t *testing.T) {
+	ui := editorUI(t)
+	app := fyne.CurrentApp()
+	t.Cleanup(app.Quit)
+	const today, tomorrow = "2026-12-15", "2026-12-16"
+	old := logwork.PushDay
+	logwork.PushDay = func() string { return today }
+	t.Cleanup(func() { logwork.PushDay = old })
+	tab := ui.Win.Content()
+	ui.Win.Resize(fyne.NewSize(1100, 1000))
+	manualKindPicker(t, tab).SetSelected("Worklog")
+	check := func(t *testing.T, view fyne.CanvasObject, saveLabel string) {
+		t.Helper()
+		var date *logwork.WorklogDatePicker
+		walk(view, func(o fyne.CanvasObject) {
+			if p, ok := o.(*logwork.WorklogDatePicker); ok {
+				date = p
+			}
+		})
+		save, push := buttonNamed(view, saveLabel), buttonNamed(view, "Save & push")
+		if date == nil || save == nil || push == nil {
+			t.Fatal("the editor should have a date picker and both save actions")
+		}
+		date.Entry.SetText(today)
+		rightEdge := func(b *widget.Button) float32 {
+			return app.Driver().AbsolutePositionForObject(b).X + b.Size().Width
+		}
+		start, end := rightEdge(save), rightEdge(push)
+		if start >= end || push.Disabled() {
+			t.Fatal("Save & push should be available to the right of Save")
+		}
+		driver := collectMotion(t)
+		tapDay(t, date, tomorrow)
+		if !push.Disabled() {
+			t.Fatal("selecting a future date should make Push inactive as soon as the slot starts to close")
+		}
+		for _, anim := range driver.anims {
+			anim.Tick(0.5)
+		}
+		if mid := rightEdge(save); mid <= start || mid >= end {
+			t.Fatalf("Save should be moving toward the right edge mid-animation, got %g between %g and %g", mid, start, end)
+		}
+		for _, anim := range driver.anims {
+			anim.Tick(1)
+		}
+		if got := rightEdge(save); got != end {
+			t.Fatalf("Save left a gap at the right edge, got %g want %g", got, end)
+		}
+		n := len(driver.anims)
+		date.Entry.SetText(today)
+		for _, anim := range driver.anims[n:] {
+			anim.Tick(0.5)
+		}
+		if mid := rightEdge(save); mid <= start || mid >= end {
+			t.Fatalf("Save should also slide back as Push returns, got %g between %g and %g", mid, start, end)
+		}
+		for _, anim := range driver.anims[n:] {
+			anim.Tick(1)
+		}
+		if rightEdge(save) != start || rightEdge(push) != end || push.Disabled() {
+			t.Fatal("the buttons should return to their original positions for today's date")
+		}
+	}
+	t.Run("new draft", func(t *testing.T) { check(t, tab, "Save draft") })
+	t.Run("editor popup", func(t *testing.T) {
+		logwork.OpenGroupEditor(ui, backend.Group{Date: tomorrow, Issue: "exampleorg/app#1"})
+		popup := overlayField(ui.Win.Canvas().Overlays().Top(), "Content").(*widget.PopUp)
+		check(t, popup.Content, "Save only")
+	})
 }
 
 func TestSOPPushRefusesFutureBeforeTouchingGitHub(t *testing.T) {
@@ -260,6 +335,62 @@ func TestSOPCommitReferencingAWorklogIsLoggedUnderItsParent(t *testing.T) {
 	groups := backend.GroupPending(commits, map[string]bool{}, map[string]bool{})
 	if len(groups) != 1 || groups[0].Commits[0].Sha != "bbb2222" {
 		t.Fatalf("the commit naming its Worklog is logged already: %+v", groups)
+	}
+}
+
+// One ref GitHub cannot resolve fails the whole batched lookup. The rest of
+// the batch must still resolve, or every Worklog commit that week shows under
+// its Worklog instead of the issue the work was for.
+func TestSOPWorklogRefsResolveDespiteAnUnresolvableRef(t *testing.T) {
+	old := backend.Gh
+	t.Cleanup(func() { backend.Gh = old })
+	alias := regexp.MustCompile(`r(\d+):repository\(owner:"[^"]+",name:"[^"]+"\)\{issue\(number:(\d+)\)`)
+	calls := 0
+	backend.Gh = func(args []string, _ ...string) (string, error) {
+		calls++
+		q := strings.Join(args, " ")
+		if strings.Contains(q, "number:111)") {
+			return "", backend.GhErr("Could not resolve to an Issue with the number of 111.")
+		}
+		var parts []string
+		for _, m := range alias.FindAllStringSubmatch(q, -1) {
+			issue := `{"issueType":{"name":"Task"},"parent":null}`
+			if m[2] == "6001" {
+				issue = `{"issueType":{"name":"Worklog"},"parent":{"url":"https://github.com/sop-bad-ref/app/issues/5185"}}`
+			}
+			parts = append(parts, fmt.Sprintf(`"r%s":{"issue":%s}`, m[1], issue))
+		}
+		return `{"data":{` + strings.Join(parts, ",") + `}}`, nil
+	}
+	commits := []backend.Commit{
+		{Sha: "aaa1111", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#6001", Message: "Refs sop-bad-ref/app/issues/6001:"},
+		{Sha: "bbb2222", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#111", Message: "Refs sop-bad-ref/app#111"},
+		{Sha: "ccc3333", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#77", Message: "Refs sop-bad-ref/app#77"},
+		{Sha: "ddd4444", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#78", Message: "Refs sop-bad-ref/app#78"},
+	}
+	backend.ResolveWorklogRefs(commits)
+	if commits[0].Worklog != "sop-bad-ref/app#6001" || commits[0].Issue != "sop-bad-ref/app#5185" {
+		t.Fatalf("the Worklog ref should still resolve to its parent: %+v", commits[0])
+	}
+	if commits[1].Worklog != "" || commits[1].Issue != "sop-bad-ref/app#111" {
+		t.Fatalf("the unresolvable ref is left alone: %+v", commits[1])
+	}
+	asked := calls
+	backend.ResolveWorklogRefs([]backend.Commit{{Sha: "bbb2222", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#111"}})
+	if calls != asked {
+		t.Fatal("a ref GitHub cannot resolve is not asked about again")
+	}
+	backend.Gh = func(args []string, _ ...string) (string, error) {
+		calls++
+		return "", backend.GhErr("error connecting to api.github.com")
+	}
+	asked = calls
+	backend.ResolveWorklogRefs([]backend.Commit{
+		{Sha: "eee5555", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#90"},
+		{Sha: "fff6666", Repo: "sop-bad-ref/app", Issue: "sop-bad-ref/app#91"},
+	})
+	if calls != asked+1 {
+		t.Fatalf("a network failure is not split into more calls: %d", calls-asked)
 	}
 }
 

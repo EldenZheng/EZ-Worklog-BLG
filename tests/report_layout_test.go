@@ -3,6 +3,7 @@ package tests
 import (
 	"fmt"
 	"image/color"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -10,11 +11,68 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/menus/report"
 	"worklog/internal/shared/backend"
 	"worklog/internal/shared/shell"
 )
+
+func TestReportProjectsSavedSupportDraftsWithoutCountingPartialPushTwice(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	test.ApplyTheme(t, theme.DefaultTheme())
+	store := backend.NewStore(tempDir(t))
+	cfg := backend.Config{WorklogOwner: "blg-elden", SupportSetPayFromNov30: 400, Currency: "RM"}
+	rows, err := store.SaveWeekendSupportSlate(cfg, "org/tasks#1", "2026-11-30", nil)
+	if err != nil || len(rows) != 7 {
+		t.Fatalf("save support drafts: %v, %d drafts", err, len(rows))
+	}
+	const pushedURL = "https://github.com/org/tasks/issues/12"
+	if err := store.UpdateRow(rows[0]["id"], backend.Row{"issue_url": pushedURL, "minutes": "60"}); err != nil {
+		t.Fatal(err)
+	}
+	ui := &shell.UI{Cfg: cfg, Store: store, HasCfg: true, RepMonth: "2026-12", Win: a.NewWindow("Report")}
+	ui.Win.SetContent(report.BuildReportTab(ui))
+	ui.EnsureProjectCache()
+	key := shell.ReportCacheKey(ui.RepMonth)
+	ui.ProjLoaded[key] = true
+	ui.ProjItems[key] = []backend.WorklogItem{{Date: rows[0]["date"], URL: pushedURL,
+		Title: rows[0]["worklog_title"], Owner: cfg.WorklogOwner, Minutes: 60}}
+	report.DrawReport(ui)
+	var payableCard, bonusCard []string
+	walk(ui.RepBox, func(o fyne.CanvasObject) {
+		if c, ok := o.(*fyne.Container); ok && len(c.Objects) == 3 && contains(labels(c.Objects[1]), "Payable after pendings") && contains(labels(c.Objects[2]), "Support bonus") {
+			payableCard, bonusCard = labels(c.Objects[1]), labels(c.Objects[2])
+		}
+	})
+	if !contains(payableCard, "RM 0.00") || contains(payableCard, "RM 400.00") {
+		t.Fatalf("payable after pendings should use the earned support amount: %v", payableCard)
+	}
+	if !contains(bonusCard, "RM 400.00") || !contains(bonusCard, "Projected · 1 set including 6 saved drafts") || strings.Contains(strings.Join(bonusCard, "\n"), " earned") {
+		t.Fatalf("the blue card should show the projected amount and set count: %v", bonusCard)
+	}
+	if got := labels(ui.RepBox); !contains(got, "0m") {
+		t.Fatalf("the pushed Monday Worklog should add no draft minutes: %v", got)
+	}
+	// The period's "+ support" counts the saved support drafts, as the card
+	// does: no salary, so worklog pay is nil and the column is the bonus alone.
+	plusSupport := 0
+	walk(ui.RepBox, func(o fyne.CanvasObject) {
+		if text, ok := o.(*canvas.Text); ok && text.Text == "RM 400.00" && text.Alignment == fyne.TextAlignTrailing &&
+			text.TextSize == theme.Size(theme.SizeNameSubHeadingText) {
+			plusSupport++
+		}
+	})
+	if plusSupport != 2 {
+		t.Fatalf("both projections' + support should include the saved support drafts, got %d", plusSupport)
+	}
+	// Earned support counts the pushed Monday Worklog once, from the board.
+	earned := backend.WeekendSupportForPeriod(cfg, nil, ui.ProjItems[key])
+	if earned.Issues != 1 || earned.Sets != 0 {
+		t.Fatalf("the Monday Worklog should count once in earned support: %+v", earned)
+	}
+}
 
 func TestReportPutsMoneyAboveTheChartAndTimeBelowIt(t *testing.T) {
 	a := test.NewApp()
@@ -160,6 +218,67 @@ func TestReportPutsMoneyAboveTheChartAndTimeBelowIt(t *testing.T) {
 	if contains(labels(ui.RepBox), "Days over 480") {
 		t.Fatal("days over 480 should not be rendered")
 	}
+	// The chart's column for the day past 480 is washed beige, with no
+	// outline, like the done and short washes.
+	washed := 0
+	walk(ui.RepBox, func(o fyne.CanvasObject) {
+		if chart, ok := o.(*report.DayChart); ok {
+			for _, part := range test.WidgetRenderer(chart).Objects() {
+				if r, ok := part.(*canvas.Rectangle); ok && sameColor(r.FillColor, shell.OverTargetWash()) {
+					washed++
+					if r.StrokeWidth != 0 {
+						t.Fatal("the chart's day past 480 is a wash, not an outline")
+					}
+				}
+			}
+		}
+	})
+	if washed != 1 {
+		t.Fatalf("the chart should wash the one day past 480 beige, got %d", washed)
+	}
+	// The time past 480 has a beige section of its own: how much in all, then
+	// each day over, the most extra first.
+	got := labels(bottomScroll.Content)
+	if !contains(got, "Extra past 480") || !contains(got, "1 day over 480") ||
+		!inOrder(got, "Extra past 480", "2026-08-11", "600", "120") {
+		t.Fatalf("the report should list the days past 480 with their extra: %v", got)
+	}
+	// The period's projections: days left in bold, amount, conversion below.
+	for _, want := range []string{"Full remaining cycle", "days left", "calendar days gone", "Full weekdays only", "weekdays left"} {
+		if !contains(got, want) {
+			t.Fatalf("the period section should show %q: %v", want, got)
+		}
+	}
+	greenConversions := 0
+	walk(bottomScroll.Content, func(o fyne.CanvasObject) {
+		if text, ok := o.(*canvas.Text); ok && strings.HasPrefix(text.Text, "IDR ") &&
+			sameColor(text.Color, report.ReportConversionAccent()) && text.TextStyle.Bold {
+			greenConversions++
+		}
+	})
+	// Two projections, each worklog alone and with the support bonus.
+	if greenConversions != 4 {
+		t.Fatalf("each projection should show both conversions in green, got %d", greenConversions)
+	}
+	if !contains(got, "+ support") || !contains(got, "Worklog") {
+		t.Fatalf("the projections should label their two columns: %v", got)
+	}
+	// The exchange rate refreshes from the Report's own header.
+	rate := false
+	walk(ui.RepHead, func(o fyne.CanvasObject) {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Refresh rate" && b.Visible() {
+			rate = true
+		}
+	})
+	if !rate {
+		t.Fatal("the Report should offer Refresh rate while it converts")
+	}
+	// One section holds what is left of the period and what it pays; the
+	// figures the money cards already show are not repeated below.
+	if !contains(got, "Period at a glance") || contains(got, "Payment breakdown") ||
+		contains(got, "How this is calculated") || contains(got, "Worklog receivable") {
+		t.Fatalf("the lower report should be the one period section: %v", got)
+	}
 }
 
 func hasInlineReportDetail(o fyne.CanvasObject, left, right string) bool {
@@ -185,4 +304,49 @@ func hasInlineReportDetail(o fyne.CanvasObject, left, right string) bool {
 		}
 	}
 	return false
+}
+
+// The SOP is expected to count only five days past 480. Until that is final,
+// the five with the most extra are numbered and drawn in gold.
+func TestExtraPast480MarksTheTopFive(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	test.ApplyTheme(t, theme.DefaultTheme())
+	w := a.NewWindow("t")
+	ui := &shell.UI{Store: backend.NewStore(tempDir(t)), Win: w, HasCfg: true, RepMonth: "2026-08",
+		Cfg: backend.Config{Repos: []string{"exampleorg"}, BaseSalary: 2793, Currency: "RM"}}
+	w.SetContent(report.BuildReportTab(ui))
+	key := shell.ReportCacheKey("2026-08")
+	ui.EnsureProjectCache()
+	// Six days over, each a different amount: 2026-08-03 has the least.
+	for i, mins := range []int{490, 600, 900, 540, 700, 960} {
+		ui.ProjItems[key] = append(ui.ProjItems[key], backend.WorklogItem{
+			Date: fmt.Sprintf("2026-08-%02d", i+3), Minutes: mins,
+			URL: fmt.Sprintf("https://github.com/exampleorg/work/issues/%d", i+1)})
+	}
+	ui.ProjLoaded[key] = true
+	w.Resize(fyne.NewSize(1500, 1000))
+	report.DrawReport(ui)
+
+	got := labels(ui.RepBox)
+	if !inOrder(got, "1. 2026-08-08", "2. 2026-08-05", "3. 2026-08-07", "4. 2026-08-04", "5. 2026-08-06", "2026-08-03") {
+		t.Fatalf("the days past 480 should run most extra first, the top five numbered: %v", got)
+	}
+	if contains(got, "6. ") {
+		t.Fatalf("only the top five are numbered: %v", got)
+	}
+	if !contains(got, "420 MAX") || !contains(got, "480 MAX") {
+		t.Fatalf("days at 15h or more should say MAX: %v", got)
+	}
+	gold := 0
+	walk(ui.RepBox, func(o fyne.CanvasObject) {
+		if over, ok := o.(*container.ThemeOverride); ok {
+			if l := labels(over.Content); len(l) > 0 && strings.Contains(l[0], ". 2026-08-") {
+				gold++
+			}
+		}
+	})
+	if gold != 5 {
+		t.Fatalf("the top five should be drawn in gold, got %d", gold)
+	}
 }

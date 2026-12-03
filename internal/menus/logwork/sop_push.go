@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -44,24 +46,47 @@ func WatchDay(ui *shell.UI, previous string, closed <-chan struct{}) {
 	}
 }
 
-// showPushWhenDue allows today's and past entries, hiding Save & push only
-// for future/invalid dates. Sent entries remain retryable on any day.
-func showPushWhenDue(push fyne.CanvasObject, date *WorklogDatePicker, sent bool) {
-	update := func(iso string) {
-		if sent || PushDay == nil || backend.RowPushable(backend.Row{"date": iso}, PushDay()) {
-			push.Show()
-		} else {
-			push.Hide()
-		}
+type worklogActions struct {
+	row    *fyne.Container
+	reflow func() // the surrounding header, when the row sits in a popup
+}
+
+// newWorklogActions folds away the push button and its gap for future dates.
+// Sent entries remain retryable on any day.
+func newWorklogActions(save, push *widget.Button, date *WorklogDatePicker, sent bool) *worklogActions {
+	due := func(iso string) bool {
+		return sent || PushDay == nil || backend.RowPushable(backend.Row{"date": iso}, PushDay())
 	}
+	open := due(date.ISO())
+	pushView := shell.GitHubButton(push)
+	if !open {
+		push.Disable()
+	}
+	// Fold the gap together with the button so Save moves all the way right.
+	slot := shell.NewHorizontalFold(container.New(layout.NewCustomPaddedLayout(0, 0, theme.Padding(), 0), pushView), open)
+	actions := &worklogActions{row: container.New(layout.NewCustomPaddedHBoxLayout(0), layout.NewSpacer(), save, slot)}
 	prev := date.OnChanged
 	date.OnChanged = func(iso string) {
 		if prev != nil {
 			prev(iso)
 		}
-		update(iso)
+		show := due(iso)
+		if show == slot.Open() {
+			return
+		}
+		if show {
+			push.Enable()
+		} else {
+			push.Disable()
+		}
+		slot.Slide(show, func(bool) {
+			if actions.reflow != nil {
+				actions.reflow()
+			}
+			shell.Reflow(false, actions.row)
+		})
 	}
-	update(date.ISO())
+	return actions
 }
 
 // rowSent reports whether r has been pushed, wholly or in part.
