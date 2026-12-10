@@ -15,7 +15,19 @@ import (
 	"worklog/internal/shared/widgets"
 )
 
-const independentPrefixText = "Add Elden: <date> - Ad Hocs: prefix"
+const independentPrefixText = "Add Ad Hoc prefix"
+
+func TestIndependentIssueTitleUsesTheSettingsName(t *testing.T) {
+	cfg := backend.Config{DisplayName: "Alex"}
+	r := backend.Row{"parent_title": "Fix login", "date": "2026-12-11", "independent_ad_hoc": "1"}
+	if got := backend.IndependentIssueTitle(cfg, r); got != "Alex: 2026-12-11 - Ad Hocs: Fix login" {
+		t.Fatalf("prefixed title = %q", got)
+	}
+	r["independent_ad_hoc"] = ""
+	if got := backend.IndependentIssueTitle(cfg, r); got != "Fix login" {
+		t.Fatalf("plain title = %q", got)
+	}
+}
 
 func TestIndependentBatchPushesNumberedWorklogsUnderOneTask(t *testing.T) {
 	t.Run("prefixed parent", func(t *testing.T) { checkIndependentBatch(t, true) })
@@ -177,7 +189,7 @@ func independentPrefixCheck(t *testing.T, form fyne.CanvasObject) *widget.Check 
 		}
 	})
 	if found == nil {
-		t.Fatal("Independent is missing the Ad Hocs prefix checkbox")
+		t.Fatal("Independent is missing the Ad Hoc prefix checkbox")
 	}
 	return found
 }

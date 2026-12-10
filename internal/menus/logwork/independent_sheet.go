@@ -16,7 +16,7 @@ import (
 	"worklog/internal/shared/widgets"
 )
 
-const independentPrefixLabel = "Add Elden: <date> - Ad Hocs: prefix"
+const independentPrefixLabel = "Add Ad Hoc prefix"
 
 // Keep the lookup, GitHub creation and local recording of a parent together.
 var independentParentMu sync.Mutex

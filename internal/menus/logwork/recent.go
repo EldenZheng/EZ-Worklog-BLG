@@ -397,7 +397,7 @@ func RowTitle(ui *shell.UI, r backend.Row) string {
 		if r["independent_batch"] != "" {
 			return backend.IndependentWorklogTitle(ui.Cfg, r)
 		}
-		if title := backend.IndependentIssueTitle(r); title != "" {
+		if title := backend.IndependentIssueTitle(ui.Cfg, r); title != "" {
 			return title
 		}
 	}

@@ -5,13 +5,19 @@ import (
 	"strings"
 )
 
-// IndependentIssueTitle applies the optional prefix to the current worklog date.
-func IndependentIssueTitle(r Row) string {
+// IndependentIssueTitle applies the optional prefix, with the name Settings
+// give (DisplayName), to the current worklog date.
+func IndependentIssueTitle(cfg Config, r Row) string {
 	title := strings.TrimSpace(r["parent_title"])
-	if title != "" && r["independent_ad_hoc"] == "1" {
-		return fmt.Sprintf("Elden: %s - Ad Hocs: %s", r["date"], title)
+	if title == "" || r["independent_ad_hoc"] != "1" {
+		return title
 	}
-	return title
+	cfg.WorklogOwner = OrDefault(r["owner"], cfg.WorklogOwner)
+	base := fmt.Sprintf("%s - Ad Hocs: %s", r["date"], title)
+	if name := DisplayName(cfg); name != "" {
+		return name + ": " + base
+	}
+	return base
 }
 
 func IndependentParentTitle(cfg Config, date, title string) string {
@@ -104,7 +110,7 @@ func PushIndependentEntry(cfg Config, r Row, progress ...func(FetchProgress)) (P
 	issueURL := fmt.Sprintf("https://github.com/%s/%s/issues/%d", owner, repo, number)
 	body := independentIssueBody(r)
 	args := []string{"issue", "edit", issueURL, "--body", body}
-	if title := IndependentIssueTitle(r); title != "" {
+	if title := IndependentIssueTitle(cfg, r); title != "" {
 		args = append(args, "--title", title)
 	}
 	if _, err := Gh(args); err != nil {
