@@ -21,8 +21,9 @@ share that budget so they do not each launch another set of Git processes.
 
 ## The new SOP
 
-- Each piece of logged work is a **Worklog sub-issue** under the issue it
-  belongs to (issue type `Worklog`).
+- Each piece of work is filed as a **Worklog sub-issue** under the issue it
+  belongs to. Independent can create the parent task and file related Worklogs
+  under it in one batch.
 - Minutes go in the issue field **Worklog Reported(mins)**.
 - Up to **15 hours / 900 minutes** may be logged per day. Full logged minutes
   remain visible; payable time is capped at **480 minutes / 8 hours per day**,

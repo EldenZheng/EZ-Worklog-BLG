@@ -1,6 +1,8 @@
 package logwork
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -20,7 +22,7 @@ import (
 // bulkReviewInput is one PR row of a bulk review sheet.
 type bulkReviewInput struct {
 	pr, mins      *widget.Entry
-	notes         *widget.Entry         // the PR's own worklog remarks, a point per line
+	notes         *RemarkEntry          // the PR's own worklog remarks, a point per line
 	issue         *widget.Label         // the PR's issue, as a caption
 	issues        []backend.ReviewIssue // the issues the PR is for, written in the description
 	view          fyne.CanvasObject
@@ -80,14 +82,14 @@ func (s *bulkSheet) grow(change func()) {
 func (s *bulkSheet) addRow() *bulkReviewInput {
 	in := &bulkReviewInput{
 		pr: widget.NewEntry(), mins: widget.NewEntry(), issue: widget.NewLabel(""),
-		notes: widget.NewMultiLineEntry(),
+		notes: newRemarkEntry(s.ui),
 	}
 	in.notes.SetPlaceHolder("- what you checked on this PR, a point per line")
 	in.notes.Wrapping = fyne.TextWrapWord
 	in.notes.SetMinRowsVisible(2)
 	// The remarks box grows with what is typed, a row at a time, as the
 	// other forms' remarks do.
-	growNotes := shell.AutoGrow(in.notes, 2, 0, s.relayout)
+	growNotes := shell.AutoGrow(&in.notes.Entry, 2, 0, s.relayout)
 	in.notes.OnChanged = func(string) { growNotes() }
 	in.pr.SetPlaceHolder(PullRequestPlaceholder)
 	in.mins.SetPlaceHolder("10")
@@ -104,7 +106,10 @@ func (s *bulkSheet) addRow() *bulkReviewInput {
 		in.pr, container.NewBorder(nil, nil, nil, del, in.mins))
 	issue := container.NewBorder(nil, nil, nil, container.NewVBox(suggest, layout.NewSpacer()), in.issue)
 	// A divider under each PR, so one PR's points do not run into the next.
-	in.view = container.NewVBox(link, issue, in.notes, widget.NewSeparator())
+	notes := markdownField(in.notes, func(raw string) string {
+		return reviewNoteList(backend.ReviewNotes(raw))
+	})
+	in.view = container.NewVBox(link, issue, notes, widget.NewSeparator())
 	s.inputs = append(s.inputs, in)
 	s.rows.Add(in.view)
 	s.relayout()
@@ -199,11 +204,14 @@ func (s *bulkSheet) setRow(in *bulkReviewInput, item backend.CodeReviewItem) {
 		in.issues = item.Issues
 	}
 	in.mins.SetText(strconv.Itoa(item.Minutes))
-	if len(item.Notes) > 0 {
-		in.notes.SetText("- " + strings.Join(item.Notes, "\n- "))
-	} else {
-		in.notes.SetText("")
+	in.notes.SetText(reviewNoteList(item.Notes))
+}
+
+func reviewNoteList(notes []string) string {
+	if len(notes) == 0 {
+		return ""
 	}
+	return "- " + strings.Join(notes, "\n- ")
 }
 
 func (s *bulkSheet) removeRow(gone *bulkReviewInput) {
@@ -264,13 +272,7 @@ func (s *bulkSheet) Items() ([]backend.CodeReviewItem, error) {
 		if err != nil || mins <= 0 {
 			return nil, fmt.Errorf("row %d needs minutes greater than zero", i+1)
 		}
-		var notes []string
-		for _, line := range strings.Split(in.notes.Text, "\n") {
-			line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-*•"))
-			if line != "" {
-				notes = append(notes, line)
-			}
-		}
+		notes := backend.ReviewNotes(in.notes.Text)
 		if len(notes) == 0 {
 			return nil, fmt.Errorf("row %d needs its worklog remarks: a point or two on what you reviewed", i+1)
 		}
@@ -306,7 +308,8 @@ func (s *bulkSheet) SetItems(items []backend.CodeReviewItem) {
 }
 
 // suggest asks the AI for each row's points from its PR, a few at a time
-// under one progress bar, and fills them in when all are back.
+// under one progress bar, and fills them in when all are back. Cancel fills
+// in the ones that are back and leaves the other rows as they were.
 func (s *bulkSheet) suggest(targets []*bulkReviewInput) {
 	cli := s.ui.Cfg.TitleCLI
 	if strings.TrimSpace(cli) == "" {
@@ -325,13 +328,11 @@ func (s *bulkSheet) suggest(targets []*bulkReviewInput) {
 		s.say("Paste a PR link first; its points are written from the PR.")
 		return
 	}
-	progress, stop := s.ui.PushSpinner("Asking " + titleCLILabel(cli) + " about the PRs…")
-	progress(backend.FetchProgress{Done: 0, Total: len(urls), Stage: fmt.Sprintf("0 of %d PRs", len(urls))})
+	var mu sync.Mutex // over notes and errs
 	notes := make([][]string, len(urls))
 	errs := make([]error, len(urls))
-	s.ui.Async(func() error {
-		var mu sync.Mutex
-		finished := 0
+	askAI(s.ui, "Asking "+titleCLILabel(cli)+" about the PRs…", func(ctx context.Context, progress func(backend.FetchProgress)) {
+		status, step := aiCount(progress, len(urls), "PRs")
 		jobs := make(chan int)
 		var wg sync.WaitGroup
 		for w := 0; w < titleWorkers; w++ {
@@ -339,12 +340,14 @@ func (s *bulkSheet) suggest(targets []*bulkReviewInput) {
 			go func() {
 				defer wg.Done()
 				for i := range jobs {
-					notes[i], errs[i] = backend.SuggestPRNotes(cli, urls[i])
+					if ctx.Err() != nil {
+						continue
+					}
+					got, err := backend.SuggestPRNotes(ctx, cli, urls[i], status)
 					mu.Lock()
-					finished++
-					done := finished
+					notes[i], errs[i] = got, err
 					mu.Unlock()
-					progress(backend.FetchProgress{Done: done, Total: len(urls), Stage: fmt.Sprintf("%d of %d PRs", done, len(urls))})
+					step()
 				}
 			}()
 		}
@@ -353,19 +356,21 @@ func (s *bulkSheet) suggest(targets []*bulkReviewInput) {
 		}
 		close(jobs)
 		wg.Wait()
-		return nil
-	}, func() {
-		stop()
+	}, func(bool) {
+		mu.Lock()
+		defer mu.Unlock()
 		var failed []string
 		for i, in := range rows {
-			if errs[i] != nil {
-				failed = append(failed, errs[i].Error())
-				continue
+			switch {
+			case errors.Is(errs[i], context.Canceled):
+			case errs[i] != nil:
+				failed = append(failed, urls[i]+"\n"+errs[i].Error())
+			case len(notes[i]) > 0: // none: cancelled before this PR's turn
+				in.notes.SetText(reviewNoteList(notes[i]))
 			}
-			in.notes.SetText("- " + strings.Join(notes[i], "\n- "))
 		}
 		if len(failed) > 0 {
-			s.say(strings.Join(failed, "  |  "))
+			shell.ShowInformation("Some points were not suggested", strings.Join(failed, "\n\n"), s.ui.Win)
 		}
 		s.relayout()
 	})

@@ -224,7 +224,7 @@ func DrawReport(ui *shell.UI) {
 	supportCardAmount, supportCardDetail := supportBonus, supportDetail
 	if len(pendingSupport) > 0 {
 		supportCardAmount = projectedSupport.Bonus
-		supportCardDetail = fmt.Sprintf("Projected · %d set%s including %d saved draft%s",
+		supportCardDetail = fmt.Sprintf("Projected: %d set%s including %d saved draft%s",
 			projectedSupport.Sets, shell.Plural(projectedSupport.Sets), len(pendingSupport), shell.Plural(len(pendingSupport)))
 	}
 	if support.HasUnpricedSet || ui.Cfg.SupportSetPayOn(toDate) == 0 {
@@ -234,13 +234,19 @@ func DrawReport(ui *shell.UI) {
 	// The yellow "projected" tile sits beside the settled one so the two
 	// figures read as a pair — this-is-yours-now next to this-is-yours-once-
 	// pushed. Its note carries the delta so a glance says how much depends on
-	// the drafts.
+	// the drafts. Both notes keep to one line beside the conversion.
 	draftSurface, draftHeader, draftBorder := draftPanelTones()
-	payableNote := fmt.Sprintf("%.2f days × %s", rep.PayableDays, money(rep.DailyRate))
-	projectedNote := fmt.Sprintf("%.2f days × %s", projected.PayableDays, money(projected.DailyRate))
+	// The days paid. The hours past 8 in them are Extra past 480's, below:
+	// beside a long conversion this note has room for one line only.
+	payDays := func(r backend.Report) string {
+		return fmt.Sprintf("%.2f days × %s", r.PayableDays, money(r.DailyRate))
+	}
+	payableNote := payDays(rep)
+	projectedNote := payDays(projected)
 	if projected.Receivable > rep.Receivable {
-		projectedNote = fmt.Sprintf("+%s once %s of pending work lands · %s",
-			money(projected.Receivable-rep.Receivable), backend.HoursMins(pendingTotal), projectedNote)
+		// The rate is the Payable card's, beside it.
+		projectedNote = fmt.Sprintf("%.2f days, +%s pending", projected.PayableDays,
+			money(projected.Receivable-rep.Receivable))
 	}
 	payableBeforeSupport := "(" + money(rep.Receivable) + " before support)"
 	projectedBeforeSupport := "(" + money(projected.Receivable) + " before support)"
@@ -253,10 +259,10 @@ func DrawReport(ui *shell.UI) {
 	)
 	timeStats := container.New(widgets.NewFlowGrid(220, 0, 126),
 		reportMetric(fmt.Sprintf("%.1fh", float64(rep.TotalMin)/60), "Time logged",
-			fmt.Sprintf("÷ 8h = %.2f days · %d complete / %d logged days",
+			fmt.Sprintf("÷ 8h = %.2f days, %d of %d logged days complete",
 				float64(rep.TotalMin)/backend.Target, rep.DaysComplete, rep.DaysLogged)),
 		reportMetric(backend.HoursMins(draftTotal), "Saved here, not pushed",
-			fmt.Sprintf("÷ 8h = %.2f days · Not included in settled figures", float64(draftTotal)/backend.Target)),
+			fmt.Sprintf("÷ 8h = %.2f days, not in the settled figures", float64(draftTotal)/backend.Target)),
 	)
 	fullCycle, fullDays := RemainingCycleProjection(ui.Cfg, projectedTotals, fromDate, toDate, shell.Today(), false)
 	weekdays, weekdayDays := RemainingCycleProjection(ui.Cfg, projectedTotals, fromDate, toDate, shell.Today(), true)
@@ -280,12 +286,16 @@ func DrawReport(ui *shell.UI) {
 	}
 	periodRows = append(periodRows,
 		periodProjection("Full remaining cycle", fmt.Sprintf("%d day%s left", fullDays, shell.Plural(fullDays)),
-			fmt.Sprintf("%d/%d calendar days gone", daysGone, daysTotal), payPair(fullPay)),
+			fmt.Sprintf("%d/%d calendar days gone", daysGone, daysTotal), daysGone, daysTotal, payPair(fullPay)),
 		widget.NewSeparator(),
 		periodProjection("Full weekdays only", fmt.Sprintf("%d weekday%s left", weekdayDays, shell.Plural(weekdayDays)),
-			wdNote, payPair(weekdayPay)))
-	foot := "8h on every day left, today included, over what is logged, drafted and planned. " +
-		"+ support adds the support bonus, saved support drafts included."
+			wdNote, wdGone, wdTotal, payPair(weekdayPay)))
+	foot := "8h on every day left, today included, over what is logged, drafted and planned. "
+	if fullCycle.ExtraDays > 0 {
+		foot += fmt.Sprintf("Includes %.1f days for hours past 8 on your top %d days. ",
+			fullCycle.ExtraDays, backend.ExtraDaysTop)
+	}
+	foot += "+ support adds the support bonus, saved support drafts included."
 	if showConversion && rep.FxRate != 0 && rep.DisplayCurrency != "" {
 		foot += fmt.Sprintf(" Rate 1 %s = %s %s, updated %s.", rep.Currency, shell.CommaAmount(rep.FxRate),
 			rep.DisplayCurrency, backend.OrDefault(rep.FxUpdated, "never"))
@@ -357,7 +367,7 @@ func DrawReport(ui *shell.UI) {
 			pct = int(float64(mins) / float64(allMin) * 100)
 		}
 		addSplitRow(org, backend.OrDefault(org, "unknown org"), shell.OrgColor(ui.Cfg, org), mins,
-			fmt.Sprintf("%s · %d%%", backend.HoursMins(mins), pct))
+			fmt.Sprintf("%s (%d%%)", backend.HoursMins(mins), pct))
 	}
 	if len(byOrg) == 0 {
 		split = append(split, widget.NewLabel("Nothing logged in this period."))
@@ -377,7 +387,7 @@ func DrawReport(ui *shell.UI) {
 		dayDetails = append(dayDetails, reportSection("Days under 480", rows...))
 	}
 	top := container.NewVBox(stats, chart, shell.FilterGroup(layout.NewVBoxLayout(), split...))
-	lower := append([]fyne.CanvasObject{period, overTargetSection(rep, projected)}, dayDetails...)
+	lower := append([]fyne.CanvasObject{period, overTargetSection(rep, projected, money, convertedTag)}, dayDetails...)
 	// The period's two pay columns need their width: a narrower cell would
 	// run its figures into each other.
 	bottom := container.NewVBox(timeStats, container.New(widgets.NewFlowGrid(max(float32(300), period.MinSize().Width), 0, 0), lower...))
@@ -397,15 +407,11 @@ func DrawReport(ui *shell.UI) {
 	metricFigures = nil
 }
 
-// overTargetTop is how many days past 480 the SOP is expected to count. Not
-// final: until it is, the list only marks them.
-const overTargetTop = 5
-
 // overTargetSection is the time the period's days hold past the payable 480,
-// tinted with the beige of such a day: how much in all, then every day that ran over,
-// the most extra first. What that time is worth is not settled, so it carries
-// no amount.
-func overTargetSection(rep, projected backend.Report) fyne.CanvasObject {
+// tinted with the beige of such a day: what it adds to the pay, then every day
+// that ran over, the most first. The period's five highest days are numbered
+// in gold, the only ones whose time past 480 counts (backend.ReportFromTotals).
+func overTargetSection(rep, projected backend.Report, money, convertedTag func(float64) string) fyne.CanvasObject {
 	over := append(rep.Over[:0:0], rep.Over...)
 	sort.SliceStable(over, func(i, j int) bool {
 		if over[i].Minutes != over[j].Minutes {
@@ -413,48 +419,66 @@ func overTargetSection(rep, projected backend.Report) fyne.CanvasObject {
 		}
 		return over[i].Date < over[j].Date
 	})
-	note := fmt.Sprintf("%d day%s over 480", len(over), shell.Plural(len(over)))
-	if len(over) == 0 {
-		note = "No day over 480 yet"
+	// What the extra days are worth at the daily rate, and its conversion, with
+	// the time behind them beside it.
+	figure, note, conversion := fmt.Sprintf("+%.1f days", rep.ExtraDays), "Set your base salary in Settings to price them.", ""
+	if rep.DailyRate > 0 {
+		pay := rep.ExtraDays * rep.DailyRate
+		figure, note, conversion = money(pay), fmt.Sprintf("%.1f days × %s", rep.ExtraDays, money(rep.DailyRate)), convertedTag(pay)
+	}
+	var facts [][2]string
+	if len(over) > 0 {
+		facts = append(facts,
+			[2]string{"Time past 480", backend.HoursMins(rep.OvertimeMin)},
+			[2]string{"Days past 480", strconv.Itoa(len(over))})
+	} else {
 		top, topDay := 0, ""
 		for d, m := range rep.Totals {
 			if m > top || (m == top && d < topDay) {
 				top, topDay = m, d
 			}
 		}
+		highest := "No day logged yet"
 		if top > 0 {
-			note += fmt.Sprintf(" · highest %s, %s", backend.HoursMins(top), reportDay(topDay))
+			highest = fmt.Sprintf("%s, %s", backend.HoursMins(top), reportDay(topDay))
 		}
+		facts = append(facts, [2]string{"Days past 480", "None yet"}, [2]string{"Highest day", highest})
 	}
-	if more := projected.OvertimeMin - rep.OvertimeMin; more > 0 {
-		note += fmt.Sprintf(" · +%s once pendings land", backend.HoursMins(more))
+	if more := projected.ExtraDays - rep.ExtraDays; more > 0 {
+		facts = append(facts, [2]string{"Once pendings land", fmt.Sprintf("+%.1f days", more)})
 	}
-	rows := []fyne.CanvasObject{reportMetricContent(backend.HoursMins(rep.OvertimeMin), note, "", "", theme.Color(theme.ColorNameForeground), nil)}
+	rows := []fyne.CanvasObject{reportFigureWithFacts(figure, note, conversion, facts)}
 	if len(over) > 0 {
 		rows = append(rows, widget.NewSeparator(),
-			container.NewGridWithColumns(3, shell.Bold("Date"), shell.Bold("Logged (min)"), shell.Bold("Extra (min)")))
-		for i, x := range over {
+			container.NewGridWithColumns(4, shell.Bold("Date"), shell.Bold("Logged (min)"), shell.Bold("Extra (min)"), shell.Bold("Adds")))
+		for _, x := range over {
 			extra := strconv.Itoa(x.Minutes - backend.Target)
 			if x.Minutes >= backend.DayMax {
 				extra += " MAX"
 			}
+			// What the day adds: a gold chip when it pays, else plain text.
 			date := x.Date
-			if i < overTargetTop {
-				date = fmt.Sprintf("%d. %s", i+1, x.Date)
+			var adds fyne.CanvasObject = widget.NewLabel("—")
+			if x.Rank > 0 {
+				date = fmt.Sprintf("%d. %s", x.Rank, x.Date)
+				adds = shell.Bold("0")
+				if x.ExtraDays > 0 {
+					adds = container.NewHBox(container.NewCenter(shell.TextBadge(fmt.Sprintf("+%.1f day", x.ExtraDays))))
+				}
 			}
-			var row fyne.CanvasObject = container.NewGridWithColumns(3,
-				widget.NewLabel(date), widget.NewLabel(strconv.Itoa(x.Minutes)), widget.NewLabel(extra))
-			if i < overTargetTop {
-				// The days the SOP's limit of five would take, numbered, in gold.
-				row = container.NewThemeOverride(container.NewGridWithColumns(3,
-					shell.Bold(date), shell.Bold(strconv.Itoa(x.Minutes)), shell.Bold(extra)),
+			var row fyne.CanvasObject = container.NewGridWithColumns(4,
+				widget.NewLabel(date), widget.NewLabel(strconv.Itoa(x.Minutes)), widget.NewLabel(extra), adds)
+			if x.Rank > 0 {
+				row = container.NewThemeOverride(container.NewGridWithColumns(4,
+					shell.Bold(date), shell.Bold(strconv.Itoa(x.Minutes)), shell.Bold(extra), adds),
 					widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: widgets.LogoGold})
 			}
 			rows = append(rows, row)
 		}
-		if len(over) > overTargetTop {
-			rows = append(rows, reportCaption(fmt.Sprintf("Top %d in gold: the SOP's limit, not final yet.", overTargetTop)))
-		}
+		rows = append(rows, reportCaption(fmt.Sprintf(
+			"In gold: the period's %d highest days, the only ones whose time past 480 counts. "+
+				"Every full %d min past 480 adds half a day, counted up to %d (15h): %d or more adds 0.5.",
+			backend.ExtraDaysTop, backend.ExtraStep, backend.DayMax, backend.Target+backend.ExtraStep)))
 	}
 	return overTargetPanel("Extra past 480", container.NewVBox(rows...))
 }

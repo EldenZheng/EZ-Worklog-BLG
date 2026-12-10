@@ -168,7 +168,7 @@ func TestOrgIssueAndPRFiltersKeepHoverBeforeNextPaint(t *testing.T) {
 						redraw()
 					})
 				} else {
-					row = shell.ItemTypeControls(func(it backend.SprintItem) bool { return !hidden[it.ItemType()] }, func(selected []string) {
+					row = shell.ItemTypeControls(func(it backend.SprintItem) bool { return !hidden[it.ItemType()] }, nil, func(selected []string) {
 						hidden[backend.KanbanIssues], hidden[backend.KanbanPullRequests] = true, true
 						for _, kind := range selected {
 							hidden[kind] = false

@@ -157,8 +157,9 @@ func TestPushAheadOfEarlierWorkAsksFirst(t *testing.T) {
 	defer a.Quit()
 	w := a.NewWindow("t")
 	w.Resize(fyne.NewSize(1200, 900))
+	// Settings filled in, so the push order is what asks.
 	ui := &shell.UI{Store: backend.NewStore(tempDir(t)), Win: w,
-		Cfg: backend.Config{Repos: []string{"exampleorg"}}}
+		Cfg: backend.Config{Repos: []string{"exampleorg"}, WorklogOwner: "team-alex"}}
 	made, err := ui.Store.AppendRows([]backend.Row{
 		{"date": "2026-11-20", "commit_date": "2026-11-20", "minutes": "60", "issue": "exampleorg/repo#5", "remarks": "third"},
 	})

@@ -49,6 +49,15 @@ func storageFixture(t *testing.T) (*Store, Config, string, map[string][]byte) {
 
 func TestStorageBreakdownPartitionsActualBytesAndCounts(t *testing.T) {
 	store, cfg, exe, _ := storageFixture(t)
+	dir := filepath.Join(store.Dir, "attachments")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"sample.png": "123", "github-sample.image": "4567", "sample.png.1.url": "receipt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	usage, err := store.MeasureStorage(cfg, exe)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +78,9 @@ func TestStorageBreakdownPartitionsActualBytesAndCounts(t *testing.T) {
 	}
 	if categories[StorageLogged].Bytes != int64(len("logged,2026-11-19,\"two\r\nlines\",keep-logged\r\n")) {
 		t.Fatal("logged storage must use actual CSV record bytes")
+	}
+	if c := categories[StorageImages]; c.Count != 2 || c.Bytes != 7 || c.CanClear {
+		t.Fatalf("image storage includes only image files: %+v", c)
 	}
 	if categories[StorageOther].CanClear {
 		t.Fatal("settings and unknown files must not have a bulk-clear action")

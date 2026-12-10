@@ -44,11 +44,12 @@ func scaledProgress(progress func(backend.FetchProgress), share int) func(backen
 
 // refsAfterPush runs off the UI thread straight after a complete push of r, in
 // the same progress bar. It saves the push to r, checks each branch, then asks
-// (over the bar, which stays open) before giving r's commits "Refs <Worklog>:"
+// (the bar turning into the question, and back) before giving r's commits "Refs <Worklog>:"
 // and pushing the branch with --force-with-lease. A branch the planner cannot
 // rewrite safely, or that is declined, keeps its Add refs button. What happened
 // is added to res.Notes; finished branches are returned for the PR offer.
-func refsAfterPush(ui *shell.UI, r backend.Row, res *backend.PushResult, progress func(backend.FetchProgress)) []backend.RewriteBatch {
+func refsAfterPush(ui *shell.UI, r backend.Row, res *backend.PushResult, popup *shell.PopupSequence) []backend.RewriteBatch {
+	progress := popup.Report
 	if !res.Complete() || !rowNeedsRefRun(r) {
 		return nil
 	}
@@ -89,7 +90,7 @@ func refsAfterPush(ui *shell.UI, r backend.Row, res *backend.PushResult, progres
 		case b.Problem != "":
 			_ = ui.Store.MarkRefsIncomplete(b, b.Problem)
 			res.Notes = append(res.Notes, "Commit references not added on "+b.Branch+": "+b.Problem+" Use Add refs on the entry.")
-		case !askRewrite(ui, b):
+		case !askRewrite(ui, popup, b):
 			_ = ui.Store.MarkRefsIncomplete(b, "Not added yet.")
 			res.Notes = append(res.Notes, "Commit references not added on "+b.Branch+" yet. Use Add refs on the entry.")
 		default:
@@ -225,21 +226,28 @@ func addWorklogRefs(ui *shell.UI, refresh func()) {
 			ui.Errf(loadErr)
 		}
 		refresh()
-		confirmRewrites(ui, ready, refresh, finished)
+		confirmRewrites(ui, ui.NewPopupSequence(), ready, refresh, finished)
 	})
 }
 
 // askRewrite shows the rewrite confirmation from a background goroutine and
-// waits for the answer. The push's progress bar stays open underneath.
-func askRewrite(ui *shell.UI, b backend.RewriteBatch) bool {
+// waits for the answer. The push's progress turns into the question, and back
+// into the progress once it is answered.
+func askRewrite(ui *shell.UI, popup *shell.PopupSequence, b backend.RewriteBatch) bool {
 	answer := make(chan bool, 1)
-	fyne.Do(func() { showRewriteConfirmation(ui, b, func(ok bool) { answer <- ok }) })
+	fyne.Do(func() {
+		showRewriteConfirmation(ui, popup, b, func(ok bool) {
+			popup.ResumeProgress()
+			answer <- ok
+		})
+	})
 	return <-answer
 }
 
-// showRewriteConfirmation says which commits on b's branch gain which
-// reference, and that the branch is force-pushed, then calls decide once.
-func showRewriteConfirmation(ui *shell.UI, b backend.RewriteBatch, decide func(bool)) {
+// showRewriteConfirmation turns popup into a question saying which commits on
+// b's branch gain which reference, and that the branch is force-pushed, then
+// calls decide once.
+func showRewriteConfirmation(ui *shell.UI, popup *shell.PopupSequence, b backend.RewriteBatch, decide func(bool)) {
 	var lines []string
 	for _, c := range b.Commits {
 		line := backend.Short(c.Old) + "  " + shell.Truncate(c.Subject, 70)
@@ -266,40 +274,39 @@ func showRewriteConfirmation(ui *shell.UI, b backend.RewriteBatch, decide func(b
 	list := widget.NewLabel(strings.Join(lines, "\n"))
 	list.TextStyle.Monospace = true
 	list.Wrapping = fyne.TextWrapWord
-	var popup *widget.PopUp
 	answered := false
 	answer := func(ok bool) {
 		if answered {
 			return
 		}
 		answered = true
-		shell.ClosePopUp(popup)
 		decide(ok)
 	}
 	later := widget.NewButton("Not now", func() { answer(false) })
 	run := widget.NewButton(runLabel, func() { answer(true) })
-	popup = ui.ShowConfirmation("Add Worklog references", container.NewVBox(intro, list),
+	popup.Show("Add Worklog references", container.NewVBox(intro, list),
 		shell.DialogButtons(later, shell.GitHubButton(run)))
 }
 
 // confirmRewrites asks about one branch at a time, for Add refs. finished
 // gathers the branches whose commits now name their Worklogs; once every
-// branch is asked about, those are offered a pull request.
-func confirmRewrites(ui *shell.UI, batches []backend.RewriteBatch, refresh func(), finished []backend.RewriteBatch) {
+// branch is asked about, those are offered a pull request. Each question, its
+// progress and what came of it show in popup, one turning into the next.
+func confirmRewrites(ui *shell.UI, popup *shell.PopupSequence, batches []backend.RewriteBatch, refresh func(), finished []backend.RewriteBatch) {
 	if len(batches) == 0 {
-		offerPullRequests(ui, finished)
+		offerPullRequests(ui, popup, finished)
 		return
 	}
 	b, rest := batches[0], batches[1:]
-	next := func() { confirmRewrites(ui, rest, refresh, finished) }
-	showRewriteConfirmation(ui, b, func(ok bool) {
+	next := func() { confirmRewrites(ui, popup, rest, refresh, finished) }
+	showRewriteConfirmation(ui, popup, b, func(ok bool) {
 		if !ok {
 			_ = ui.Store.MarkRefsIncomplete(b, "Not added yet.")
 			refresh()
 			next()
 			return
 		}
-		_, stop := ui.PushSpinner("Adding Worklog references to " + b.Branch + "…")
+		popup.Progress("Adding Worklog references to " + b.Branch + "…")
 		var done backend.RewriteBatch
 		var err error
 		ui.Async(func() error {
@@ -309,7 +316,6 @@ func confirmRewrites(ui *shell.UI, batches []backend.RewriteBatch, refresh func(
 			}
 			return nil
 		}, func() {
-			stop()
 			if err == nil {
 				RemapPending(ui, done)
 			}
@@ -317,15 +323,14 @@ func confirmRewrites(ui *shell.UI, batches []backend.RewriteBatch, refresh func(
 			ui.RefreshLoggedShas()
 			switch {
 			case err != nil:
-				shell.ShowInformation("References not added", err.Error()+"\n\nThe entry keeps an Add refs button to try again.", ui.Win)
+				popup.ShowInformation("References not added", err.Error()+"\n\nThe entry keeps an Add refs button to try again.", next)
 			case done.Stage == "local-sync":
-				shell.ShowInformation("References added on GitHub",
-					"GitHub has the new commits. Your local "+b.Branch+" moved meanwhile, so it was left as it is; Add refs on the entry moves it across, or pull it with --rebase.", ui.Win)
-			}
-			if err == nil && done.Stage != "local-sync" {
+				popup.ShowInformation("References added on GitHub",
+					"GitHub has the new commits. Your local "+b.Branch+" moved meanwhile, so it was left as it is; Add refs on the entry moves it across, or pull it with --rebase.", next)
+			default:
 				finished = append(finished, done)
+				next()
 			}
-			next()
 		})
 	})
 }

@@ -22,7 +22,7 @@ import (
 // ============================ Settings ============================
 
 func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
-	toast := newSettingsToast()
+	toast := shell.NewToast()
 	var redrawBubbles func()
 	var refreshStorage func()
 	user := widget.NewEntry()
@@ -340,7 +340,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		if redrawBubbles != nil {
 			redrawBubbles()
 		}
-		toast.show("Settings saved")
+		toast.Show("Settings saved")
 		if pairChanged && !newCfg.HideConversion {
 			rate.OnTapped()
 		}
@@ -437,7 +437,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		for _, org := range orgs {
 			org := org
 			chip, menu := settingsOrgChip(org, shell.OrgColor(tmp, org), func() {
-				OrgColorPicker(ui, org, shell.OrgColor(tmp, org), func() { redrawBubbles(); toast.show("Color saved") })
+				OrgColorPicker(ui, org, shell.OrgColor(tmp, org), func() { redrawBubbles(); toast.Show("Color saved") })
 			})
 			chips = append(chips, chip)
 			menus = append(menus, menu)
@@ -520,7 +520,8 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	// Chunky theme bumps input padding so entries and the dropdown read as
 	// larger controls — filling more of the panel — without needing a per-widget
 	// wrapper on each one.
-	// The panel stays on screen; only the fields scroll inside it.
+	// The panel stays on screen; only the fields scroll inside it. Discord
+	// posts have a page of their own, behind the bell beside the gear.
 	mainBubble, _ := shell.ScrollPanel(container.NewThemeOverride(mainInner,
 		chunkySettingsTheme{Theme: theme.Current()}))
 
@@ -546,7 +547,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	// Border pins the header on top and hands every remaining pixel to the
 	// body — the Settings tab now fills to the bottom of the window instead
 	// of hugging its natural content height.
-	return container.NewStack(container.NewBorder(top, nil, nil, nil, body), toast.layer)
+	return container.NewStack(container.NewBorder(top, nil, nil, nil, body), toast.Layer)
 }
 
 // pairRows lays fields two to a row, each row as tall as its taller field.

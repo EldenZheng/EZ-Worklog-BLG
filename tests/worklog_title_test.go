@@ -131,7 +131,7 @@ func TestEditedPopupDescriptionBecomesTheSavedBubbleTitle(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()
 	ui.IssueInfo = map[string]backend.IssueInfo{"exampleorg/repo#9": {Title: "Cached GitHub title"}}
-	for _, kind := range []string{backend.KindCommit, backend.KindOther, backend.KindCodeReview, backend.KindBulkReview, backend.KindIndependent} {
+	for _, kind := range []string{backend.KindCommit, backend.KindOther, backend.KindCodeReview, backend.KindBulkReview} {
 		t.Run(kind, func(t *testing.T) {
 			ui.IssueInfo["exampleorg/repo#9"] = backend.IssueInfo{Title: "Cached GitHub title"}
 			made, err := ui.Store.AppendRows([]backend.Row{{"date": shell.Today(), "type": kind, "minutes": "15",

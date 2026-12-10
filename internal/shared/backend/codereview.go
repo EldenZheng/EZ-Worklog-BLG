@@ -190,8 +190,35 @@ func ParseCodeReviewItems(text string) ([]CodeReviewItem, error) {
 	return items, nil
 }
 
-// reviewNoteLine reads a "- note" (or "* note", "• note") line under a PR.
+// bulletText removes one list marker. Asterisks in Markdown emphasis and
+// dashes in command-line options are part of the note.
+func bulletText(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	for _, marker := range []string{"-", "*", "+", "•"} {
+		if rest, ok := strings.CutPrefix(line, marker); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	return line, false
+}
+
+// ReviewNotes reads the bulk editor's one-point-per-line field.
+func ReviewNotes(text string) []string {
+	var notes []string
+	for _, line := range strings.Split(text, "\n") {
+		if note, _ := bulletText(line); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return notes
+}
+
+// reviewNoteLine also accepts older saved review bodies with no space
+// between the bullet and the note.
 func reviewNoteLine(line string) (string, bool) {
+	if note, ok := bulletText(line); ok {
+		return note, true
+	}
 	for _, bullet := range []string{"-", "*", "•"} {
 		if rest, ok := strings.CutPrefix(line, bullet); ok {
 			return strings.TrimSpace(rest), true
@@ -393,7 +420,19 @@ var pastedBulletRe = regexp.MustCompile(`(?:^|\s)[-*•]\s+`)
 // link, its "(10m)" and the "- " points after it. A link without minutes takes
 // ten. Nil when there is no PR link at all.
 func ParsePastedReviews(text string) []CodeReviewItem {
-	locs := pastedPRRe.FindAllStringSubmatchIndex(text, -1)
+	if strings.Contains(text, "\n") {
+		if items, err := ParseCodeReviewItems(text); err == nil {
+			return items
+		}
+	}
+	var locs [][]int
+	for _, match := range pastedPRRe.FindAllStringSubmatchIndex(text, -1) {
+		// A PR linked in a note stays part of that Markdown link when a
+		// single-line input flattens the pasted review.
+		if !strings.HasSuffix(text[:match[0]], "](") {
+			locs = append(locs, match)
+		}
+	}
 	var items []CodeReviewItem
 	for i, m := range locs {
 		raw := text[m[0]:m[1]]

@@ -18,12 +18,12 @@ import (
 // offerPullRequests asks, one branch at a time, about a pull request for each
 // branch whose commits now name their Worklogs. A branch with commits of yours
 // still unlogged, or with nothing to offer, is passed over without a popup.
-func offerPullRequests(ui *shell.UI, batches []backend.RewriteBatch) {
+func offerPullRequests(ui *shell.UI, popup *shell.PopupSequence, batches []backend.RewriteBatch) {
 	var plans []backend.PullRequestPlan
 	ui.Async(func() error {
 		plans = planPullRequests(ui, batches)
 		return nil
-	}, func() { offerPlans(ui, plans) })
+	}, func() { offerPlans(ui, popup, plans) })
 }
 
 // planPullRequests works out, off the UI thread, the pull request each
@@ -55,12 +55,14 @@ func planPullRequests(ui *shell.UI, batches []backend.RewriteBatch) []backend.Pu
 	return plans
 }
 
-// offerPlans asks about each planned pull request in turn.
-func offerPlans(ui *shell.UI, plans []backend.PullRequestPlan) {
+// offerPlans asks about each planned pull request in turn, in popup, which
+// closes once none is left.
+func offerPlans(ui *shell.UI, popup *shell.PopupSequence, plans []backend.PullRequestPlan) {
 	if len(plans) == 0 {
+		popup.Close()
 		return
 	}
-	showPullRequestOffer(ui, plans[0], func() { offerPlans(ui, plans[1:]) })
+	showPullRequestOffer(ui, popup, plans[0], func() { offerPlans(ui, popup, plans[1:]) })
 }
 
 // newPullRequests are the plans with no pull request yet.
@@ -93,55 +95,45 @@ func batchIssue(ui *shell.UI, b backend.RewriteBatch) (string, error) {
 	return "", errors.New("no issue to name the pull request after")
 }
 
-func showPullRequestOffer(ui *shell.UI, p backend.PullRequestPlan, next func()) {
-	var popup *widget.PopUp
-	ok := widget.NewButton("OK", func() {
-		shell.ClosePopUp(popup)
-		next()
-	})
+func showPullRequestOffer(ui *shell.UI, popup *shell.PopupSequence, p backend.PullRequestPlan, next func()) {
+	ok := widget.NewButton("OK", next)
 	if p.Existing != "" {
 		msg := wrapped(fmt.Sprintf("Every commit of yours on %s is logged. It already has a pull request:", p.Branch))
-		popup = ui.ShowConfirmation("Pull request", container.NewVBox(msg, linkWithCopy(p.Existing)),
+		popup.Show("Pull request", container.NewVBox(msg, linkWithCopy(p.Existing)),
 			shell.DialogButtons(ok))
 		return
 	}
 	msg := wrapped(fmt.Sprintf("Every commit of yours on %s is logged. Open a pull request into %s on %s?",
 		p.Branch, p.Base, p.Repo))
 	title := widget.NewLabelWithStyle(p.Title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	body := wrapped(p.Body)
+	body := shell.RemarkBody(p.Body, nil)
 	// Opening the page by hand leaves this popup up, to come back to.
 	var page fyne.CanvasObject = widget.NewLabel("")
 	if u, err := url.Parse(p.CompareURL()); err == nil {
 		page = widget.NewHyperlink("Open PR page", u)
 	}
-	create := widget.NewButton("Create PR", func() {
-		shell.ClosePopUp(popup)
-		createPullRequest(ui, p, next)
-	})
-	popup = ui.ShowConfirmation("Pull request", container.NewVBox(msg, title, body, page),
+	create := widget.NewButton("Create PR", func() { createPullRequest(ui, popup, p, next) })
+	popup.Show("Pull request", container.NewVBox(msg, title, body, page),
 		shell.DialogButtons(ok, shell.GitHubButton(create)))
 }
 
-func createPullRequest(ui *shell.UI, p backend.PullRequestPlan, next func()) {
-	_, stop := ui.PushSpinner("Creating the pull request…")
+// createPullRequest turns popup into the progress of opening p, then into
+// what came of it.
+func createPullRequest(ui *shell.UI, popup *shell.PopupSequence, p backend.PullRequestPlan, next func()) {
+	popup.Progress("Creating the pull request…")
 	var made string
 	var err error
 	ui.Async(func() error {
 		made, err = backend.CreatePullRequest(p)
 		return nil
 	}, func() {
-		stop()
-		var popup *widget.PopUp
-		ok := widget.NewButton("OK", func() {
-			shell.ClosePopUp(popup)
-			next()
-		})
+		ok := widget.NewButton("OK", next)
 		if err != nil {
-			popup = ui.ShowConfirmation("Pull request not created",
+			popup.Show("Pull request not created",
 				wrapped(err.Error()+"\n\nNothing was opened on GitHub."), shell.DialogButtons(ok))
 			return
 		}
-		popup = ui.ShowConfirmation("Pull request created", linkWithCopy(made), shell.DialogButtons(ok))
+		popup.Show("Pull request created", linkWithCopy(made), shell.DialogButtons(ok))
 	})
 }
 

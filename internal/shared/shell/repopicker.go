@@ -42,6 +42,7 @@ func (ui *UI) NewRepoPicker() *repoPicker {
 	p := &repoPicker{ui: ui, cache: map[string][]string{}}
 
 	p.repo = NewGoldSelect(nil, nil)
+	p.repo.Searchable = true
 	p.repo.PlaceHolder = "Pick an org first"
 	p.repo.Disable()
 

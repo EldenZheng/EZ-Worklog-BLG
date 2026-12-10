@@ -3,6 +3,7 @@ package tests
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -219,9 +220,25 @@ func TestSprintCalendarDropdownSelectsFutureSprint(t *testing.T) {
 	if len(items) != 1 || items[0].Item.ID != "future-issue" || k.Week != backend.WeekStartOf(future.StartDate) {
 		t.Fatal("future sprint selection did not switch issues and dates")
 	}
-	p, err := ui.Store.LoadSprintPlan()
-	if err != nil || p.CalendarSprint != backend.SprintKey(future) {
-		t.Fatal("sprint selection was not persisted")
+	// Remembered for the session, across redraws, but never saved.
+	kanban.Draw(k)
+	if k.CalendarSprint != backend.SprintKey(future) || len(k.CalendarItems()) != 1 || k.CalendarItems()[0].Item.ID != "future-issue" {
+		t.Fatal("sprint selection was not kept across a redraw")
+	}
+	// Any save, such as a block dropped later, leaves the sprint out too.
+	if !k.Save(k.Plan) {
+		t.Fatal("plan did not save")
+	}
+	raw, err := os.ReadFile(filepath.Join(ui.Store.Dir, "sprint-planner.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "CalendarSprint") {
+		t.Fatal("sprint selection was saved for the next session")
+	}
+	kanban.BuildKanbanTab(ui)
+	if ui.Kanban.CalendarSprint != "" {
+		t.Fatal("a new session did not start on the running sprint")
 	}
 }
 
@@ -427,5 +444,86 @@ func TestCurrentDoneFilterOverridesStatusTerms(t *testing.T) {
 		if got := backend.DoneFilter(in); got != strings.TrimSuffix(want, " sprint:@current") {
 			t.Errorf("DoneFilter(%q) = %q", in, got)
 		}
+	}
+}
+
+// The Issues | Pull Request key keeps its icons and gold or grey words, on
+// Kanban and the Sprint Calendar alike, and gains the project legend's
+// sliding gold highlight and each type's count in Kanban's badge.
+func TestItemTypeKeysSlideAndCountOnBothMenus(t *testing.T) {
+	ui, w, c := plannerFixture(t)
+	k := ui.Kanban
+	b := k.Plan.Boards[0]
+	b.Items = append(b.Items,
+		backend.SprintItem{ID: "pr1", Kind: "PullRequest", Title: "Review one", SprintID: c.Sprint.ID},
+		backend.SprintItem{ID: "pr2", Kind: "PullRequest", Title: "Review two", SprintID: c.Sprint.ID})
+	k.Plan.Boards[0] = b
+	kanban.Draw(k)
+	w.Content().Refresh()
+	chips := func(root fyne.CanvasObject) map[string]*shell.Tappable {
+		found := map[string]*shell.Tappable{}
+		walkCanvas(root, func(o fyne.CanvasObject) {
+			if chip, ok := o.(*shell.Tappable); ok {
+				for _, name := range []string{"Issues", "Pull Request"} {
+					if contains(labels(chip.Content), name) && contains(labels(chip.Content), "|") {
+						found[name] = chip
+					}
+				}
+			}
+		})
+		return found
+	}
+	badge := func(chip *shell.Tappable) string {
+		text := ""
+		walkCanvas(chip.Content, func(o fyne.CanvasObject) {
+			if label, ok := o.(*canvas.Text); ok && label.Text != "|" && label.Text != "Issues" && label.Text != "Pull Request" {
+				text = label.Text
+			}
+		})
+		return text
+	}
+	icons := func(chip *shell.Tappable) int {
+		n := 0
+		walkCanvas(chip.Content, func(o fyne.CanvasObject) {
+			if _, ok := o.(*widget.Icon); ok {
+				n++
+			}
+		})
+		return n
+	}
+	for menu, root := range map[string]fyne.CanvasObject{"Kanban": k.Body, "Sprint Calendar": k.CalendarBody} {
+		found := chips(root)
+		issues, prs := found["Issues"], found["Pull Request"]
+		if issues == nil || prs == nil {
+			t.Fatalf("%s: Issues | Pull Request key missing", menu)
+		}
+		if icons(issues) != 1 || icons(prs) != 1 {
+			t.Fatalf("%s: the key lost its icons", menu)
+		}
+		if badge(issues) != "1" || badge(prs) != "2" {
+			t.Fatalf("%s: counts read %q and %q", menu, badge(issues), badge(prs))
+		}
+		// One highlight for the row, sliding between the two: the chips sit in
+		// a filter group, after its highlight.
+		var group *fyne.Container
+		walkCanvas(root, func(o fyne.CanvasObject) {
+			if row, ok := o.(*fyne.Container); ok {
+				for _, child := range row.Objects {
+					if child == issues {
+						group = row
+					}
+				}
+			}
+		})
+		if group == nil || len(group.Objects) != 3 || group.Objects[1] != issues || group.Objects[2] != prs {
+			t.Fatalf("%s: the key is not one sliding filter group", menu)
+		}
+	}
+	// A hidden type stays grey with its count.
+	types := []string{backend.KanbanIssues}
+	k.Plan.CalendarTypes = &types
+	kanban.Draw(k)
+	if prs := chips(k.CalendarBody)["Pull Request"]; prs == nil || badge(prs) != "2" {
+		t.Fatal("hidden type lost its count")
 	}
 }

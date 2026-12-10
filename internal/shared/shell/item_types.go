@@ -18,9 +18,14 @@ import (
 // Calendar keep by their project legends: gold while shown, grey while
 // hidden, and a click flips one. visible says what is shown now; set gets the
 // item types to show after a click, to save and redraw.
-func ItemTypeControls(visible func(backend.SprintItem) bool, set func([]string)) *fyne.Container {
+//
+// As along the project legend, one gold highlight slides from one to the
+// other under the pointer. counts, by item type, puts each one's number in
+// the badge Kanban's column checks carry; a type with none has no badge, and
+// nil counts (nothing fetched yet) show none.
+func ItemTypeControls(visible func(backend.SprintItem) bool, counts map[string]int, set func([]string)) *fyne.Container {
 	// A wide gap keeps the two filters reading as separate toggles.
-	row := container.New(layout.NewCustomPaddedHBoxLayout(theme.Padding() * 8))
+	row := FilterGroup(layout.NewCustomPaddedHBoxLayout(theme.Padding() * 8))
 	for _, kind := range []string{backend.KanbanIssues, backend.KanbanPullRequests} {
 		kind := kind
 		it := backend.SprintItem{Kind: "Issue"}
@@ -35,12 +40,16 @@ func ItemTypeControls(visible func(backend.SprintItem) bool, set func([]string))
 		}
 		// Plain text, not labels: a label's own inset left a wide gap either
 		// side of the bar. The padding goes round the whole chip instead, so
-		// the hover outline sits clear of the icon and the words.
+		// the hover highlight sits clear of the icon, the words and the count.
 		bar := canvas.NewText("|", ink)
 		name := canvas.NewText(label, ink)
-		content := container.NewPadded(container.NewHBox(
+		parts := []fyne.CanvasObject{
 			container.NewCenter(container.NewGridWrap(fyne.NewSize(16, 16), widget.NewIcon(it.TypeIcon()))),
-			container.NewCenter(bar), container.NewCenter(name)))
+			container.NewCenter(bar), container.NewCenter(name)}
+		if n := counts[kind]; n > 0 {
+			parts = append(parts, container.NewCenter(CountBadge(n)))
+		}
+		content := container.NewPadded(container.NewHBox(parts...))
 		row.Add(NewFilterTappable(container.NewThemeOverride(content, widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: ink}), func() {
 			var selected []string
 			for _, candidate := range []backend.SprintItem{{Kind: "Issue"}, {Kind: "PullRequest"}} {

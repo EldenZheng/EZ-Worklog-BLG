@@ -23,6 +23,8 @@ import (
 func walk(o fyne.CanvasObject, fn func(fyne.CanvasObject)) {
 	fn(o)
 	switch v := o.(type) {
+	case *logwork.RemarkEntry:
+		fn(&v.Entry)
 	case *shell.GoldSelect:
 		fn(&v.Select)
 	case *shell.Tappable:
@@ -456,7 +458,7 @@ func TestIndependentEditorShowsStandaloneFieldsOnly(t *testing.T) {
 	}, func() {}, func() {}).All()
 
 	got := labels(form)
-	for _, unwanted := range []string{"Push as", "abc1234", "(no issue ref)"} {
+	for _, unwanted := range []string{"Push as", "abc1234", "(no issue ref)", "Worklog title", "Parent issue (kept locally, not pushed)"} {
 		if contains(got, unwanted) {
 			t.Fatalf("independent editor should not show %q: %v", unwanted, got)
 		}

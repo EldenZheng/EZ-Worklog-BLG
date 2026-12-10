@@ -50,6 +50,11 @@ func fetchRate(base, target string) (float64, error) {
 type dayEntry struct {
 	Date    string
 	Minutes int
+	// A day past Target only: its place among the period's ExtraDaysTop
+	// highest days (1 is the highest; 0 is outside them, and its time past
+	// Target does not count), and the days that time adds.
+	Rank      int
+	ExtraDays float64
 }
 
 // Report mirrors the /api/report payload.
@@ -63,8 +68,9 @@ type Report struct {
 	DaysLogged      int
 	DaysComplete    int
 	TotalMin        int
-	PayableDays     float64
+	PayableDays     float64 // days paid: each day up to Target, plus ExtraDays
 	OvertimeMin     int
+	ExtraDays       float64 // what time past Target adds, on the top days only
 	Receivable      float64
 	Totals          map[string]int
 	Incomplete      []dayEntry
@@ -87,66 +93,13 @@ func monthReport(cfg Config, month string, allRows []Row) Report {
 			monthRows = append(monthRows, r)
 		}
 	}
-	totals := dayTotals(monthRows)
-	rate := cfg.BaseSalary / Divisor
-	payable := 0
-	totalMin := 0
-	daysLogged := 0
-	daysComplete := 0
-	overtime := 0
-	var incomplete, over []dayEntry
-	for d, m := range totals {
-		p := m
-		if p > Target {
-			p = Target
-		}
-		if p < 0 {
-			p = 0
-		}
-		payable += p
-		totalMin += m
-		if m > 0 {
-			daysLogged++
-		}
-		if m >= Target {
-			daysComplete++
-		}
-		if m > Target {
-			overtime += m - Target
-			over = append(over, dayEntry{d, m})
-		}
-		if m > 0 && m < Target {
-			incomplete = append(incomplete, dayEntry{d, m})
-		}
-	}
-	sort.Slice(incomplete, func(i, j int) bool { return incomplete[i].Date < incomplete[j].Date })
-	sort.Slice(over, func(i, j int) bool { return over[i].Date < over[j].Date })
-
-	unpushed := 0
+	rep := ReportFromTotals(cfg, dayTotals(monthRows))
 	for _, r := range monthRows {
 		if r["issue"] != "" && r["pushed_at"] == "" {
-			unpushed++
+			rep.Unpushed++
 		}
 	}
-	payableDays := float64(payable) / Target
-	return Report{
-		Currency:        cfg.Currency,
-		DisplayCurrency: cfg.DisplayCurrency,
-		FxRate:          cfg.FxRate,
-		FxUpdated:       cfg.FxUpdated,
-		BaseSalary:      cfg.BaseSalary,
-		DailyRate:       rate,
-		DaysLogged:      daysLogged,
-		DaysComplete:    daysComplete,
-		TotalMin:        totalMin,
-		PayableDays:     round2(payableDays),
-		OvertimeMin:     overtime,
-		Receivable:      round2(payableDays * rate),
-		Totals:          totals,
-		Incomplete:      incomplete,
-		Over:            over,
-		Unpushed:        unpushed,
-	}
+	return rep
 }
 
 func round2(f float64) float64 {
@@ -219,6 +172,10 @@ func TotalsFromItems(items []WorklogItem, month string) map[string]int {
 }
 
 // ReportFromTotals runs the pay math on a pre-aggregated day→minutes map.
+//
+// Each day pays up to Target. Time past it pays only on the period's
+// ExtraDaysTop highest days, in half-day steps (ExtraDays). The SOP's fee cap
+// is not applied: pay above it is claimed from the management.
 func ReportFromTotals(cfg Config, totals map[string]int) Report {
 	rate := cfg.BaseSalary / Divisor
 	payable, totalMin, daysLogged, daysComplete, overtime := 0, 0, 0, 0, 0
@@ -241,22 +198,65 @@ func ReportFromTotals(cfg Config, totals map[string]int) Report {
 		}
 		if m > Target {
 			overtime += m - Target
-			over = append(over, dayEntry{d, m})
+			over = append(over, dayEntry{Date: d, Minutes: m})
 		}
 		if m > 0 && m < Target {
-			incomplete = append(incomplete, dayEntry{d, m})
+			incomplete = append(incomplete, dayEntry{Date: d, Minutes: m})
 		}
 	}
 	sort.Slice(incomplete, func(i, j int) bool { return incomplete[i].Date < incomplete[j].Date })
 	sort.Slice(over, func(i, j int) bool { return over[i].Date < over[j].Date })
-	payableDays := float64(payable) / Target
+	extra := claimExtraDays(over)
+	payableDays := float64(payable)/Target + extra
 	return Report{
 		Currency: cfg.Currency, DisplayCurrency: cfg.DisplayCurrency,
 		FxRate: cfg.FxRate, FxUpdated: cfg.FxUpdated,
 		BaseSalary: cfg.BaseSalary, DailyRate: rate,
 		DaysLogged: daysLogged, DaysComplete: daysComplete, TotalMin: totalMin,
 		PayableDays: round2(payableDays), OvertimeMin: overtime,
+		ExtraDays:  extra,
 		Receivable: round2(payableDays * rate),
 		Totals:     totals, Incomplete: incomplete, Over: over, Unpushed: 0,
 	}
+}
+
+// Time past Target, as the Freelancer (Worklog Method) page and the decision
+// on blg-intranet#7373 (4 Dec 2026) count it.
+const (
+	ExtraStep    = 240 // every full 4 hours past Target adds half a day
+	ExtraDaysTop = 5   // only the period's five highest days count past Target
+)
+
+// ExtraDays is what a day's time past Target adds: half a day for every full
+// ExtraStep, counted up to DayMax. 12h adds half a day; so does 15h, since the
+// next step (16h) is past the cap.
+func ExtraDays(minutes int) float64 {
+	past := min(minutes, DayMax) - Target
+	if past <= 0 {
+		return 0
+	}
+	return float64(past/ExtraStep) * 0.5
+}
+
+// claimExtraDays marks the ExtraDaysTop days of over with the most time logged
+// (the earlier date first on a tie) and what each adds, and returns the sum.
+func claimExtraDays(over []dayEntry) float64 {
+	ranked := make([]int, len(over))
+	for i := range ranked {
+		ranked[i] = i
+	}
+	sort.SliceStable(ranked, func(a, b int) bool {
+		x, y := over[ranked[a]], over[ranked[b]]
+		if x.Minutes != y.Minutes {
+			return x.Minutes > y.Minutes
+		}
+		return x.Date < y.Date
+	})
+	total := 0.0
+	for rank, i := range ranked[:min(len(ranked), ExtraDaysTop)] {
+		over[i].Rank = rank + 1
+		over[i].ExtraDays = ExtraDays(over[i].Minutes)
+		total += over[i].ExtraDays
+	}
+	return total
 }

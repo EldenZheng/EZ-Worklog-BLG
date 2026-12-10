@@ -191,7 +191,7 @@ func TestPayableAfterPendingsCountsPlans(t *testing.T) {
 	report.DrawReport(ui)
 
 	got := labels(ui.RepBox)
-	if !contains(got, "Payable after pendings") || !contains(got, "+RM 66.50 once") || !contains(got, "of pending work lands") {
+	if !contains(got, "Payable after pendings") || !contains(got, "+RM 66.50 pending") {
 		t.Fatalf("half a day planned should lift the figure by half a day's pay: %v", got)
 	}
 }

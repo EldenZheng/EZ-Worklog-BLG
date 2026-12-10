@@ -26,7 +26,6 @@ func BuildKanbanTab(ui *shell.UI) fyne.CanvasObject {
 	var err error
 	k.Plan, err = ui.Store.LoadSprintPlan()
 	k.StorageErr = err
-	k.CalendarSprint = k.Plan.CalendarSprint
 	if k.Plan.KanbanColumns != nil {
 		k.ExtraStatuses = map[string]bool{}
 		for _, name := range *k.Plan.KanbanColumns {
@@ -65,7 +64,9 @@ func BuildKanbanTab(ui *shell.UI) fyne.CanvasObject {
 			})
 		})
 	})
-	refresh := widget.NewButtonWithIcon("Refresh GitHub", theme.ViewRefreshIcon(), func() { k.Load(true) })
+	refresh := widget.NewButtonWithIcon("Refresh GitHub", theme.ViewRefreshIcon(), func() {
+		ui.NeedSettings("Loading Kanban", "", []shell.Setting{shell.KanbanBoardsSetting}, func() { k.Load(true) }, nil)
+	})
 	k.RefreshButtons = append(k.RefreshButtons, refresh)
 	k.Activity = shell.NewLoadingIndicator()
 	top := container.NewBorder(nil, nil, widget.NewLabelWithStyle("Kanban", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), shell.LeadGap(refresh), search)
@@ -103,9 +104,11 @@ func Matches(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem) bo
 }
 
 func MatchesIssueFilter(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem) bool {
-	if !k.VisibleItemType(it) {
-		return false
-	}
+	return k.VisibleItemType(it) && matchesSprintAndSearch(k, b, it)
+}
+
+// matchesSprintAndSearch is MatchesIssueFilter without the item type filter.
+func matchesSprintAndSearch(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem) bool {
 	if !k.MatchesSearch(b, it) {
 		return false
 	}
@@ -138,7 +141,10 @@ func BuildPlannerTab(ui *shell.UI) fyne.CanvasObject {
 	heading := container.NewCenter(headingText)
 	note := widget.NewLabel("Select a sprint, then drag bubbles onto highlighted dates. Drag a scheduled bubble's bottom edge to resize its local duration.")
 	note.Wrapping = fyne.TextWrapWord
-	refresh := widget.NewButtonWithIcon("Refresh GitHub", theme.ViewRefreshIcon(), func() { shell.Hooks.KanbanUIRefreshCalendarSources(k) })
+	refresh := widget.NewButtonWithIcon("Refresh GitHub", theme.ViewRefreshIcon(), func() {
+		ui.NeedSettings("Loading the Sprint Calendar", "", []shell.Setting{shell.KanbanBoardsSetting},
+			func() { shell.Hooks.KanbanUIRefreshCalendarSources(k) }, nil)
+	})
 	k.RefreshButtons = append(k.RefreshButtons, refresh)
 	k.CalendarActivity = shell.NewLoadingIndicator()
 	top := container.NewBorder(nil, nil, heading, refresh, nil)

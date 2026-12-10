@@ -378,8 +378,8 @@ func TestStorageCategoryColoursDoNotRepeatAndRefreshIconIsGold(t *testing.T) {
 			dots++
 		}
 	})
-	if dots != 11 {
-		t.Fatalf("expected 11 category colours, got %d", dots)
+	if dots != 12 {
+		t.Fatalf("expected 12 category colours, got %d", dots)
 	}
 	found := false
 	walkRendered(view, func(o fyne.CanvasObject) {

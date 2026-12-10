@@ -28,8 +28,9 @@ func TestSprintItemTypeFilterPersistsAndKeepsCalendarIndependent(t *testing.T) {
 	columns := []string{"Created", "Done"}
 	k.Plan.KanbanColumns = &columns
 	k.Plan.CalendarMode = "Month"
-	// Toggle the issue icon legend itself, rather than a hidden checkbox.
-	test.Tap(k.TypeChoiceView.(*fyne.Container).Objects[0].(*shell.Tappable))
+	// Toggle the issue icon legend itself, rather than a hidden checkbox. The
+	// row's first object is its sliding highlight.
+	test.Tap(k.TypeChoiceView.(*fyne.Container).Objects[1].(*shell.Tappable))
 	if kanban.Matches(k, *b, b.Items[0]) || !kanban.Matches(k, *b, pr) || k.CombinedSprints(true)[0].Count != 1 {
 		t.Fatal("type filter did not update board or sprint counts")
 	}

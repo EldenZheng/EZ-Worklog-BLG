@@ -22,7 +22,7 @@ func MeetingEntryBody(r Row) (string, error) {
 	if title := strings.TrimSpace(r["meeting_title"]); title != "" && (strings.ContainsAny(title, "\r\n") || len(title) > 256) {
 		return "", GhErr("Enter a meeting title of 1 to 256 characters on one line.")
 	}
-	body := strings.TrimSpace(OrDefault(r["issue_body"], r["remarks"]))
+	body := TrimRemarks(OrDefault(r["issue_body"], r["remarks"]))
 	link := strings.TrimSpace(r["meeting_recording"])
 	if link != "" {
 		u, err := url.Parse(link)
@@ -34,7 +34,7 @@ func MeetingEntryBody(r Row) (string, error) {
 	if r["meeting_title"] != "" && r["id"] != "" {
 		body += "\n\n" + meetingEntryMarker(r)
 	}
-	body = strings.TrimSpace(body)
+	body = TrimRemarks(body)
 	if len(body) > BodyCap {
 		return "", GhErr("Meeting content and recording link exceed %d characters.", BodyCap)
 	}

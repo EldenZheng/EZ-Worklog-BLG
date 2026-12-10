@@ -194,9 +194,10 @@ func TestStatusAndReportCountLateWorklogsOnTheirLoggedForDay(t *testing.T) {
 	}
 }
 
-func TestFifteenHoursStayLoggedWithoutIncreasingDailyPay(t *testing.T) {
-	// Several Worklogs on the same day share one pay cap. The original
-	// reported/approved minutes must survive the report calculation intact.
+func TestFifteenHoursStayLoggedAndPayHalfADayPastEight(t *testing.T) {
+	// Several Worklogs on the same day share one day's pay: 12h or more adds
+	// half a day, up to the 15h cap. The original reported/approved minutes
+	// must survive the report calculation intact.
 	items := []backend.WorklogItem{
 		{Date: "2026-11-23", Minutes: 600, ApprovedMinutes: 540},
 		{Date: "2026-11-23", Minutes: 300, ApprovedMinutes: 180},
@@ -214,8 +215,8 @@ func TestFifteenHoursStayLoggedWithoutIncreasingDailyPay(t *testing.T) {
 		if rep.TotalMin != tc.logged || totals["2026-11-23"] != tc.logged {
 			t.Fatalf("logged time was clipped (approved=%v): %+v", tc.approved, rep)
 		}
-		if rep.PayableDays != 1 || rep.Receivable != 100 || rep.DaysComplete != 1 {
-			t.Fatalf("more than eight hours increased daily pay (approved=%v): %+v", tc.approved, rep)
+		if rep.PayableDays != 1.5 || rep.Receivable != 150 || rep.DaysComplete != 1 || rep.ExtraDays != 0.5 {
+			t.Fatalf("12h or more should pay one and a half days (approved=%v): %+v", tc.approved, rep)
 		}
 	}
 	if items[0].Minutes != 600 || items[1].Minutes != 300 {
@@ -245,9 +246,11 @@ func TestMarkedLateWorklogsBackfillBeforeTheDailyPayCap(t *testing.T) {
 		previous, current, logged int
 		payableDays, receivable   float64
 	}{
-		{false, 480, 720, 1200, 2, 200},
+		// 720 on the current day is 12h: half a day more.
+		{false, 480, 720, 1200, 2.5, 250},
 		// Approval leaves the earlier day 120 minutes short. The 180
-		// unmarked excess minutes on the current day must stay there.
+		// unmarked excess minutes on the current day must stay there, short
+		// of the 12h step.
 		{true, 360, 660, 1020, 1.75, 175},
 	} {
 		totals := backend.TotalsFromItems(shell.CountedWorklogItems(items, tc.approved), "")
@@ -256,7 +259,7 @@ func TestMarkedLateWorklogsBackfillBeforeTheDailyPayCap(t *testing.T) {
 		}
 		rep := backend.ReportFromTotals(backend.Config{BaseSalary: 2100}, totals)
 		if rep.PayableDays != tc.payableDays || rep.Receivable != tc.receivable || rep.TotalMin != tc.logged {
-			t.Fatalf("backfill was capped too soon, duplicated, or excess received extra pay (approved=%v): %+v", tc.approved, rep)
+			t.Fatalf("backfill was capped too soon, duplicated, or excess paid off the 4-hour steps (approved=%v): %+v", tc.approved, rep)
 		}
 	}
 	if items[1].Date != "2026-11-23" || items[1].Minutes != 180 || items[1].ApprovedMinutes != 120 {

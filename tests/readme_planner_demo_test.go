@@ -124,7 +124,7 @@ func recordKanbanDemo(t *testing.T, ui *shell.UI, w fyne.Window, dir, out string
 	rec.stay(base, 1400, false)
 	// The icon legend filters types and saves the preference locally.
 	for i := 0; i < 2; i++ {
-		filter := k.TypeChoiceView.(*fyne.Container).Objects[1].(*shell.Tappable)
+		filter := k.TypeChoiceView.(*fyne.Container).Objects[2].(*shell.Tappable) // after the row's highlight
 		rec.glide(rec.shot(), centreOf(filter), 200)
 		test.Tap(filter)
 		rec.stay(rec.shot(), 900, true)

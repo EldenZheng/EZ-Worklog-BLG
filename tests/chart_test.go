@@ -171,7 +171,7 @@ func TestTabNamesAndIndicesMatchTheBarThatIsBuilt(t *testing.T) {
 	assemble.BuildAllTabs(ui)
 
 	want := []string{
-		shell.LogWorkTabName, shell.LogListTabName, shell.CommitListTabName, shell.MeetingTabName, shell.StatusTabName, shell.ReportTabName, shell.SettingsTabName, shell.KanbanTabName, shell.PlannerTabName, shell.ProjectsTabName,
+		shell.LogWorkTabName, shell.LogListTabName, shell.CommitListTabName, shell.MeetingTabName, shell.StatusTabName, shell.ReportTabName, shell.SettingsTabName, shell.KanbanTabName, shell.PlannerTabName, shell.ProjectsTabName, shell.NotificationsTabName,
 	}
 	if len(ui.Tabs.Items) != len(want) {
 		t.Fatalf("expected %d tabs, got %d", len(want), len(ui.Tabs.Items))

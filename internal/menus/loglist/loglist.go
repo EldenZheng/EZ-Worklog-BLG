@@ -44,13 +44,17 @@ func BuildLogListTab(ui *shell.UI) fyne.CanvasObject {
 	})
 	here := widget.NewButton("This week", func() { walkTo(backend.WeekStartOf(shell.Today())) })
 	refresh := widget.NewButtonWithIcon("Refresh from GitHub", theme.ViewRefreshIcon(), func() {
-		ui.LoadPending(true)
-		ui.RefreshTodayScore()
+		ui.NeedSettings("Reading your commits from GitHub", "", []shell.Setting{shell.ReposSetting}, func() {
+			ui.LoadPending(true)
+			ui.RefreshTodayScore()
+		}, nil)
 	})
 	mail := widget.NewButtonWithIcon("Export week", theme.MailComposeIcon(), func() {
-		days := shell.WeekDates(backend.OrDefault(ui.WeekStart, backend.WeekStartOf(shell.Today())))
-		byDay, state := shell.Hooks.WeekWorklogs(ui, days)
-		shell.Hooks.ExportWeekForEmail(ui, days, byDay, state)
+		ui.NeedSettings("Exporting a week", "", []shell.Setting{shell.ProjectBoardsSetting}, func() {
+			days := shell.WeekDates(backend.OrDefault(ui.WeekStart, backend.WeekStartOf(shell.Today())))
+			byDay, state := shell.Hooks.WeekWorklogs(ui, days)
+			shell.Hooks.ExportWeekForEmail(ui, days, byDay, state)
+		}, nil)
 	})
 
 	// Same checkbox as Log Work, on the tab the week is read from. Display only,

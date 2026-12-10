@@ -50,8 +50,10 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// the line at the foot scoring today against the project — and that line
 	// reads the Status cache. Refreshing only the commits left it stale.
 	fetchBtn.OnTapped = func() {
-		ui.LoadPending(true)
-		ui.RefreshTodayScore()
+		ui.NeedSettings("Reading your commits from GitHub", "", []shell.Setting{shell.ReposSetting}, func() {
+			ui.LoadPending(true)
+			ui.RefreshTodayScore()
+		}, nil)
 	}
 
 	// -- manual panes --
@@ -74,7 +76,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// The popup's remarks box, with its live count and, from remarkCap up, its
 	// Separate worklog remarks tick. Here the boxes grow with what is typed, a
 	// row at a time, instead of scrolling inside a box of four.
-	mText := CommitTextEditor("", "")
+	mText := commitTextEditor(ui, "", "")
 	mText.Summarize = aiRemarks(ui)
 	mText.desc.SetPlaceHolder("- one bullet per thing done; this becomes the worklog remarks")
 	mText.growWithText(4, func() { shell.Relayout(ui.LogBody) })
@@ -130,18 +132,12 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	codeReviewRow := bulk.View
 	codeReviewRow.Hide()
 
-	// "Independent": an issue that does not exist yet.
-	repoPick := ui.NewRepoPicker()
-	mTitle := widget.NewEntry()
-	mTitle.SetPlaceHolder("Title for the new issue")
-	indepRow := container.NewVBox(
-		container.New(widgets.NewRatioRow(0.5, 0.5),
-			shell.Labeled("Parent repo", repoPick.Widget()),
-			shell.Labeled("New issue title", mTitle)),
-		widget.NewLabelWithStyle(
-			"The issue is created on the first push, not now — nothing reaches GitHub until you push.",
-			fyne.TextAlignLeading, fyne.TextStyle{Italic: true}),
-	)
+	independent := newIndependentSheet(ui, func() { shell.Relayout(ui.LogBody) }, func(total int) {
+		if kind == backend.KindIndependent {
+			mMin.SetText(strconv.Itoa(total))
+		}
+	}, mMsg.SetText)
+	indepRow := independent.view
 	indepRow.Hide()
 
 	// The Worklog's own title, for the kinds that file a Worklog sub-issue.
@@ -149,8 +145,6 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		func() string { return kind },
 		func() string {
 			switch kind {
-			case backend.KindIndependent:
-				return strings.TrimSpace(mTitle.Text)
 			case backend.KindCodeReview:
 				if ref, ok := review.chosen(); ok {
 					return review.titles[ref]
@@ -173,8 +167,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	descRow := shell.Labeled("Meeting title", mDesc)
 	descRow.Hide()
 
-	// autoDescFor is the generated title non-meeting entries wear. Code Review
-	// names its daily issue; Worklog and Independent keep the normal worklog title.
+	// autoDescFor is the generated title for Worklog and review entries.
 	autoDescFor := func(k, iso string) string {
 		if k == backend.KindBulkReview {
 			return backend.BulkReviewName(ui.Cfg, iso)
@@ -218,11 +211,9 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			mMsg.SetText("Pick a date.")
 			return
 		}
-		// Description is the visible textarea for a meeting; for Worklog, Code
-		// Review and Independent the field is hidden and the auto-title is
-		// written in.
+		// Worklog and review entries have a generated description.
 		desc := strings.TrimSpace(mDesc.Text)
-		if kind == backend.KindOther || kind == backend.KindCodeReview || kind == backend.KindBulkReview || kind == backend.KindIndependent {
+		if kind == backend.KindOther || kind == backend.KindCodeReview || kind == backend.KindBulkReview {
 			desc = autoDescFor(kind, date)
 		}
 		var remarksText, issueBody string
@@ -250,7 +241,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			// Owner input from.
 			"owner": strings.TrimSpace(ui.Cfg.WorklogOwner),
 		}
-		if kind == backend.KindOther || kind == backend.KindCodeReview || kind == backend.KindIndependent {
+		if kind == backend.KindOther || kind == backend.KindCodeReview {
 			row["worklog_title"] = mWorklogTitle.Text()
 		}
 		switch kind {
@@ -284,15 +275,6 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			// The daily issue is found or created on the first push, matching
 			// the meeting flow and keeping GitHub untouched for drafts.
 			row["mode"] = "issue"
-		case backend.KindIndependent:
-			repo := repoPick.Value()
-			title := strings.TrimSpace(mTitle.Text)
-			if repo == "" || title == "" {
-				mMsg.SetText("Pick a repo and give the new issue a title.")
-				return
-			}
-			row["parent_repo"], row["parent_title"] = repo, title
-			row["mode"] = mModeVal()
 		}
 		made, err := ui.Store.AppendRows([]backend.Row{row})
 		if err != nil {
@@ -306,7 +288,6 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			mRecording.SetText("")
 			mMin.SetText("")
 			mText.clear()
-			mTitle.SetText("")
 			mWorklogTitle.entry.SetText("")
 			mIssue.SetText("")
 			review.Reset()
@@ -332,16 +313,26 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			return
 		}
 
+		if backend.RowIsBulkCodeReview(saved) {
+			mMsg.SetText("")
+			resetForm()
+			pushRow(ui, saved, ui.NewPopupSequence(), func() { DrawRecent(ui); DrawWeekStrip(ui) }, nil)
+			return
+		}
 		mMsg.SetText("Pushing…")
-		pushSavedEntry(ui, saved, func(updated backend.Row, res backend.PushResult, plans []backend.PullRequestPlan, perr error) {
+		popup := ui.NewPopupSequence()
+		pushSavedEntry(ui, saved, popup, func(updated backend.Row, res backend.PushResult, plans []backend.PullRequestPlan, perr error) {
 			saved = updated
-			if perr == errReviewPushCancelled {
-				mMsg.SetText("Saved as draft — code reviews were not combined.")
-				resetForm()
-				return
+			if perr != nil {
+				popup.Close()
 			}
 			if perr == errPushOrderCancelled {
 				mMsg.SetText("Saved as draft — not pushed: an earlier entry on this issue goes first.")
+				resetForm()
+				return
+			}
+			if perr == errSettingsNeeded {
+				mMsg.SetText("Saved as draft — not pushed: fill in Settings, then push it from the entry below.")
 				resetForm()
 				return
 			}
@@ -355,7 +346,8 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			ui.RefreshAfterPush(saved["date"])
 			mMsg.SetText(strings.ReplaceAll(summary, "\n\n", "  |  "))
 			resetForm()
-			offerPlans(ui, newPullRequests(plans))
+			// The push's progress turns into the pull request offer, or closes.
+			offerPlans(ui, popup, newPullRequests(plans))
 		})
 	}
 
@@ -404,6 +396,28 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		})
 	}
 	mSave := func(push bool) {
+		if kind == backend.KindIndependent {
+			drafts, err := independent.drafts(mDate.ISO())
+			if err != nil {
+				mMsg.SetText(err.Error())
+				return
+			}
+			rows, err := ui.Store.AppendIndependentBatch(drafts)
+			if err != nil {
+				ui.Errf(err)
+				return
+			}
+			independent.reset()
+			DrawRecent(ui)
+			DrawWeekStrip(ui)
+			if push {
+				pushIndependentRows(ui, rows, mMsg.SetText)
+			} else {
+				mMsg.SetText(fmt.Sprintf("Saved %d worklog drafts.", len(rows)))
+				ui.ShowDraftSavedInfo()
+			}
+			return
+		}
 		if kind == backend.KindOther {
 			saveWorklog(push)
 			return
@@ -462,7 +476,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		if formReflow != nil {
 			kindForm.Snapshot() // the form as it was, to slide out of the way
 		}
-		wasBulkReview := kind == backend.KindBulkReview
+		wasSheet := kind == backend.KindBulkReview || kind == backend.KindIndependent
 		kind = map[string]string{
 			"Commits": backend.KindCommit, "Meeting": backend.KindMeeting,
 			"Code Review": backend.KindCodeReview,
@@ -503,20 +517,24 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		shell.ShowIf(descRow, kind == backend.KindMeeting)
 		shell.ShowIf(recordingRow, kind == backend.KindMeeting)
 		// The ratio layout hands the hidden Minutes share back to Date.
-		shell.ShowIf(minutesField, kind != backend.KindBulkReview)
+		shell.ShowIf(minutesField, kind != backend.KindBulkReview && kind != backend.KindIndependent)
 		shell.ShowIf(otherRow, kind == backend.KindOther)
 		shell.ShowIf(singleReviewRow, kind == backend.KindCodeReview)
 		shell.ShowIf(codeReviewRow, kind == backend.KindBulkReview)
 		shell.ShowIf(indepRow, kind == backend.KindIndependent)
-		shell.ShowIf(worklogTitleRow, kind == backend.KindOther || kind == backend.KindCodeReview || kind == backend.KindIndependent)
+		shell.ShowIf(worklogTitleRow, kind == backend.KindOther || kind == backend.KindCodeReview)
 		mWorklogTitle.setKind(kind)
-		shell.ShowIf(remarksRow, kind != backend.KindBulkReview)
-		if kind == backend.KindBulkReview {
+		shell.ShowIf(remarksRow, kind != backend.KindBulkReview && kind != backend.KindIndependent)
+		switch kind {
+		case backend.KindBulkReview:
 			mMin.Disable()
 			bulk.updateTotal()
-		} else {
+		case backend.KindIndependent:
+			mMin.Disable()
+			independent.updateTotal()
+		default:
 			mMin.Enable()
-			if wasBulkReview {
+			if wasSheet {
 				mMin.SetText("")
 			}
 		}
@@ -525,7 +543,9 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			mMsg.SetText("Creates a meeting issue with your title, notes and recording link.")
 		case backend.KindBulkReview:
 			mMsg.SetText(bulkReviewFilingHint(backend.OrDefault(mDate.ISO(), shell.Today())))
-		case backend.KindCodeReview, backend.KindOther, backend.KindIndependent:
+		case backend.KindIndependent:
+			mMsg.SetText("Each worklog in this batch goes under one parent task.")
+		case backend.KindCodeReview, backend.KindOther:
 			mMsg.SetText("Sub-issue title: " + autoDescFor(kind, backend.OrDefault(mDate.ISO(), shell.Today())) + ".")
 		default:
 			mMsg.SetText("")
@@ -555,7 +575,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			mMsg.SetText("Creates a meeting issue with your title, notes and recording link.")
 		case backend.KindBulkReview:
 			mMsg.SetText(bulkReviewFilingHint(backend.OrDefault(iso, shell.Today())))
-		case backend.KindCodeReview, backend.KindOther, backend.KindIndependent:
+		case backend.KindCodeReview, backend.KindOther:
 			mMsg.SetText("Sub-issue title: " + autoDescFor(kind, backend.OrDefault(iso, shell.Today())) + ".")
 		}
 	}
@@ -1202,10 +1222,8 @@ func ShortIssueLabel(info backend.IssueInfo, ref string) string {
 func OpenGroupEditor(ui *shell.UI, g backend.Group) {
 	var closeEditor func()
 	form := GroupEditor(ui, g,
-		// The list behind updates as soon as the row is written…
+		// The list behind updates as soon as the row is written.
 		func(logged []backend.Commit) { DropLoggedCommits(ui, g, logged) },
-		// …but the popup only closes once there is no result left to read, so
-		// a push error or its URL is never hidden before it is seen.
 		func() {
 			if closeEditor != nil {
 				closeEditor()
@@ -1346,9 +1364,9 @@ func (t *commitText) Split() bool { return t.Separate.Checked }
 // body is empty unless split, which keeps the two as one text on the row.
 func (t *commitText) Values() (remarks, body string) {
 	if !t.Split() {
-		return strings.TrimSpace(t.desc.Text), ""
+		return backend.TrimRemarks(t.desc.Text), ""
 	}
-	return strings.TrimSpace(t.Remarks.Text), strings.TrimSpace(t.desc.Text)
+	return backend.TrimRemarks(t.Remarks.Text), backend.TrimRemarks(t.desc.Text)
 }
 
 // Check returns why the text cannot be saved, or "" when it can. Remarks past
@@ -1409,26 +1427,28 @@ func (t *commitText) clear() {
 	t.Remarks.SetText("")
 }
 
-func CommitTextEditor(remarks, body string) *commitText {
+func CommitTextEditor(remarks, body string) *commitText { return commitTextEditor(nil, remarks, body) }
+
+func commitTextEditor(ui *shell.UI, remarks, body string) *commitText {
 	t := &commitText{}
-	descE := widget.NewMultiLineEntry()
+	descE := newRemarkEntry(ui)
 	descE.SetMinRowsVisible(6)
 	descE.Wrapping = fyne.TextWrapWord
-	remE := widget.NewMultiLineEntry()
+	remE := newRemarkEntry(ui)
 	remE.SetMinRowsVisible(6)
 	remE.Wrapping = fyne.TextWrapWord
-	t.desc, t.Remarks = descE, remE
+	t.desc, t.Remarks = &descE.Entry, &remE.Entry
 
 	descCaption := widget.NewLabel("Worklog remarks")
 	descCount := widget.NewLabel("")
 	remCount := widget.NewLabel("")
 	remPane := container.NewBorder(
 		container.NewHBox(widget.NewLabel("Worklog remarks"), remCount),
-		nil, nil, nil, remE)
+		nil, nil, nil)
 	t.Separate = widget.NewCheck("Separate worklog remarks", nil)
 	separateSlot := container.NewStack()
 	descHead := container.NewHBox(descCaption, descCount, separateSlot)
-	descPane := container.NewBorder(descHead, nil, nil, nil, descE)
+	descPane := container.NewBorder(descHead, nil, nil, nil)
 	host := newCommitTextPane(descPane, remPane)
 	initializing := true
 
@@ -1471,6 +1491,8 @@ func CommitTextEditor(remarks, body string) *commitText {
 	separateSlot.Add(shell.GoldTickChoice(t.Separate))
 	descE.OnChanged = func(string) { update() }
 	remE.OnChanged = func(string) { update() }
+	descPane.Add(markdownField(descE, nil))
+	remPane.Add(markdownField(remE, nil))
 	if strings.TrimSpace(body) != "" {
 		descE.SetText(body)
 		remE.SetText(remarks)
@@ -1486,8 +1508,7 @@ func CommitTextEditor(remarks, body string) *commitText {
 }
 
 // resolveForPush fills in the issue a row goes to, for the kinds whose issue is
-// only decided when it is pushed: a meeting's day issue, and the parent an
-// independent entry needs created.
+// only decided when it is pushed, such as an independent worklog's issue.
 //
 // The row is patched on disk before the push runs, so a push that then fails
 // does not create the same issue twice on the retry — the second attempt sees
@@ -1495,7 +1516,15 @@ func CommitTextEditor(remarks, body string) *commitText {
 //
 // Runs off the UI thread, so it must not touch widgets.
 func resolveForPush(ui *shell.UI, r backend.Row) (backend.Row, error) {
-	patch, err := backend.EnsureIssueRef(ui.Cfg, r)
+	var patch backend.Row
+	var err error
+	if r["independent_batch"] != "" {
+		independentParentMu.Lock()
+		defer independentParentMu.Unlock()
+		patch, err = independentParentPatch(ui, r)
+	} else {
+		patch, err = backend.EnsureIssueRef(ui.Cfg, r)
+	}
 	if err != nil {
 		return r, err
 	}
@@ -1538,6 +1567,8 @@ func applyPushResult(ui *shell.UI, id string, res backend.PushResult) (string, b
 	}
 	if err := ui.Store.UpdateRow(id, patch); err != nil {
 		ui.Errf(err)
+	} else if res.Complete() {
+		tellPushed(ui, id)
 	}
 	summary := "Pushed: " + res.URL
 	if len(res.FieldsSet) > 0 {
@@ -1553,6 +1584,24 @@ func applyPushResult(ui *shell.UI, id string, res backend.PushResult) (string, b
 	return summary, res.Complete()
 }
 
+// tellPushed tells Discord's push post of the row id, just pushed in full,
+// read back as it was saved.
+func tellPushed(ui *shell.UI, id string) {
+	if shell.Hooks.EntryPushed == nil {
+		return
+	}
+	rows, err := ui.Store.ReadRows()
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		if r["id"] == id {
+			shell.Hooks.EntryPushed(ui, r, RowTitle(ui, r))
+			return
+		}
+	}
+}
+
 // openRowEditor opens a saved row in the same popup shell as a pending group,
 // so an entry can be corrected before it is pushed — or after, if the wrong
 // minutes went up.
@@ -1566,9 +1615,6 @@ func openRowEditor(ui *shell.UI, r backend.Row, refresh func()) {
 	// The popup is named after the issue; its date, issue and commits are
 	// on the line under the heading.
 	heading := RowTitle(ui, r)
-	if r["type"] == backend.KindIndependent && strings.TrimSpace(r["parent_title"]) != "" {
-		heading = strings.TrimSpace(r["parent_title"])
-	}
 	if strings.TrimSpace(heading) == "" {
 		heading = r["date"]
 	}
@@ -1598,6 +1644,7 @@ func commitLine(date string) string {
 // and the commits stay accounted for.
 func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) editorForm {
 	isIndependent := r["type"] == backend.KindIndependent
+	isIndependentBatch := isIndependent && r["independent_batch"] != ""
 	isSupport := backend.RowIsSupportSlate(r)
 	createsOwnIssue := backend.RowCreatesOwnIssue(r)
 	refs := backend.RowCommitRefs(r)
@@ -1636,9 +1683,17 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	parentRepoE := widget.NewEntry()
 	parentRepoE.SetText(r["parent_repo"])
 	parentRepoE.SetPlaceHolder("exampleorg/repository")
+	if r["issue"] != "" || isIndependentBatch {
+		parentRepoE.Disable()
+	}
 	parentTitleE := widget.NewEntry()
 	parentTitleE.SetText(r["parent_title"])
 	parentTitleE.SetPlaceHolder("Title for the standalone task")
+	if isIndependentBatch {
+		parentTitleE.Disable()
+	}
+	independentPrefix := widget.NewCheck(independentPrefixLabel, nil)
+	independentPrefix.SetChecked(r["independent_ad_hoc"] == "1")
 	descE := widget.NewEntry()
 	initialTitle := RowTitle(ui, r)
 	descE.SetText(initialTitle)
@@ -1650,7 +1705,7 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	// Older rows carry their work in description with no remarks yet. Seed
 	// from that original text, independently of the issue title shown above.
 	// Every kind can keep a full issue body separate from capped remarks.
-	text := CommitTextEditor(backend.OrDefault(r["remarks"], r["description"]), r["issue_body"])
+	text := commitTextEditor(ui, backend.OrDefault(r["remarks"], r["description"]), r["issue_body"])
 	// A bulk review is edited on the same sheet as the Bulk Review form: a
 	// row per PR with its minutes and points, which also sets the minutes.
 	var sheet *bulkSheet
@@ -1668,25 +1723,18 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		}
 	}
 	text.Summarize = aiRemarks(ui)
-	// Meetings and bulk reviews are titled by their day; the rest take a
-	// Worklog title of their own.
-	hasWorklogTitle := r["type"] != backend.KindMeeting && !backend.RowIsBulkCodeReview(r)
+	// Only entries filed under a parent get a separate Worklog title.
+	hasWorklogTitle := !createsOwnIssue || isIndependentBatch
 	titleF := newWorklogTitleField(ui, r["worklog_title"],
 		func() string { return r["type"] },
-		func() string { return strings.TrimSpace(descE.Text) },
+		func() string {
+			if isIndependentBatch {
+				return parentTitleE.Text
+			}
+			return strings.TrimSpace(descE.Text)
+		},
 		func() string { return textForTitle(text) },
 		func(m string) { msg.SetText(m) })
-
-	modeVal := func() string {
-		if createsOwnIssue && !isIndependent {
-			return "issue"
-		}
-		// Re-pushing an old direct entry must retain its existing GitHub item.
-		if r["pushed_at"] != "" && r["mode"] == "issue" {
-			return "issue"
-		}
-		return "subissue"
-	}
 
 	// Pending commits picked to join this entry, written to it on save.
 	var added []JoinableCommit
@@ -1733,7 +1781,7 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			"description": strings.TrimSpace(descE.Text),
 			"issue":       issue,
 			"owner":       strings.TrimSpace(ownE.Text),
-			"remarks":     remarks, "issue_body": issueBody, "mode": modeVal(),
+			"remarks":     remarks, "issue_body": issueBody, "mode": backend.RowPushMode(r),
 		}
 		if hasWorklogTitle {
 			patch["worklog_title"] = titleF.Text()
@@ -1752,7 +1800,7 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		}
 		// A local title override must survive later GitHub title lookups. Old
 		// descriptions remain untouched until the user edits this field.
-		if r["type"] != backend.KindMeeting {
+		if r["type"] != backend.KindMeeting && !isIndependent {
 			if title := strings.TrimSpace(descE.Text); title != initialTitle {
 				patch["display_title"] = title
 			} else if issue != r["issue"] {
@@ -1766,6 +1814,24 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		if isIndependent {
 			patch["parent_repo"] = strings.TrimSpace(parentRepoE.Text)
 			patch["parent_title"] = strings.TrimSpace(parentTitleE.Text)
+			if issue == "" && r["mode"] == "issue" && !isIndependentBatch {
+				patch["mode"] = "issue" // an earlier attempt may have created the standalone issue
+			}
+			patch["independent_ad_hoc"] = ""
+			if independentPrefix.Checked {
+				patch["independent_ad_hoc"] = "1"
+			}
+			if isIndependentBatch {
+				patch["independent_number"] = r["independent_number"]
+				if titleF.Text() == "" || len(backend.IndependentWorklogTitle(ui.Cfg, patch)) > 256 {
+					msg.SetText("Enter a worklog title of 1 to 256 characters, including the prefix.")
+					return
+				}
+			}
+			if patch["parent_title"] != r["parent_title"] || patch["independent_ad_hoc"] != r["independent_ad_hoc"] {
+				patch["display_title"] = ""
+			}
+			patch["description"] = r["description"]
 		}
 		var joined []backend.Commit
 		for _, j := range added {
@@ -1815,37 +1881,11 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		if body == "" {
 			body = r["description"]
 		}
-		if body == "" {
+		if body == "" && !isIndependent {
 			msg.SetText("Saved — nothing to push: remarks and description are both empty.")
 			return
 		}
-		msg.SetText("Pushing…")
-		pushSavedEntry(ui, r, func(updated backend.Row, res backend.PushResult, plans []backend.PullRequestPlan, perr error) {
-			r = updated
-			if perr == errReviewPushCancelled {
-				msg.SetText("Saved — code reviews were not combined.")
-				refresh()
-				return
-			}
-			if perr == errPushOrderCancelled {
-				msg.SetText("Saved — not pushed: an earlier entry on this issue goes first.")
-				refresh()
-				return
-			}
-			if perr != nil {
-				msg.SetText("Saved, but push failed: " + perr.Error() + " Retry from this popup or the entry's push button.")
-				refresh()
-				return
-			}
-			summary, complete := applyPushResult(ui, r["id"], res)
-			refresh()
-			ui.RefreshAfterPush(r["date"])
-			msg.SetText(strings.ReplaceAll(summary, "\n\n", "  |  "))
-			if complete && onFinished != nil {
-				onFinished()
-			}
-			offerPlans(ui, newPullRequests(plans))
-		})
+		pushRow(ui, r, ui.NewPopupSequence(), refresh, onFinished)
 	}
 
 	saveBtn := widget.NewButton("Save", func() { save(false) })
@@ -1929,7 +1969,7 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 
 	var fieldRow fyne.CanvasObject
 	if isIndependent {
-		fieldRow = container.NewVBox(
+		independentFields := container.NewVBox(
 			container.New(widgets.NewRatioRow(0.34, 0.33, 0.33),
 				labelledPicker("Worklog date", dateE),
 				shell.Labeled("Worklog owner", ownE),
@@ -1937,6 +1977,11 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			container.New(widgets.NewRatioRow(0.38, 0.62),
 				shell.Labeled("Repository", parentRepoE),
 				shell.Labeled("Standalone issue title", parentTitleE)))
+		independentFields.Add(shell.GoldTickChoice(independentPrefix))
+		if isIndependentBatch {
+			independentFields.Add(titleF.View)
+		}
+		fieldRow = independentFields
 	} else if isSupport {
 		fieldRow = container.New(widgets.NewRatioRow(0.34, 0.33, 0.33),
 			shell.Labeled("Worklog date", widget.NewLabel(r["date"])),
@@ -1979,11 +2024,13 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	if addField != nil {
 		top = append(top, addField)
 	}
+	top = append(top, fields)
+	if !isIndependent {
+		top = append(top, descriptionField)
+	}
 	return editorForm{
-		date: dateE,
-		Body: container.NewVBox(append(top,
-			fields,
-			descriptionField)...),
+		date:    dateE,
+		Body:    container.NewVBox(top...),
 		remarks: remPane,
 		actions: actions,
 		msg:     msg,
@@ -2037,7 +2084,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 	dateE.FollowIssue(issE)
 
 	msg := newEditorStatus()
-	text := CommitTextEditor(g.Remarks, "")
+	text := commitTextEditor(ui, g.Remarks, "")
 	text.Summarize = aiRemarks(ui)
 	remE := text.desc
 	titleF := newWorklogTitleField(ui, "",
@@ -2062,7 +2109,6 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 	}
 	modeVal := func() string { return "subissue" }
 
-	var pushLogged func(backend.Row)
 	doSave := func(push bool) {
 		picked := pickedCommits()
 		if len(picked) == 0 {
@@ -2139,63 +2185,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 			}
 			return
 		}
-		confirmPushOrder(ui, row, func() { pushLogged(row) }, func() {
-			msg.SetText("Saved locally — not pushed: an earlier entry on this issue goes first.")
-			DrawRecent(ui)
-		})
-	}
-	// pushLogged sends the entry doSave has just saved.
-	pushLogged = func(row backend.Row) {
-		mins := row.Minutes()
-		msg.SetText("Pushing…")
-		pushProgress, stop := ui.PushSpinner("Pushing to GitHub…")
-		var res backend.PushResult
-		var perr error
-		// The Worklog and its commits' references share this one progress bar.
-		var finished []backend.RewriteBatch
-		ui.Async(func() error {
-			row = ui.Store.CheckRowMerged(row)
-			res, perr = backend.PushEntry(ui.Cfg, row["issue"], row["date"], row["owner"], mins,
-				row["remarks"], backend.WorklogIssueBody(row, row["remarks"]), row["mode"], row["issue_url"],
-				backend.SubTitleBaseFor(ui.Cfg, row), scaledProgress(pushProgress, pushShare(row)))
-			if perr == nil {
-				finished = refsAfterPush(ui, row, &res, pushProgress)
-			}
-			return nil // handle push error inline so the saved row is not lost
-		}, func() {
-			stop()
-			if perr != nil {
-				msg.SetText("Saved locally, but push failed: " + perr.Error() + " Use the push button on the entry to retry.")
-				DrawRecent(ui)
-				return
-			}
-			// Only a clean push marks the row done; otherwise it stays
-			// retryable from Recent entries.
-			patch := backend.Row{"issue_url": res.URL, "item_id": res.ItemID}
-			if res.Complete() {
-				patch["pushed_at"] = time.Now().Format("2006-01-02T15:04:05")
-			}
-			_ = ui.Store.UpdateRow(row["id"], patch)
-			ui.RefreshAfterPush(row["date"])
-			note := "Pushed: " + res.URL
-			if len(res.FieldsSet) > 0 {
-				note += "  |  Set: " + strings.Join(res.FieldsSet, ", ")
-			}
-			if len(res.Notes) > 0 {
-				note += "  |  " + strings.Join(res.Notes, " · ")
-			}
-			if !res.Complete() {
-				note += "  |  NOT FINISHED: " + strings.Join(res.Problems, " · ") +
-					"  |  Retry from Recent entries."
-			}
-			msg.SetText(note)
-			DrawRecent(ui)
-			if res.Complete() && onFinished != nil {
-				onFinished()
-			}
-			ui.RefreshLoggedShas()
-			offerPullRequests(ui, finished)
-		})
+		pushRow(ui, row, ui.NewPopupSequence(), func() { DrawRecent(ui) }, onFinished)
 	}
 
 	saveBtn := widget.NewButton("Save only", func() { doSave(false) })

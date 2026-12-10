@@ -107,7 +107,10 @@ type KanbanUI struct {
 	CalendarActive             bool
 	ProjectOff                 map[string]bool
 	SourceVersion              int
-	CalendarSprint             string
+	// CalendarSprint is the Sprint Calendar's chosen sprint. It holds while
+	// the app is open, across tabs and redraws, and is never saved: each run
+	// opens on the running sprint.
+	CalendarSprint string
 	// requested is the sprints EnsureSelectionLoaded has asked for since the
 	// last full load.
 	requested map[string]bool

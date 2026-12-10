@@ -755,7 +755,7 @@ func TestTheFilterCarriesToTheReport(t *testing.T) {
 	if !contains(got, "exampleorg") {
 		t.Fatalf("the hidden org must stay in the split: %v", got)
 	}
-	if !contains(got, "1h · 33%") {
+	if !contains(got, "1h (33%)") {
 		t.Fatalf("the visible org keeps its share of the whole period: %v", got)
 	}
 }

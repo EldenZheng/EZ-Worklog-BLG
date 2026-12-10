@@ -141,7 +141,7 @@ func (ui *UI) ShowWeekendSlatePopup() {
 	d = dialog.NewCustomWithoutButtons(ui.PopupTitle("Weekend support slate"), content, ui.Win)
 	d.Resize(ui.PopupSizeFor(s.View))
 	ShowDialog(d, ui.Win)
-	s.Arrive(popupOpenTime) // the days come in once the popup has risen
+	s.Arrive(popupOpenTime) // the days come in once the popup has expanded
 }
 
 // Arrive brings the days in again after delay, for a tab that has just been

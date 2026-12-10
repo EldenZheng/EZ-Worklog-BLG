@@ -6,6 +6,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/menus/status"
 	"worklog/internal/shared/backend"
@@ -32,7 +33,7 @@ func TestStatusDayBubblesFold(t *testing.T) {
 		URL:         "https://github.com/exampleorg/sample-intranet/issues/901",
 		ParentTitle: "EXPORT FIXES",
 		ParentURL:   "https://github.com/exampleorg/sample-intranet/issues/43",
-		Remarks:     "Fixed the export header",
+		Remarks:     "Fixed the **export header**\n\n![screenshot](https://github.com/user-attachments/assets/example)\n\n<img src=\"second.png\" />",
 	}}
 	ui.ProjLoaded[key] = true
 	ui.SelDay = "2026-09-08"
@@ -60,6 +61,11 @@ func TestStatusDayBubblesFold(t *testing.T) {
 	if fold.Open() || fold.Visible() {
 		t.Fatal("the bubble should start folded")
 	}
+	walk(fold.Content, func(o fyne.CanvasObject) {
+		if _, ok := o.(*widget.RichText); ok {
+			t.Fatal("collapsed worklogs must defer the Markdown view")
+		}
+	})
 	if !contains(labels(head), "60 min") {
 		t.Fatalf("the heading should keep the minutes in view: %v", labels(head))
 	}
@@ -71,6 +77,29 @@ func TestStatusDayBubblesFold(t *testing.T) {
 	head.Tapped(&fyne.PointEvent{})
 	if !fold.Open() || !fold.Visible() {
 		t.Fatal("a tap on the heading should open the bubble")
+	}
+	styled := false
+	imageLinks := 0
+	walk(fold.Content, func(o fyne.CanvasObject) {
+		if remarks, ok := o.(*widget.RichText); ok {
+			for _, segment := range remarks.Segments {
+				if link, ok := segment.(*widget.HyperlinkSegment); ok && link.URL.String() == ui.ProjItems[key][0].URL && link.Text == "View attached image on GitHub" {
+					imageLinks++
+				}
+				if segment.Textual() == "Image screenshot" {
+					t.Fatal("Status created an image preview")
+				}
+				if text, ok := segment.(*widget.TextSegment); ok && text.Text == "export header" && text.Style.TextStyle.Bold {
+					styled = true
+				}
+			}
+		}
+	})
+	if imageLinks != 1 {
+		t.Fatalf("expected one GitHub image indicator, got %d", imageLinks)
+	}
+	if !styled {
+		t.Fatal("expanded day bubble must render Markdown emphasis")
 	}
 
 	status.DrawDayPanel(ui)

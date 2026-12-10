@@ -190,7 +190,7 @@ type pillTabs struct {
 	// hover is the gold pill travelling over the tabs.
 	hover *tabHover
 	// looks are the tabs' surfaces, painted behind them in back; nil for the
-	// gear. tapAt is where the last click on tab tapTab landed.
+	// bell and the gear. tapAt is where the last click on tab tapTab landed.
 	looks  []*tabLook
 	back   *fyne.Container
 	tapTab int
@@ -239,6 +239,13 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 				badgeHover(on)
 				t.hover.over(gear, on && !t.badge.shown)
 			}
+		} else if item.Text == NotificationsTabName {
+			// The bell is an icon like the gear, with the bar's travelling
+			// hover, and no update badge.
+			bell := newGearButton(item.Icon, func() { t.SelectIndex(i) })
+			bell.hover = func(on bool) { t.hover.over(bell, on) }
+			button = &bell.Button
+			view = bell
 		} else {
 			tab := newTabButton(item.Text, item.Icon, func() { t.SelectIndex(i) })
 			tab.hover = func(on bool) { t.hover.over(tab, on) }
@@ -247,7 +254,7 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 			view = tab
 		}
 		var look *tabLook
-		if item.Text != SettingsTabName {
+		if !iconTab(item.Text) {
 			look = newTabLook(view, pill)
 		}
 		t.looks = append(t.looks, look)
@@ -259,6 +266,8 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 		t.styleButton(i)
 		if item.Text == SettingsTabName {
 			settings = container.NewCenter(t.badge)
+		} else if item.Text == NotificationsTabName {
+			right.Add(container.NewCenter(view))
 		} else {
 			if item.Text == KanbanTabName || item.Text == PlannerTabName || item.Text == ProjectsTabName {
 				right.Add(look.over)
@@ -307,9 +316,20 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 	return t
 }
 
+// iconTab says the tab called name is an icon at the right of the bar (the
+// bell, the gear) rather than a pill.
+func iconTab(name string) bool { return name == SettingsTabName || name == NotificationsTabName }
+
 func (t *pillTabs) styleButton(index int) {
 	button := t.Buttons[index]
-	if t.Items[index].Text == SettingsTabName {
+	if t.Items[index].Text == NotificationsTabName {
+		button.Importance = widget.LowImportance
+		name := theme.ColorNameForeground
+		if index == t.current {
+			name = theme.ColorNamePrimary
+		}
+		button.SetIcon(theme.NewColoredResource(t.Items[index].Icon, name))
+	} else if t.Items[index].Text == SettingsTabName {
 		button.Importance = widget.LowImportance
 		name := theme.ColorNameForeground
 		if index == t.current {

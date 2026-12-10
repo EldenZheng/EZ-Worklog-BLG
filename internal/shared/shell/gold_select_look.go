@@ -16,13 +16,18 @@ import (
 
 const dropdownCorner = float32(8)
 
-// DropdownFrame is the gold outline and inset shared by option menus.
-func DropdownFrame(content fyne.CanvasObject) fyne.CanvasObject {
+// DropdownReveal is an option menu's content in its gold outline, inset from
+// it, uncovered from the top as the menu unfolds. The outline is the reveal's
+// frame, drawn round the part that shows, so it follows the menu's edge as it
+// unfolds and folds instead of appearing whole at the end.
+func DropdownReveal(content fyne.CanvasObject) *Reveal {
 	bg := canvas.NewRectangle(theme.Color(theme.ColorNameOverlayBackground))
 	bg.CornerRadius = dropdownCorner + theme.Padding()
 	bg.StrokeColor, bg.StrokeWidth = widgets.WithAlpha(widgets.LogoGold, .85), 1.2
 	pad := 2 * theme.Padding()
-	return container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(pad, pad, pad, pad), NoScrollShadow(content)))
+	r := NewReveal(container.New(layout.NewCustomPaddedLayout(pad, pad, pad, pad), NoScrollShadow(content)))
+	r.Frame, r.Inset = bg, pad
+	return r
 }
 
 func (s *GoldSelect) MouseIn(e *desktop.MouseEvent) {

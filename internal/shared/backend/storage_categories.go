@@ -33,6 +33,7 @@ const (
 	StorageProjectHistory StorageKind = "project-history"
 	StoragePlans          StorageKind = "plans"
 	StorageIssueCache     StorageKind = "issue-cache"
+	StorageImages         StorageKind = "images"
 	StorageSupport        StorageKind = "support"
 	StorageExports        StorageKind = "exports"
 	StorageHistory        StorageKind = "history"
@@ -190,6 +191,7 @@ func storageCategories(cfg Config, dir string, dataBytes, archiveBytes int64) ([
 		{Kind: StorageProjectHistory, Name: "Project report history", Unit: "weekly snapshots", CanClear: true, Consequence: "Deletes locally recorded weekly project figures. They are not included in the worklog backup and cannot be rebuilt from GitHub. Project names, issue lists and exclusions stay. Future refreshes record new history."},
 		{Kind: StoragePlans, Name: "Sprint plans", Unit: "tasks", CanClear: true, Consequence: "Deletes local scheduled blocks, estimates, notes and task completion flags. GitHub issues and board filters stay."},
 		{Kind: StorageIssueCache, Name: "Issue lookup cache", Unit: "lookups", CanClear: true, Consequence: "Forgets cached pull-request-to-issue links. The app will look them up again when needed."},
+		{Kind: StorageImages, Name: "Worklog images", Unit: "images"},
 		{Kind: StorageSupport, Name: "Support placeholders", Unit: "weeks", CanClear: true, Consequence: "Clears the saved weekday-support placeholders. Already logged support work stays."},
 		{Kind: StorageExports, Name: "Saved exports", Unit: "files", CanClear: true, Consequence: "Deletes files in the app's exports folder. The source records and history backup stay."},
 		{Kind: StorageHistory, Name: "GitHub history backup", Unit: "files", CanClear: true, Consequence: "Deletes this owner's local GitHub history backup. Historical reports will need GitHub again. Drafts, settings and GitHub records stay."},
@@ -295,6 +297,33 @@ func storageCategories(cfg Config, dir string, dataBytes, archiveBytes int64) ([
 			return nil, 0, err
 		}
 		byKind[StorageSupport].Count = len(weeks)
+	}
+	// PNG originals and cached GitHub images are the stored image payloads.
+	// Upload receipts remain part of settings and other data.
+	attachments := filepath.Join(dir, "attachments")
+	err = filepath.WalkDir(attachments, func(path string, entry fs.DirEntry, err error) error {
+		if os.IsNotExist(err) && path == attachments {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(entry.Name())) {
+		case ".png", ".image":
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			byKind[StorageImages].Count++
+			byKind[StorageImages].Bytes += info.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 	files, exportBytes, err := storageExportFiles(dir, HistoryArchivePath(cfg))
 	if err != nil {

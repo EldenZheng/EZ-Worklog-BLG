@@ -48,7 +48,6 @@ func TestManualFormSplitsLongRemarks(t *testing.T) {
 			entryByPlaceholder(tab, "Meeting title (e.g. Sprint planning)").SetText("Standup")
 		}},
 		{"Code Review", backend.KindCodeReview, nil},
-		{"Independent", backend.KindIndependent, nil},
 	} {
 		t.Run(tc.pick, func(t *testing.T) {
 			kinds.SetSelected(tc.pick)
@@ -191,11 +190,11 @@ func TestSavedBulkReviewEditsOnTheSheet(t *testing.T) {
 	if !contains(labels(form), "Total: 25 min") {
 		t.Fatalf("total missing: %v", labels(form))
 	}
-	notes[1].SetText("- Checked the paging\n- Approved, no blocking issues")
+	notes[1].SetText("**Checked** the paging\n- `Approved`, no blocking issues")
 	tapButton(t, form, "Save")
 	rows, _ := ui.Store.ReadRows()
 	if rows[0]["remarks"] != "https://github.com/o/r/pull/1 (10m)\nhttps://github.com/o/r/pull/2 (15m)" ||
-		!strings.HasSuffix(rows[0]["issue_body"], "(15m)\n- Checked the paging\n- Approved, no blocking issues") || rows[0]["minutes"] != "25" {
+		!strings.HasSuffix(rows[0]["issue_body"], "(15m)\n- **Checked** the paging\n- `Approved`, no blocking issues") || rows[0]["minutes"] != "25" {
 		t.Fatalf("saved = %q / %q / %q", rows[0]["remarks"], rows[0]["issue_body"], rows[0]["minutes"])
 	}
 }

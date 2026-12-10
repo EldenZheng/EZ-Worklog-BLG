@@ -21,6 +21,8 @@ import (
 type CardPress struct {
 	motion widgets.PressMotion
 	shot   *canvas.Image
+	// full is what the picture fills at full size, on the card.
+	full popupBounds
 	// card is the widget pressed; content, what it draws (hidden while the
 	// picture stands in for it).
 	card    fyne.CanvasObject
@@ -29,8 +31,7 @@ type CardPress struct {
 
 // NewCardPress is the press of card, which draws content.
 func NewCardPress(card fyne.CanvasObject, content func() fyne.CanvasObject) *CardPress {
-	p := &CardPress{card: card, content: content, shot: canvas.NewImageFromImage(nil)}
-	p.shot.FillMode = canvas.ImageFillStretch
+	p := &CardPress{card: card, content: content, shot: newPopupPicture(nil)}
 	p.shot.Hide()
 	return p
 }
@@ -43,7 +44,7 @@ type pressRenderer struct {
 
 func (r *pressRenderer) Layout(size fyne.Size) {
 	r.WidgetRenderer.Layout(size)
-	r.p.place(size)
+	r.p.place()
 }
 
 func (r *pressRenderer) Objects() []fyne.CanvasObject {
@@ -76,13 +77,19 @@ func (p *CardPress) picture() bool {
 	if c == nil {
 		return false
 	}
-	picture := captureArea(c, driver.AbsolutePositionForObject(p.card), p.card.Size())
-	if picture == nil {
+	at := popupBounds{driver.AbsolutePositionForObject(p.card), p.card.Size()}
+	if !whole(c, at.pos, at.size) {
 		return false // partly off screen: no press rather than a stretched one
 	}
-	_, radius := c.PixelCoordinateForPosition(fyne.NewPos(0, bubbleRadius))
-	clearCorners(picture, radius)
-	p.shot.Image = picture
+	picture := pictureFrom(c, c.Capture(), at, bubbleRadius)
+	if picture.image == nil {
+		return false
+	}
+	p.shot.Image = picture.image
+	p.full = popupBounds{picture.frame.pos.Subtract(at.pos), picture.frame.size}
+	// Sent to the graphics card once, which then scales it alone: scaled and
+	// rounded to whole pixels on every frame, the card's outline jerked.
+	p.shot.Refresh()
 	return true
 }
 
@@ -98,15 +105,16 @@ func (p *CardPress) paint() {
 		}
 		p.shot.Show()
 	}
-	p.place(p.card.Size())
-	p.shot.Refresh()
+	p.place()
+	repaint(fyne.CurrentApp().Driver().CanvasForObject(p.card), p.shot)
 }
 
-func (p *CardPress) place(size fyne.Size) {
+// place shrinks the picture about its centre.
+func (p *CardPress) place() {
 	s := p.motion.Scale()
-	shrunk := fyne.NewSize(size.Width*s, size.Height*s)
-	p.shot.Resize(shrunk)
-	p.shot.Move(fyne.NewPos((size.Width-shrunk.Width)/2, (size.Height-shrunk.Height)/2))
+	shrunk := fyne.NewSize(p.full.size.Width*s, p.full.size.Height*s)
+	resizeOnGPU(p.shot, shrunk)
+	p.shot.Move(p.full.pos.AddXY((p.full.size.Width-shrunk.Width)/2, (p.full.size.Height-shrunk.Height)/2))
 }
 
 func (p *CardPress) end() {

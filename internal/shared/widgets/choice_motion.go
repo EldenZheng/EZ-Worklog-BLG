@@ -21,6 +21,10 @@ type ChoiceFeedback struct {
 	Animation *fyne.Animation
 	tick      *TickMotion
 	pill      *HoverPill
+	// OnHover, when set, hears the pointer come and go in place of the
+	// check's own hover, for a column of checks that shares one sliding
+	// hover.
+	OnHover func(on bool)
 }
 
 // AnimatedTickChoice gives a single native check the Kanban filter's hover,
@@ -122,12 +126,21 @@ func (c *tickChoiceCatcher) Tapped(e *fyne.PointEvent) {
 }
 
 func (c *tickChoiceCatcher) MouseIn(*desktop.MouseEvent) {
-	if !c.f.Content.(*widget.Check).Disabled() {
-		c.f.pill.MoveTo(fyne.NewPos(0, 1), fyne.NewSize(c.Size().Width, max(0, c.Size().Height-2)), true)
+	if c.f.Content.(*widget.Check).Disabled() {
+		return
 	}
+	if c.f.OnHover != nil {
+		c.f.OnHover(true)
+		return
+	}
+	c.f.pill.MoveTo(fyne.NewPos(0, 1), fyne.NewSize(c.Size().Width, max(0, c.Size().Height-2)), true)
 }
 func (c *tickChoiceCatcher) MouseMoved(*desktop.MouseEvent) {}
 func (c *tickChoiceCatcher) MouseOut() {
+	if c.f.OnHover != nil {
+		c.f.OnHover(false)
+		return
+	}
 	c.f.pill.MoveTo(fyne.Position{}, fyne.Size{}, false)
 }
 func (c *tickChoiceCatcher) Cursor() desktop.Cursor { return desktop.PointerCursor }

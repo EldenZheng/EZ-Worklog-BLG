@@ -136,8 +136,6 @@ const (
 	// what they show changes: another week, another page of months, or all.
 	weekSlot   = "project-week"
 	reportSlot = "project-report"
-	// popupSettle holds a popup's bubbles back until it has risen into place.
-	popupSettle = 160 * time.Millisecond
 )
 
 // BuildProjectsTab builds the tab. The first project's issues are fetched
@@ -1695,7 +1693,7 @@ func (p *page) showNotedIssues(title, note string, groups ...issueGroup) {
 		total += len(g.Items)
 	}
 	p.ui.ReplayArrival(issuesSlot)
-	arrive := p.ui.Arrival(issuesSlot, title).After(popupSettle)
+	arrive := p.ui.Arrival(issuesSlot, title).Hold()
 	delays := shell.ArriveDelays(total)
 
 	rows := container.NewVBox()
@@ -1756,6 +1754,7 @@ func (p *page) showNotedIssues(title, note string, groups ...issueGroup) {
 	d = dialog.NewCustomWithoutButtons("", content, win)
 	d.Resize(p.ui.PopupSize())
 	shell.ShowDialog(d, win)
+	shell.WhenOpen(win.Canvas(), arrive.Release)
 }
 
 // export saves issues as a CSV in the exports folder and says where.

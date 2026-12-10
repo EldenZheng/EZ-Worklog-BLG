@@ -6,6 +6,7 @@ import (
 	"worklog/internal/menus/loglist"
 	"worklog/internal/menus/logwork"
 	"worklog/internal/menus/meeting"
+	"worklog/internal/menus/notifications"
 	"worklog/internal/menus/projects"
 	"worklog/internal/menus/report"
 	"worklog/internal/menus/sprintcalendar"
@@ -30,6 +31,7 @@ func WireHooks() {
 	shell.Hooks.OpenPendingIssue = logwork.OpenPendingIssue
 	shell.Hooks.DropLoggedSupportWeek = sprintcalendar.DropLoggedSupportWeek
 	shell.Hooks.ExportWeekForEmail = logwork.ExportWeekForEmail
+	shell.Hooks.EntryPushed = notifications.PostEntryPushed
 	shell.Hooks.KanbanUIBubbleContents = kanban.BubbleContents
 	shell.Hooks.KanbanUIBubbleSurface = kanban.BubbleSurface
 	shell.Hooks.KanbanUICalendar = sprintcalendar.Calendar

@@ -11,7 +11,7 @@ import (
 )
 
 // SOPStart is the first day of the worklog SOP. From then on a worklog is a
-// Worklog sub-issue whose day is its logged-for date (or creation day) and whose
+// Worklog issue whose day is its logged-for date (or creation day) and whose
 // owner is its assignee. Reads take both from the issue itself. Pushes still fill the
 // board's Worklog Date and Worklog Owner for now. Entries dated before it keep
 // the old method.
@@ -79,12 +79,12 @@ var loggedForLineRe = regexp.MustCompile(`(?m)^Logged for \d{4}-\d{2}-\d{2}[ \t]
 // splitLoggedForHeader recognises the plain first-line date used in Worklogs,
 // including issues written outside the app. Dates elsewhere in remarks are text.
 func splitLoggedForHeader(body string) (date, rest string) {
-	line, rest, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	line, rest, _ := strings.Cut(strings.TrimLeft(body, " \t\r\n"), "\n")
 	line = strings.TrimSpace(line)
 	if loggedForLineRe.MatchString(line) {
 		date = strings.TrimSpace(strings.TrimPrefix(line, "Logged for "))
 		if ValidPlannerDate(date) {
-			return date, strings.TrimSpace(rest)
+			return date, TrimRemarks(rest)
 		}
 	}
 	return "", body
@@ -113,7 +113,7 @@ func loggedForBody(body, date string) string {
 	if footer != "" {
 		reserved += len(footer) + 2
 	}
-	prefix = strings.TrimSpace(prefix)
+	prefix = TrimRemarks(prefix)
 	if len(prefix)+reserved+2 > BodyCap {
 		prefix = prefix[:max(0, BodyCap-reserved-2)]
 	}
@@ -134,10 +134,10 @@ func entryMarker(id string) string { return "<!-- worklog-entry:" + id + " -->" 
 // added. Legacy rows keep their supplied body; the push adds a logged-for
 // header separately when their date is in the past.
 func WorklogIssueBody(r Row, remarks string) string {
-	if !SOPApplies(r["date"]) || RowPushMode(r) != "subissue" || strings.TrimSpace(r["id"]) == "" {
+	if (!SOPApplies(r["date"]) && r["independent_batch"] == "") || RowPushMode(r) != "subissue" || strings.TrimSpace(r["id"]) == "" {
 		return r["issue_body"]
 	}
-	base := strings.TrimSpace(OrDefault(r["issue_body"], remarks))
+	base := TrimRemarks(OrDefault(r["issue_body"], remarks))
 	lines := []string{worklogAppSection}
 	// "Ref <commit link>" lines only for commits that can never carry this
 	// Worklog's reference: every commit of a legacy entry, and merged commits
@@ -180,7 +180,7 @@ func WorklogRemarks(body string) string {
 	if i := strings.Index(body, worklogAppSection); i >= 0 {
 		body = body[:i]
 	}
-	return strings.TrimSpace(body)
+	return TrimRemarks(body)
 }
 
 // worklogDay reads a leading Logged for date or the app's older footer format.
@@ -418,7 +418,7 @@ func MergePushedRows(items []WorklogItem, rows []Row, owner, from, to string) []
 			created = at[:10]
 		}
 		items = append(items, WorklogItem{
-			Date: date, Created: created, Minutes: r.Minutes(), Owner: owner, Remarks: r["remarks"],
+			Date: date, Created: created, Minutes: r.Minutes(), Owner: owner, Remarks: r["remarks"], Body: r["issue_body"],
 			Title: OrDefault(r["display_title"], r["description"]), URL: u, ParentURL: issueURLOf(r["issue"]),
 		})
 	}

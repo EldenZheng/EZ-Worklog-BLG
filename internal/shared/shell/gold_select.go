@@ -268,7 +268,7 @@ func (s *GoldSelect) showChoices() {
 	s.Flash = &widgets.ChoiceFeedback{Content: body, Pulse: canvas.NewRectangle(color.Transparent)}
 	s.Flash.Pulse.CornerRadius = 6
 	s.Flash.ExtendBaseWidget(s.Flash)
-	s.unfold = NewReveal(DropdownFrame(s.Flash))
+	s.unfold = DropdownReveal(s.Flash)
 	s.unfold.Fold = true
 	s.unfold.OnDismiss = s.CloseChoices
 	s.Popup = widget.NewPopUp(s.unfold, c)

@@ -39,6 +39,11 @@ func (ui *UI) ShowEditorPopup(title string, back, actions, editor fyne.CanvasObj
 
 // A zero size fits the message. Longer notices can supply a reading viewport.
 func (ui *UI) showConfirmation(title string, body, footer fyne.CanvasObject, size fyne.Size) *widget.PopUp {
+	content, size := ui.confirmationView(title, body, footer, size)
+	return ui.showFramedPopup(content, size)
+}
+
+func (ui *UI) confirmationView(title string, body, footer fyne.CanvasObject, size fyne.Size) (fyne.CanvasObject, fyne.Size) {
 	scroll := container.NewScroll(body)
 	content := popupFrame(popupHeading(title), framedPopupPanel(NoScrollShadow(scroll), theme.InnerPadding()), footer)
 	if size.IsZero() {
@@ -48,7 +53,7 @@ func (ui *UI) showConfirmation(title string, body, footer fyne.CanvasObject, siz
 		needed := content.MinSize().Height + max(0, body.MinSize().Height-scroll.MinSize().Height)
 		size.Height = min(max(size.Height, needed), ui.Win.Canvas().Size().Height*0.92)
 	}
-	return ui.showFramedPopup(content, size)
+	return content, size
 }
 
 func popupHeading(title string) fyne.CanvasObject {
@@ -59,11 +64,11 @@ func popupHeading(title string) fyne.CanvasObject {
 }
 
 func popupFrame(heading, body, footer fyne.CanvasObject) fyne.CanvasObject {
-	surface := theme.Color(theme.ColorNameOverlayBackground)
-	frame := canvas.NewRectangle(surface)
+	// No edge of its own: the popup's gold edge (outlinePopUp) is its one
+	// outline. A second one here showed inside the edge the opening draws,
+	// and the two merged with a jerk as the popup landed.
+	frame := canvas.NewRectangle(theme.Color(theme.ColorNameOverlayBackground))
 	frame.CornerRadius = theme.Size(theme.SizeNameDialogRadius)
-	frame.StrokeWidth = 1
-	frame.StrokeColor = BlendColor(surface, widgets.LogoGold, 0.35)
 
 	inset := theme.InnerPadding()
 	rule := canvas.NewRectangle(widgets.LogoGold)

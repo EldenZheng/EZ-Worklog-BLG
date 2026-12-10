@@ -8,6 +8,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/menus/kanban"
@@ -92,6 +93,28 @@ func TestSprintBubblesHaveDirectIssueHyperlink(t *testing.T) {
 	})
 	if !found {
 		t.Fatal("issue link missing from bubble")
+	}
+}
+
+func TestKanbanAllSprintsBadgeHasBottomInset(t *testing.T) {
+	ui, w, candidate := plannerFixture(t)
+	k := ui.Kanban
+	k.Filter = "all"
+	card := kanban.Card(k, k.Plan.Boards[0], candidate.Item)
+	w.SetContent(container.NewVBox(card))
+	var badge *shell.HoverTag
+	walkCanvas(card, func(o fyne.CanvasObject) {
+		if tag, ok := o.(*shell.HoverTag); ok && tag.Text == candidate.Sprint.Title {
+			badge = tag
+		}
+	})
+	if badge == nil {
+		t.Fatal("sprint badge missing with no sprint selected")
+	}
+	position := fyne.CurrentApp().Driver().AbsolutePositionForObject
+	gap := position(card).Y + card.Size().Height - position(badge).Y - badge.Size().Height
+	if want := 2 * theme.Padding(); gap != want {
+		t.Errorf("gap below sprint badge = %v, want %v", gap, want)
 	}
 }
 

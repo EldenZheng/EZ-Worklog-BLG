@@ -25,11 +25,11 @@ func TestSuggestWorklogTitleSendsThePromptOnStdinAndCleansTheAnswer(t *testing.T
 	t.Cleanup(func() { runTitleCLI = old })
 	var asked TitleCLI
 	var prompt string
-	runTitleCLI = func(_ context.Context, cli TitleCLI, p string) (string, error) {
+	runTitleCLI = func(_ context.Context, cli TitleCLI, p string, _ func(string)) (string, error) {
 		asked, prompt = cli, p
 		return "Fixed the paging.\n", nil
 	}
-	got, err := SuggestWorklogTitle("claude", KindCodeReview, "Parent", "- checked paging")
+	got, err := SuggestWorklogTitle(context.Background(), "claude", KindCodeReview, "Parent", "- checked paging", func(string) {})
 	if err != nil || got != "Fixed the paging" {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -37,14 +37,16 @@ func TestSuggestWorklogTitleSendsThePromptOnStdinAndCleansTheAnswer(t *testing.T
 		!strings.Contains(prompt, "Parent issue: Parent") || !strings.Contains(prompt, "what was reviewed") {
 		t.Fatalf("asked %v with %q", asked, prompt)
 	}
-	if _, err := SuggestWorklogTitle("", KindOther, "", "x"); err == nil {
+	if _, err := SuggestWorklogTitle(context.Background(), "", KindOther, "", "x", func(string) {}); err == nil {
 		t.Fatal("no CLI set should be an error")
 	}
-	if _, err := SuggestWorklogTitle("claude", KindOther, "", "  "); err == nil {
+	if _, err := SuggestWorklogTitle(context.Background(), "claude", KindOther, "", "  ", func(string) {}); err == nil {
 		t.Fatal("empty remarks should be an error")
 	}
-	runTitleCLI = func(context.Context, TitleCLI, string) (string, error) { return "", errors.New("not signed in") }
-	if _, err := SuggestWorklogTitle("codex", KindOther, "", "x"); err == nil {
+	runTitleCLI = func(context.Context, TitleCLI, string, func(string)) (string, error) {
+		return "", errors.New("not signed in")
+	}
+	if _, err := SuggestWorklogTitle(context.Background(), "codex", KindOther, "", "x", func(string) {}); err == nil {
 		t.Fatal("CLI failure should be an error")
 	}
 }
@@ -198,10 +200,13 @@ func TestClaudeIsAskedLeanAndFallsBackToPlain(t *testing.T) {
 		t.Fatal("claude is a known assistant")
 	}
 	joined := strings.Join(cli.args, " ")
-	for _, want := range []string{"--strict-mcp-config", "--tools", "--effort low"} {
+	for _, want := range []string{"--strict-mcp-config", "--tools", "--effort low", "stream-json"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("claude args %q lack %s", joined, want)
 		}
+	}
+	if strings.Contains(joined, "model") {
+		t.Fatalf("claude args %q name a model; it should be the user's own", joined)
 	}
 	if got := plainCLIArgs(cli.args); len(got) != 1 || got[0] != "-p" {
 		t.Fatalf("plain args = %q, want only -p", got)

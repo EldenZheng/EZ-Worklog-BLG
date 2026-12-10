@@ -4,7 +4,9 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"reflect"
+	"slices"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -17,34 +19,52 @@ import (
 	"worklog/internal/shared/widgets"
 )
 
-// Every popup opens and closes the same way. Opening, it rises the last few
-// pixels into place while the dimmed, blurred window behind it fades in.
-// Closing, it sinks and fades out while the backdrop clears.
+// A popup grows out of the control that opened it while the backdrop dims, and
+// closing shrinks it back into that control while the backdrop clears (see
+// popup_opening.go).
 //
-// Fyne cannot fade a widget, so opening moves the popup itself and fades only
-// the backdrop. Closing works on a picture: the popup is captured from the
-// window, hidden at once, and the picture fades in a layer FitScreen keeps over
-// the window's content. Hiding at once matters: Fyne hides a popup by dropping
-// it and everything opened above it, so a popup kept on screen to animate would
-// take with it whatever opened next, such as the editor a list popup opens.
+// Closing works on a picture of the popup: the popup is hidden at once, and the
+// picture shrinks in a layer FitScreen keeps over the window's content. Hiding
+// at once matters: Fyne hides a popup by dropping it and everything opened
+// above it, so a popup kept on screen to animate would take with it whatever
+// opened next, such as the editor a list popup opens.
 //
 // Open popups with ShowDialog (or ShowStockDialog, ShowInformation, ShowError),
 // close them with CloseDialog or ClosePopUp, and call AnimateOpening straight
 // after showing and placing a widget.PopUp. tests/popup_motion_test.go fails on
 // code that opens or closes one some other way.
 
-// Closing mirrors opening: as long, as far, on the same curve. A popup closed by
-// one of its own buttons first holds still while that button shrinks, then
-// closes the same way, the button springing back as the popup goes.
+// Closing takes as long as opening, on the same curve. A popup closed by one of
+// its own buttons first holds still while that button shrinks, then closes the
+// same way, the button springing back as the popup goes.
 const (
-	popupOpenTime  = 600 * time.Millisecond
-	popupCloseTime = popupOpenTime
+	popupOpenTime = 600 * time.Millisecond
+	// popupCloseTime is shorter: a popup on its way out should not hold the
+	// eye as long as one arriving.
+	popupCloseTime = 450 * time.Millisecond
 	// popupPressHold is how long a popup closed by its own button stands
 	// before it goes: the time a pressed button takes to shrink.
 	popupPressHold = time.Duration(float64(widgets.ButtonPressDuration) * widgets.ButtonPressCompression)
-	popupRise      = float32(28)
-	popupSink      = popupRise
 )
+
+// closeCurve paces a closing popup: it leaves gently and speeds up into the
+// control, never crawling at the small end the way an ease-out would.
+func closeCurve(p float32) float32 { return p * (0.35 + 0.65*p) }
+
+// closingOpacity is how solid a closing popup is, fade of the way closed:
+// solid as it leaves, then dissolving as it nears the control, gone just
+// before it gets there.
+func closingOpacity(fade float32) float32 {
+	const from, to = 0.35, 0.9
+	switch {
+	case fade <= from:
+		return 1
+	case fade >= to:
+		return 0
+	}
+	x := (fade - from) / (to - from)
+	return 1 - x*x*(3-2*x)
+}
 
 // easeOutCubic slows into place more gently than Fyne's own ease-out.
 func easeOutCubic(p float32) float32 {
@@ -62,12 +82,15 @@ func EaseInOutCubic(p float32) float32 {
 }
 
 // popupMotion is what an open popup's closing needs from its opening: the
-// backdrop at full strength, and the opening, if it is still running.
+// backdrop at full strength, the opening, if it is still running, and how far
+// it has got.
 type popupMotion struct {
 	blurRadius float32
 	shade      color.NRGBA
 	modal      bool
 	opening    *fyne.Animation
+	grow       *popupOpening
+	share      float32
 }
 
 var (
@@ -168,7 +191,7 @@ func ClosePopUp(p *widget.PopUp) *fyne.Animation {
 // there is no popup or animations are switched off. Fyne's test driver runs an
 // animation straight to its end, so tests see the popup in place.
 func AnimateOpening(c fyne.Canvas) *fyne.Animation {
-	if c == nil || !animationsOn() {
+	if c == nil {
 		return nil
 	}
 	top := c.Overlays().Top()
@@ -176,10 +199,14 @@ func AnimateOpening(c fyne.Canvas) *fyne.Animation {
 	if popup == nil {
 		return nil
 	}
+	// Edged in gold before its picture is painted, so the picture has it.
+	outlinePopUp(popup)
+	if !animationsOn() {
+		return nil
+	}
 	trackPopupPresses(popup)
-	final := popup.Position()
 	blur, shade := overlayBackdrop(top)
-	m := &popupMotion{}
+	m := &popupMotion{grow: newPopupOpening(c, popup)}
 	if blur != nil {
 		m.blurRadius, m.modal = blur.Radius, true
 	}
@@ -188,9 +215,10 @@ func AnimateOpening(c fyne.Canvas) *fyne.Animation {
 	}
 	// The blur keeps its radius and fades in from sharp (see setBlurClear).
 	// Ramping the radius instead stepped between kernels of 1, 3 and 5
-	// samples, and the page behind seemed to pulse as the popup rose.
+	// samples, and the page behind seemed to pulse as the popup opened.
 	step := func(p float32) {
-		popup.Move(final.AddXY(0, popupRise*(1-p)))
+		m.share = p
+		m.grow.show(p)
 		if blur != nil {
 			setBlurClear(blur, 1-p)
 		}
@@ -198,7 +226,6 @@ func AnimateOpening(c fyne.Canvas) *fyne.Animation {
 			shade.FillColor = fadeTo(m.shade, p)
 			shade.Refresh()
 		}
-		canvas.Refresh(popup)
 	}
 	// The first frame is the start, not the popup already in place.
 	step(0)
@@ -306,31 +333,60 @@ func FoldPopUp(p *widget.PopUp, r *Reveal) *fyne.Animation {
 	return anim
 }
 
-// closeAround runs hide, which takes popup off c, with the closing motion: the
-// popup as it looks now fades away where it stood.
+// closeAround runs hide, which takes popup off c, with the closing motion: a
+// picture of the popup as it looks now shrinks back into the control that
+// opened it.
+//
+// A popup closing under another (an editor whose push result shows over it)
+// goes without the motion: a picture read from the window would show the one
+// on top. Fyne takes every overlay above the one it removes; the modal
+// popups among them are put back.
 func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animation {
 	m := motions[popup]
 	delete(motions, popup)
 	layer := closingLayers[c]
+	if m != nil && m.opening != nil {
+		m.opening.Stop()
+	}
+	if above := modalPopupsAbove(c, popup); len(above) > 0 {
+		if m != nil {
+			m.grow.finish()
+		}
+		hide()
+		for _, o := range above {
+			c.Overlays().Add(o)
+		}
+		return nil
+	}
 	if m == nil || layer == nil || !animationsOn() || !popup.Visible() {
+		if m != nil {
+			m.grow.finish() // a reusable popup draws itself next time
+		}
 		hide()
 		return nil
 	}
-	if m.opening != nil {
-		m.opening.Stop() // closed while still arriving
+	backdropShare := m.share
+	// What shows now, read before it goes: a picture still growing shrinks
+	// back from where it got to.
+	shot, share, start := m.grow.closing(c, m.share)
+	picture, end := shot.image, shot.frame
+	var press *closingButtonPress
+	if share == 1 {
+		press = captureClosingPress(c, end.pos, picture, pressedPopupButtons[popup])
 	}
-	pos, size := popup.Position(), popup.Size()
-	picture := capturePopUp(c, pos, size)
-	press := captureClosingPress(c, pos, picture, pressedPopupButtons[popup])
+	m.grow.finish()
 	hide()
 	if picture == nil || popup.Visible() {
 		return nil // nothing to show, or it did not close after all
 	}
-	ghost := canvas.NewImageFromImage(picture)
-	ghost.FillMode = canvas.ImageFillStretch
-	ghost.Resize(size)
-	ghost.Move(pos)
+	ghost := newPopupPicture(picture)
+	shadow := newPopupShadow(popup, shot)
+	// A picture caught still fading in starts as see-through as it was.
+	solid := 1 - float32(grownTranslucency(share))
 	parts := []fyne.CanvasObject{ghost}
+	if shadow != nil {
+		parts = []fyne.CanvasObject{shadow.rect, ghost}
+	}
 	if press != nil {
 		parts = append(parts, press.image)
 	}
@@ -338,28 +394,41 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 	var shade *canvas.Rectangle
 	if m.modal {
 		blur = canvas.NewBlur(max(0.5, m.blurRadius))
-		shade = canvas.NewRectangle(m.shade)
+		setBlurClear(blur, 1-backdropShare)
+		shade = canvas.NewRectangle(fadeTo(m.shade, backdropShare))
 		blur.Resize(layer.Size())
 		shade.Resize(layer.Size())
 		parts = append([]fyne.CanvasObject{blur, shade}, parts...)
 	}
+	// frame places the picture fade of the way closed, 0 to 1, and returns
+	// where its top left is with the share of full size it is drawn at.
+	frame := func(fade float32) (fyne.Position, float32) {
+		s := share * (1 - fade)
+		f := grownFrame(m.grow.origin, end, start, s)
+		ghost.Move(f.pos)
+		resizeOnGPU(ghost, f.size)
+		shown := solid * closingOpacity(fade)
+		ghost.Translucency = float64(1 - shown)
+		k := f.size.Width / end.size.Width
+		shadow.fit(f, fyne.Position{}, k, shown)
+		return f.pos, k
+	}
+	frame(0)
 	layer.Objects = append(layer.Objects, parts...)
 	layer.Refresh()
-	// fade is how far the popup has sunk and faded, 0 to 1.
 	step := func(fade float32) {
-		ghost.Move(pos.AddXY(0, popupSink*fade))
-		ghost.Translucency = float64(fade)
-		ghost.Refresh()
+		frame(fade)
+		repaint(c, ghost)
 		if blur != nil {
 			// The same radius throughout, fading back to sharp, as on opening.
-			setBlurClear(blur, fade)
-			shade.FillColor = fadeTo(m.shade, 1-fade)
+			setBlurClear(blur, 1-backdropShare*(1-fade))
+			shade.FillColor = fadeTo(m.shade, backdropShare*(1-fade))
 			shade.Refresh()
 		}
 		if fade == 1 {
 			kept := layer.Objects[:0]
 			for _, o := range layer.Objects {
-				if o != ghost && o != blur && o != shade && (press == nil || o != press.image) {
+				if !slices.Contains(parts, o) {
 					kept = append(kept, o)
 				}
 			}
@@ -373,10 +442,11 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 		// and the button springs back on the way. Steady, because closing
 		// usually redraws the page behind and holds up the first frames.
 		feedback := widgets.NewSteady(popupCloseTime, func(p float32) {
-			fade, q := easeOutCubic(p), 1-p
+			fade, q := closeCurve(p), 1-p
 			back := press.shrunk + (1-press.shrunk)*(1-q*q*q)
-			press.paint(pos.AddXY(0, popupSink*fade), back/press.shrunk, fade)
 			step(fade)
+			at, k := frame(fade)
+			press.paint(at, k, back/press.shrunk, ghost.Translucency)
 		})
 		feedback.Start()
 		return feedback.Animation()
@@ -384,25 +454,25 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 	if press != nil {
 		// Closed from the keyboard, the button has not moved yet. The popup
 		// holds, solid, for as long as a button takes to shrink, so the press
-		// is seen; then it sinks and fades, the button's return riding down
-		// with it.
+		// is seen; then it shrinks away, the button's return riding with it.
 		hold := float32(popupPressHold) / float32(popupPressHold+popupCloseTime)
 		feedback := widgets.NewSteady(popupPressHold+popupCloseTime, func(p float32) {
 			if p < hold {
-				press.paint(pos, widgets.ButtonPressScale(1, widgets.ButtonPressCompression*p/hold), 0)
+				press.paint(end.pos, 1, widgets.ButtonPressScale(1, widgets.ButtonPressCompression*p/hold), 0)
 				return
 			}
 			out := (p - hold) / (1 - hold)
-			fade := easeOutCubic(out)
+			fade := closeCurve(out)
 			scale := widgets.ButtonPressScale(1, widgets.ButtonPressCompression+(1-widgets.ButtonPressCompression)*out)
-			press.paint(pos.AddXY(0, popupSink*fade), scale, fade)
 			step(fade)
+			at, k := frame(fade)
+			press.paint(at, k, scale, ghost.Translucency)
 		})
 		feedback.Start()
 		return feedback.Animation()
 	}
 	anim := fyne.NewAnimation(popupCloseTime, step)
-	anim.Curve = easeOutCubic
+	anim.Curve = closeCurve
 	anim.Start()
 	return anim
 }
@@ -416,23 +486,23 @@ type closingButtonPress struct {
 	shrunk float32
 }
 
-// Copy just the clicked button out of the existing closing picture, then fill
-// its original place with the surrounding surface. It can now compress as a
-// separate painted layer while the real popup has already closed safely.
-func captureClosingPress(c fyne.Canvas, popupPos fyne.Position, picture *image.NRGBA, control fyne.CanvasObject) *closingButtonPress {
+// Copy just the clicked button out of the closing picture, whose top left is
+// at picturePos, then fill its place with the surrounding surface. It can now
+// compress as a separate painted layer while the real popup has already
+// closed safely.
+func captureClosingPress(c fyne.Canvas, picturePos fyne.Position, picture *image.RGBA, control fyne.CanvasObject) *closingButtonPress {
 	if picture == nil || control == nil {
 		return nil
 	}
 	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(control)
 	size := control.Size()
-	x0, y0 := c.PixelCoordinateForPosition(pos)
-	x1, y1 := c.PixelCoordinateForPosition(pos.Add(size))
-	px, py := c.PixelCoordinateForPosition(popupPos)
-	area := image.Rect(x0-px, y0-py, x1-px, y1-py)
+	pixels := pixelScale(c)
+	at := pos.Subtract(picturePos)
+	area := image.Rect(int(at.X*pixels+0.5), int(at.Y*pixels+0.5), int((at.X+size.Width)*pixels+0.5), int((at.Y+size.Height)*pixels+0.5))
 	if area.Empty() || !area.In(picture.Bounds()) {
 		return nil
 	}
-	part := image.NewNRGBA(image.Rect(0, 0, area.Dx(), area.Dy()))
+	part := image.NewRGBA(image.Rect(0, 0, area.Dx(), area.Dy()))
 	draw.Draw(part, part.Bounds(), picture, area.Min, draw.Src)
 	surface := picture.At(area.Min.X, area.Min.Y)
 	draw.Draw(picture, area, image.NewUniform(surface), image.Point{}, draw.Src)
@@ -441,13 +511,10 @@ func captureClosingPress(c fyne.Canvas, popupPos fyne.Position, picture *image.N
 	// square box sinking inside the popup.
 	if button := popupButton(control); button != nil {
 		radius := min(button.Theme().Size(theme.SizeNameButtonRadius), min(size.Width, size.Height)/2)
-		_, px := c.PixelCoordinateForPosition(fyne.NewPos(0, radius))
-		_, zero := c.PixelCoordinateForPosition(fyne.Position{})
-		clearCorners(part, px-zero)
+		clearCorners(part, int(radius*pixels+0.5))
 	}
-	paint := canvas.NewImageFromImage(part)
-	paint.FillMode = canvas.ImageFillStretch
-	press := &closingButtonPress{image: paint, pos: pos.Subtract(popupPos), size: size, shrunk: 1}
+	paint := newPopupPicture(part)
+	press := &closingButtonPress{image: paint, pos: at, size: size, shrunk: 1}
 	// Only the app's own build of Fyne shrinks a button under the pointer and
 	// can say how far.
 	if button := popupButton(control); button != nil {
@@ -457,80 +524,40 @@ func captureClosingPress(c fyne.Canvas, popupPos fyne.Position, picture *image.N
 			}
 		}
 	}
-	press.paint(popupPos, 1, 0)
+	press.paint(picturePos, 1, 1, 0)
 	return press
 }
 
-// paint draws the button's picture at scale about its centre, in a popup that
-// stands at popupPos and has faded by fade.
-func (b *closingButtonPress) paint(popupPos fyne.Position, scale, fade float32) {
-	size := fyne.NewSize(b.size.Width*scale, b.size.Height*scale)
-	b.image.Resize(size)
-	b.image.Move(popupPos.Add(b.pos).AddXY((b.size.Width-size.Width)/2, (b.size.Height-size.Height)/2))
-	b.image.Translucency = float64(fade)
+// paint draws the button's picture at scale about its centre, in a popup
+// picture whose top left stands at picturePos, drawn at k of its full size,
+// with the picture's translucency.
+func (b *closingButtonPress) paint(picturePos fyne.Position, k, scale float32, translucency float64) {
+	size := fyne.NewSize(b.size.Width*k*scale, b.size.Height*k*scale)
+	centre := picturePos.AddXY((b.pos.X+b.size.Width/2)*k, (b.pos.Y+b.size.Height/2)*k)
+	resizeOnGPU(b.image, size)
+	b.image.Move(centre.SubtractXY(size.Width/2, size.Height/2))
+	b.image.Translucency = translucency
 	b.image.Refresh()
 }
 
-// capturePopUp copies the popup at pos and size out of what c shows now, with
-// its rounded corners cut clear.
-func capturePopUp(c fyne.Canvas, pos fyne.Position, size fyne.Size) *image.NRGBA {
-	picture := captureArea(c, pos, size)
-	if picture == nil {
-		return nil
-	}
-	_, radius := c.PixelCoordinateForPosition(fyne.NewPos(0, theme.Size(theme.SizeNamePopupRadius)))
-	clearCorners(picture, radius)
-	return picture
-}
-
-// captureArea copies the area at pos and size out of what c shows now, or nil
-// when any of it is off the canvas: a cut-off picture would be stretched.
-func captureArea(c fyne.Canvas, pos fyne.Position, size fyne.Size) *image.NRGBA {
-	if c == nil || size.Width <= 0 || size.Height <= 0 {
-		return nil
-	}
-	bounds := c.Size()
-	if pos.X < 0 || pos.Y < 0 || pos.X+size.Width > bounds.Width || pos.Y+size.Height > bounds.Height {
-		return nil
-	}
-	shot := c.Capture()
-	if shot == nil {
-		return nil
-	}
-	x0, y0 := c.PixelCoordinateForPosition(pos)
-	x1, y1 := c.PixelCoordinateForPosition(pos.Add(size))
-	area := image.Rect(x0, y0, x1, y1)
-	if area.Empty() || !area.In(shot.Bounds()) {
-		return nil
-	}
-	// What the window shows is solid, whatever alpha the screen's own buffer
-	// is left holding: anything drawn part see-through (a hover fill, a soft
-	// edge, a shadow) lowers it there. Copied as it stands, those parts of the
-	// picture let the page show through, and came out too bright besides.
-	picture := image.NewNRGBA(image.Rect(0, 0, area.Dx(), area.Dy()))
-	for y := 0; y < area.Dy(); y++ {
-		row := picture.Pix[y*picture.Stride:]
-		for x := 0; x < area.Dx(); x++ {
-			r, g, b, _ := shot.At(area.Min.X+x, area.Min.Y+y).RGBA()
-			row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = uint8(r>>8), uint8(g>>8), uint8(b>>8), 0xff
-		}
-	}
-	return picture
-}
-
 // clearCorners makes the pixels outside a rounded rectangle's corners of the
-// given radius transparent: they are the backdrop, not the popup.
-func clearCorners(img *image.NRGBA, radius int) {
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+// given radius transparent: they are the backdrop, not the popup. Those the
+// rounding crosses are left part see-through.
+func clearCorners(img draw.Image, radius int) {
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
 	r := float64(radius)
 	for y := 0; y < radius && y < h; y++ {
 		for x := 0; x < radius && x < w; x++ {
 			dx, dy := r-float64(x)-0.5, r-float64(y)-0.5
-			if dx*dx+dy*dy <= r*r {
+			inside := r + 0.5 - math.Sqrt(dx*dx+dy*dy)
+			if inside >= 1 {
 				continue
 			}
 			for _, p := range [][2]int{{x, y}, {w - 1 - x, y}, {x, h - 1 - y}, {w - 1 - x, h - 1 - y}} {
-				img.SetNRGBA(p[0], p[1], color.NRGBA{})
+				at := bounds.Min.Add(image.Pt(p[0], p[1]))
+				c := color.NRGBAModel.Convert(img.At(at.X, at.Y)).(color.NRGBA)
+				img.Set(at.X, at.Y, fadeTo(c, float32(max(0, inside))))
 			}
 		}
 	}
@@ -542,6 +569,30 @@ func fadeTo(full color.NRGBA, p float32) color.NRGBA {
 }
 
 // topPopUp is the popup on top of c, if the top overlay is one.
+// modalPopupsAbove lists, bottom to top, the overlays of modal popups shown
+// over popup on c. A drop-down open above it is left to close with it.
+func modalPopupsAbove(c fyne.Canvas, popup *widget.PopUp) []fyne.CanvasObject {
+	if c == nil {
+		return nil
+	}
+	list := c.Overlays().List()
+	for i, o := range list {
+		if overlayContent(o) != popup {
+			continue
+		}
+		var above []fyne.CanvasObject
+		for _, o := range list[i+1:] {
+			if _, ok := overlayContent(o).(*widget.PopUp); ok {
+				if blur, shade := overlayBackdrop(o); blur != nil || shade != nil {
+					above = append(above, o)
+				}
+			}
+		}
+		return above
+	}
+	return nil
+}
+
 func topPopUp(c fyne.Canvas) *widget.PopUp {
 	if c == nil {
 		return nil

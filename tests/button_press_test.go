@@ -479,8 +479,8 @@ func TestSubtabShrinksUnderThePointerAndReturnsOnRelease(t *testing.T) {
 }
 
 // A popup's button clicked with the mouse has shrunk before the click is let
-// go, so the popup does not wait to show a press: it sinks and fades at once,
-// as it always did, and the button springs back on its way down.
+// go, so the popup does not wait to show a press: it shrinks away at once, as
+// it always does, and the button springs back on its way.
 func TestPopupClosedByAClickGoesAtOnce(t *testing.T) {
 	a, driver := pressTestApp(t)
 	w := a.NewWindow("popup closed by a click")
@@ -507,22 +507,29 @@ func TestPopupClosedByAClickGoesAtOnce(t *testing.T) {
 		t.Fatal("the click should close the popup")
 	}
 	closing := driver.anims[len(driver.anims)-1]
-	if closing.Duration != 600*time.Millisecond {
-		t.Fatalf("a popup closed by a click takes %v, want its usual 0.34s with nothing held first", closing.Duration)
+	if closing.Duration != 450*time.Millisecond {
+		t.Fatalf("a popup closed by a click takes %v, want its usual 0.45s with nothing held first", closing.Duration)
 	}
-	var press *canvas.Image
+	var picture, press *canvas.Image
 	for _, o := range layer.Objects {
 		if image, ok := o.(*canvas.Image); ok {
+			if picture == nil {
+				picture = image
+			}
 			press = image // the button is placed after the popup's picture
 		}
 	}
-	if press == nil {
+	if press == nil || press == picture {
 		t.Fatal("the clicked button has no picture of its own in the closing popup")
 	}
-	start, startPos := press.Size(), press.Position()
-	closing.Tick(0.5)
-	if press.Size().Width <= start.Width || press.Translucency == 0 || press.Position().Y <= startPos.Y {
-		t.Fatalf("the button should spring back while it sinks and fades with the popup: %v then %v", start, press.Size())
+	// The button's size against the popup's: the popup shrinks, the button
+	// within it grows back.
+	share := func() float32 { return press.Size().Width / picture.Size().Width }
+	start, whole := share(), picture.Size()
+	// Past the solid start, where the popup fades as it nears the control.
+	closing.Tick(0.75)
+	if share() <= start || press.Translucency == 0 || picture.Size().Width >= whole.Width {
+		t.Fatalf("the button should spring back while it shrinks and fades with the popup: %v then %v of the popup", start, share())
 	}
 	closing.Tick(1)
 	if len(layer.Objects) != 0 {
@@ -821,7 +828,15 @@ func TestPopupDismissButtonsFinishTheirPressFeedback(t *testing.T) {
 					t.Fatal(err)
 				}
 				tile := logwork.RowTile(ui, rows[0], func() {})
+				oldInline := shell.RunAsyncInline
+				shell.RunAsyncInline = true
+				defer func() { shell.RunAsyncInline = oldInline }()
 				buttonNamed(tile, "Push").Tapped(nil)
+				// The result takes the place of the push's progress, in the same
+				// popup, once that popup has opened.
+				for i := 0; i < len(driver.anims); i++ {
+					driver.anims[i].Tick(1)
+				}
 				button = waitForButton(t, w, "OK")
 				control = button
 				if !actionRan {
@@ -855,20 +870,23 @@ func TestPopupDismissButtonsFinishTheirPressFeedback(t *testing.T) {
 			if !actionRan || w.Canvas().Overlays().Top() != nil {
 				t.Fatal("dismissal must act and hide the actual popup immediately")
 			}
-			var press *canvas.Image
+			var picture, press *canvas.Image
 			for _, o := range layer.Objects {
 				if image, ok := o.(*canvas.Image); ok {
+					if picture == nil {
+						picture = image
+					}
 					press = image // the button is placed after the popup's picture
 				}
 			}
-			if press == nil || press.Size() != control.Size() {
+			if press == nil || press == picture || press.Size() != control.Size() {
 				t.Fatalf("clicked button has no separate closing picture: %v", layer.Objects)
 			}
-			initial, initialPos := press.Size(), press.Position()
+			initial, initialPos, whole := press.Size(), press.Position(), picture.Size()
 			closing := driver.anims[len(driver.anims)-1]
 			// As long as a button takes to shrink, then the popup's own closing.
-			if closing.Duration != 750*time.Millisecond {
-				t.Fatalf("dismissal feedback takes %v, want 0.15s of press then the 0.6s closing", closing.Duration)
+			if closing.Duration != 600*time.Millisecond {
+				t.Fatalf("dismissal feedback takes %v, want 0.15s of press then the 0.45s closing", closing.Duration)
 			}
 			pictures := func() (solid, faded int) {
 				for _, o := range layer.Objects {
@@ -882,7 +900,7 @@ func TestPopupDismissButtonsFinishTheirPressFeedback(t *testing.T) {
 				}
 				return solid, faded
 			}
-			closing.Tick(0.15) // inside the 0.15s of 0.75s the popup holds
+			closing.Tick(0.15) // inside the 0.15s of 0.6s the popup holds
 			compressed := press.Size()
 			if compressed.Width >= initial.Width || press.Position().X <= initialPos.X {
 				t.Fatal("dismiss button should visibly compress before the popup goes")
@@ -890,12 +908,15 @@ func TestPopupDismissButtonsFinishTheirPressFeedback(t *testing.T) {
 			if _, faded := pictures(); faded != 0 || press.Position().Y-(initial.Height-compressed.Height)/2 != initialPos.Y {
 				t.Fatal("the popup should stand solid and still while its button shrinks")
 			}
-			closing.Tick(0.6)
-			if press.Size().Width <= compressed.Width {
+			// Late in the closing, near the control, where the popup fades.
+			closing.Tick(0.9)
+			// Against the popup, which is shrinking: the button grows back
+			// within it.
+			if press.Size().Width/picture.Size().Width <= compressed.Width/whole.Width {
 				t.Fatal("dismiss button should spring back as the popup goes")
 			}
-			if solid, _ := pictures(); solid != 0 || press.Position().Y <= initialPos.Y+10 {
-				t.Fatal("the popup should then sink and fade as it always does, its button with it")
+			if solid, _ := pictures(); solid != 0 || picture.Size().Width >= whole.Width {
+				t.Fatal("the popup should then shrink and fade as it always does, its button with it")
 			}
 			next := dialog.NewCustomWithoutButtons("Next", widget.NewLabel("Keep open"), w)
 			shell.ShowDialog(next, w)

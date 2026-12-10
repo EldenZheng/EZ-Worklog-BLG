@@ -40,6 +40,8 @@ var Hooks struct {
 	KanbanUIStartPlannedToday         func(*KanbanUI)
 	MarkDropTargets                   func(*UI)
 	PlannedMinutes                    func(*UI, string, []backend.WorklogItem, []backend.Row) int
+	// EntryPushed is told of each entry pushed in full, its issue titled title.
+	EntryPushed func(ui *UI, r backend.Row, title string)
 	// PlannedLines lists what a day's planned minutes are made of.
 	PlannedLines    func(*UI, string, []backend.WorklogItem, []backend.Row) []PlannedLine
 	RenderPending   func(*UI)

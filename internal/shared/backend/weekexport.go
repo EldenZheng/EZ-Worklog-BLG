@@ -271,7 +271,7 @@ func DownloadsDir(fallback string) string {
 // ExportWeek writes the week's TSV and builds the mail text that goes with it.
 // It returns the path written, the number of entries in it, and that text.
 func ExportWeek(cfg Config, dir, owner, fromDate, toDate string, items []WorklogItem) (string, int, string, error) {
-	path := filepath.Join(dir, fmt.Sprintf("worklog-%s-to-%s.tsv", fromDate, toDate))
+	path := filepath.Join(dir, WeekExportName(fromDate, toDate))
 	if err := os.WriteFile(path, []byte(WeekTSV(items)), 0o644); err != nil {
 		return "", 0, "", err
 	}

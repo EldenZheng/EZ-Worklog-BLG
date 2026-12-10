@@ -240,6 +240,8 @@ type TipCaption struct {
 	Body  fyne.CanvasObject
 	onTap func()
 	state tipState
+	// track is the shared hover the caption is a member of (HoverTrack.Member).
+	track *HoverTrack
 }
 
 // NewTipCaption wraps content (a caption) with a tooltip and a click.
@@ -260,7 +262,12 @@ func (t *TipCaption) Cursor() desktop.Cursor {
 	return desktop.PointerCursor
 }
 
+// MouseIn lights the caption in its track and raises its tooltip. A control
+// wrapped in the caption, which takes the pointer itself, passes it on here.
 func (t *TipCaption) MouseIn(*desktop.MouseEvent) {
+	if t.track != nil {
+		t.track.Over(t, true)
+	}
 	if t.Body != nil {
 		t.state.showBody(t, t.Body, false)
 	} else if t.Text != "" {
@@ -269,7 +276,32 @@ func (t *TipCaption) MouseIn(*desktop.MouseEvent) {
 }
 
 func (t *TipCaption) MouseMoved(*desktop.MouseEvent) {}
-func (t *TipCaption) MouseOut()                      {}
+
+// MouseOut lets the track go, unless the caption's own tooltip took the
+// pointer: Fyne sends every hover to the top overlay, so the caption hears
+// MouseOut the moment its tooltip rises, with the pointer still on it.
+func (t *TipCaption) MouseOut() {
+	if t.track != nil && t.state.tip == nil {
+		t.track.Over(t, false)
+	}
+}
+
+// pointerLeft takes tip down as the pointer leaves the caption, at at, or
+// leaves the window (nil). While tip was up it caught the pointer, so the
+// track hears where it went: on to the next member, the hover slides there.
+func (t *TipCaption) pointerLeft(tip *titleTooltip, at *fyne.Position) {
+	if t.state.tip != tip {
+		return
+	}
+	t.hideTitle()
+	switch {
+	case t.track == nil:
+	case at == nil:
+		t.track.Over(t, false)
+	default:
+		t.track.PointerAt(*at)
+	}
+}
 
 func (t *TipCaption) Tapped(*fyne.PointEvent) {
 	t.hideTitle()
@@ -341,9 +373,23 @@ func (t *titleTooltip) MouseIn(e *desktop.MouseEvent)       { t.MouseMoved(e) }
 func (t *titleTooltip) MouseMoved(e *desktop.MouseEvent) {
 	p, s := e.AbsolutePosition, t.button.Size()
 	if p.X < t.at.X || p.Y < t.at.Y || p.X >= t.at.X+s.Width || p.Y >= t.at.Y+s.Height {
+		if c, ok := t.button.(*TipCaption); ok {
+			c.pointerLeft(t, &p)
+			return
+		}
 		t.button.hideTitle()
 	}
 }
-func (t *titleTooltip) MouseOut()                 { t.button.hideTitle() }
+func (t *titleTooltip) MouseOut() {
+	if c, ok := t.button.(*TipCaption); ok {
+		c.pointerLeft(t, nil)
+		return
+	}
+	t.button.hideTitle()
+}
 func (t *titleTooltip) Tapped(e *fyne.PointEvent) { t.button.Tapped(e) }
-func (t *titleTooltip) DismissForScroll()         { t.button.hideTitle() }
+func (t *titleTooltip) WorklogPopupOrigin() (fyne.Position, fyne.Size) {
+	return t.at, t.button.Size()
+}
+func (t *titleTooltip) WorklogPopupOriginObject() fyne.CanvasObject { return t.button }
+func (t *titleTooltip) DismissForScroll()                           { t.button.hideTitle() }

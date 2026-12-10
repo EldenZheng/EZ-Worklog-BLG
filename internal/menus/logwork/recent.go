@@ -11,7 +11,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -394,6 +393,14 @@ func RowTitle(ui *shell.UI, r backend.Row) string {
 	if r["type"] == backend.KindMeeting && strings.TrimSpace(r["meeting_title"]) != "" {
 		return strings.TrimSpace(r["meeting_title"])
 	}
+	if r["type"] == backend.KindIndependent {
+		if r["independent_batch"] != "" {
+			return backend.IndependentWorklogTitle(ui.Cfg, r)
+		}
+		if title := backend.IndependentIssueTitle(r); title != "" {
+			return title
+		}
+	}
 	if info, ok := ui.IssueInfo[r["issue"]]; ok && strings.TrimSpace(info.Title) != "" {
 		return strings.TrimSpace(info.Title)
 	}
@@ -422,15 +429,11 @@ func RowTitle(ui *shell.UI, r backend.Row) string {
 			return r["issue"]
 		}
 		return "Worklog: " + r["date"]
-	case backend.KindIndependent:
-		if title := strings.TrimSpace(r["parent_title"]); title != "" {
-			return title
-		}
 	}
 	if what := strings.TrimSpace(r["description"]); what != "" {
 		return what
 	}
-	if what := strings.TrimSpace(r["remarks"]); what != "" {
+	if what := shell.RemarkTitle(r["remarks"]); what != "" {
 		return what
 	}
 	return "(no description)"
@@ -733,7 +736,7 @@ func rowActions(ui *shell.UI, r backend.Row, refresh func()) (push, edit, del *s
 	}
 	// Future drafts wait until their day: see backend.RowPushable.
 	if PushDay == nil || backend.RowPushable(r, PushDay()) {
-		push = shell.NewHoverButton(label, nil, func() { pushRow(ui, r, refresh) })
+		push = shell.NewHoverButton(label, nil, func() { pushRow(ui, r, ui.NewPopupSequence(), refresh, nil) })
 		if r["issue"] == "" && !backend.PushableWithoutIssue(r) {
 			push.Disable() // nothing to push to; the editor is where a ref is added
 		}
@@ -767,19 +770,25 @@ func ConfirmDelete(ui *shell.UI, r backend.Row, refresh func()) {
 	})
 }
 
-// pushRow sends one saved row to GitHub and reports what landed.
-func pushRow(ui *shell.UI, r backend.Row, refresh func()) {
-	pushSavedEntry(ui, r, func(updated backend.Row, res backend.PushResult, plans []backend.PullRequestPlan, perr error) {
+// pushRow sends one saved row to GitHub and reports what landed. Its progress,
+// its result and a Push again all show in popup, one after another, so the
+// popup changes into the next message rather than closing and another opening.
+func pushRow(ui *shell.UI, r backend.Row, popup *shell.PopupSequence, refresh, onFinished func()) {
+	pushSavedEntry(ui, r, popup, func(updated backend.Row, res backend.PushResult, plans []backend.PullRequestPlan, perr error) {
 		r = updated
-		if perr == errReviewPushCancelled || perr == errPushOrderCancelled {
-			refresh()
-			return
+		if onFinished != nil {
+			onFinished()
 		}
-		repush := func() { repushRow(ui, r["id"], refresh) }
+		repush := func() { repushRow(ui, r["id"], popup, refresh) }
 		if perr != nil {
+			refresh()
+			if perr == errReviewPushCancelled || perr == errPushOrderCancelled || perr == errSettingsNeeded {
+				popup.Close()
+				return
+			}
 			msg := widget.NewLabel(perr.Error())
 			msg.Wrapping = fyne.TextWrapWord
-			showPushFailedDialog(ui, "Push failed", container.NewVBox(msg,
+			showPushFailedDialog(popup, "Push failed", container.NewVBox(msg,
 				widget.NewLabel("The entry is still saved locally.")), repush)
 			return
 		}
@@ -790,50 +799,47 @@ func pushRow(ui *shell.UI, r backend.Row, refresh func()) {
 		if complete {
 			title = "Push complete"
 		}
-		showPushResultDialog(ui, title, res, plans, repush)
+		showPushResultDialog(ui, popup, title, res, plans, repush)
 	})
 }
 
 // repushRow pushes a saved row again, read fresh from disk so a retry sends
 // whatever the failed attempt already recorded on it (the issue URL, the item
-// it created) rather than starting over.
-func repushRow(ui *shell.UI, id string, refresh func()) {
+// it created) rather than starting over. The failed push's popup changes into
+// the new push's progress.
+func repushRow(ui *shell.UI, id string, popup *shell.PopupSequence, refresh func()) {
 	rows, err := ui.Store.ReadRows()
 	if err != nil {
+		popup.Close()
 		ui.Errf(err)
 		return
 	}
 	for _, r := range rows {
 		if r["id"] == id {
-			pushRow(ui, r, refresh)
+			pushRow(ui, r, popup, refresh, nil)
 			return
 		}
 	}
+	popup.Close()
 	ui.Errf(fmt.Errorf("that entry is no longer saved, so there is nothing to push again"))
 }
 
-// showPushFailedDialog is the popup for a push that did not finish: what went
-// wrong, and a button to push the same entry again. Push again writes to
-// GitHub, so it wears the same green pill as every other push button; the
-// stock confirm dialog would have painted it Fyne's default blue.
-func showPushFailedDialog(ui *shell.UI, title string, content fyne.CanvasObject, repush func()) {
-	var d dialog.Dialog
-	closeBtn := widget.NewButton("Close", func() { shell.CloseDialog(d, ui.Win) })
-	again := widget.NewButton("Push again", func() {
-		shell.CloseDialog(d, ui.Win)
-		repush()
-	})
-	d = dialog.NewCustomWithoutButtons(title,
-		container.NewVBox(content, shell.DialogButtons(closeBtn, shell.GitHubButton(again))), ui.Win)
-	shell.ShowDialog(d, ui.Win)
+// showPushFailedDialog turns popup into the message for a push that did not
+// finish: what went wrong, and a button to push the same entry again. Push
+// again writes to GitHub, so it wears the same green pill as every other push
+// button.
+func showPushFailedDialog(popup *shell.PopupSequence, title string, content fyne.CanvasObject, repush func()) {
+	closeBtn := widget.NewButton("Close", popup.Close)
+	again := widget.NewButton("Push again", repush)
+	popup.Show(title, content, shell.DialogButtons(closeBtn, shell.GitHubButton(again)))
 }
 
-// showPushResultDialog puts up a compact popup with "Pushed:" and a clickable
-// link to the worklog on GitHub. Incomplete pushes carry their problem lines
-// beneath the link so nothing is silently swallowed.
+// showPushResultDialog turns popup into "Pushed:" and a clickable link to the
+// worklog on GitHub. Incomplete pushes carry their problem lines beneath the
+// link so nothing is silently swallowed.
 // A complete push lists any pull request its branch already has, and offers
 // Push to PR for one it could have, in this same popup.
-func showPushResultDialog(ui *shell.UI, title string, res backend.PushResult, plans []backend.PullRequestPlan, repush func()) {
+func showPushResultDialog(ui *shell.UI, popup *shell.PopupSequence, title string, res backend.PushResult, plans []backend.PullRequestPlan, repush func()) {
 	rows := []fyne.CanvasObject{}
 	if res.URL != "" {
 		if u, err := url.Parse(res.URL); err == nil {
@@ -845,10 +851,13 @@ func showPushResultDialog(ui *shell.UI, title string, res backend.PushResult, pl
 			rows = append(rows, widget.NewLabel("Pushed: "+res.URL))
 		}
 	}
+	for _, note := range res.Notes {
+		rows = append(rows, wrapped(note))
+	}
 	if !res.Complete() {
 		rows = append(rows, widget.NewLabel(strings.Join(res.Problems, "\n")))
 		rows = append(rows, widget.NewLabel("Push again to finish it, or later from the entry's push button."))
-		showPushFailedDialog(ui, title, container.NewVBox(rows...), repush)
+		showPushFailedDialog(popup, title, container.NewVBox(rows...), repush)
 		return
 	}
 	for _, p := range plans {
@@ -858,19 +867,15 @@ func showPushResultDialog(ui *shell.UI, title string, res backend.PushResult, pl
 				linkWithCopy(p.Existing)))
 		}
 	}
+	ok := widget.NewButton("OK", popup.Close)
 	fresh := newPullRequests(plans)
 	if len(fresh) == 0 {
-		shell.ShowStockDialog(dialog.NewCustom(title, "OK", container.NewVBox(rows...), ui.Win), ui.Win, "OK")
+		popup.Show(title, container.NewVBox(rows...), shell.DialogButtons(ok))
 		return
 	}
 	rows = append(rows, wrapped("Every commit of yours on "+fresh[0].Branch+" is logged, so it is ready for a pull request."))
-	var popup *widget.PopUp
-	ok := widget.NewButton("OK", func() { shell.ClosePopUp(popup) })
-	toPR := widget.NewButton("Push to PR", func() {
-		shell.ClosePopUp(popup)
-		offerPlans(ui, fresh)
-	})
-	popup = ui.ShowConfirmation(title, container.NewVBox(rows...), shell.DialogButtons(ok, toPR))
+	toPR := widget.NewButton("Push to PR", func() { offerPlans(ui, popup, fresh) })
+	popup.Show(title, container.NewVBox(rows...), shell.DialogButtons(ok, toPR))
 }
 
 // rowWaitsForPush reports whether any of r's commits is only on this machine,

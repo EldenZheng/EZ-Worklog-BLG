@@ -88,3 +88,72 @@ func TestFailedPushPopupOffersPushAgain(t *testing.T) {
 		t.Fatalf("Push again should push the entry a second time, got %d pushes", calls.Load())
 	}
 }
+
+func TestSaveAndPushEditorsShowPushResult(t *testing.T) {
+	const issue = "exampleorg/repo#5"
+	const worklogURL = "https://github.com/exampleorg/repo/issues/6"
+	const date = "2026-08-10"
+	for _, editor := range []string{"pending commits", "saved entry"} {
+		t.Run(editor, func(t *testing.T) {
+			ui := editorUI(t)
+			defer fyne.CurrentApp().Quit()
+			ui.Cfg.WorklogOwner = "team-alex"
+			ui.Win.Resize(fyne.NewSize(1100, 760))
+			listeners := len(ui.LogDayListeners)
+			if editor == "pending commits" {
+				group := pendingCommit("aaaaaaa", issue, date+"T10:00:00+08:00")
+				group.Remarks = "Fix the export"
+				logwork.OpenGroupEditor(ui, group)
+				walkRendered(ui.Win.Canvas().Overlays().Top(), func(o fyne.CanvasObject) {
+					if field, ok := o.(*widget.Entry); ok && field.PlaceHolder == "480" {
+						field.SetText("60")
+					}
+				})
+			} else {
+				rows, err := ui.Store.AppendRows([]backend.Row{{
+					"date": date, "minutes": "60", "issue": issue,
+					"remarks": "Fix the export", "owner": "team-alex",
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				logwork.OpenPendingIssue(ui, rows, nil)
+			}
+
+			pushes := 0
+			oldPush := backend.PushEntry
+			t.Cleanup(func() { backend.PushEntry = oldPush })
+			backend.PushEntry = func(_ backend.Config, _, _, _ string, minutes int, _, _, _, resume, _ string, _ ...func(backend.FetchProgress)) (backend.PushResult, error) {
+				pushes++
+				if minutes != 60 {
+					t.Fatalf("push used %d minutes, want 60", minutes)
+				}
+				if pushes == 1 {
+					return backend.PushResult{URL: worklogURL, Problems: []string{"Project unavailable"}}, nil
+				}
+				if resume != worklogURL {
+					t.Fatalf("retry used URL %q, want %q", resume, worklogURL)
+				}
+				return backend.PushResult{URL: worklogURL}, nil
+			}
+			test.Tap(waitForButton(t, ui.Win, "Save & push"))
+			result := ui.Win.Canvas().Overlays().Top()
+			if result == nil || !hasLabel(result, "Push incomplete") || !hasLabel(result, "Project unavailable") {
+				t.Fatal("Save & push did not open the incomplete push popup")
+			}
+			test.Tap(waitForButton(t, ui.Win, "Push again"))
+			result = ui.Win.Canvas().Overlays().Top()
+			if result == nil || !hasLabel(result, "Push complete") || !hasLabel(result, "Pushed:") {
+				t.Fatal("retry did not open the completed push popup")
+			}
+			test.Tap(waitForButton(t, ui.Win, "OK"))
+			if ui.Win.Canvas().Overlays().Top() != nil || len(ui.LogDayListeners) != listeners {
+				t.Fatal("the editor should close after saving and pushing")
+			}
+			rows, err := ui.Store.ReadRows()
+			if err != nil || pushes != 2 || len(rows) != 1 || rows[0]["issue_url"] != worklogURL || rows[0]["pushed_at"] == "" {
+				t.Fatalf("expected two pushes of one saved entry, got %d pushes, %v, %v", pushes, rows, err)
+			}
+		})
+	}
+}

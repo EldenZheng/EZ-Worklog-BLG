@@ -59,7 +59,7 @@ func TestPendingTileShrinksUnderThePointerAndReturns(t *testing.T) {
 		back.Tick(0.5)
 		mid := shot.Size().Width
 		back.Tick(1)
-		if !tile.Content.Visible() || shot.Visible() || mid >= size.Width {
+		if !tile.Content.Visible() || shot.Visible() || mid >= size.Width+2*pictureMargin {
 			t.Fatalf("ignored=%v: the tile should spring back and end at rest (mid-return width %v)", ignored, mid)
 		}
 		if tile.Size() != size || tile.Position() != pos {

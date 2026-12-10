@@ -37,7 +37,8 @@ func BuildCommitListTab(ui *shell.UI) fyne.CanvasObject {
 	})
 	here := widget.NewButton("This week", func() { walkTo(backend.WeekStartOf(shell.Today())) })
 	refresh := widget.NewButtonWithIcon("Refresh from GitHub", theme.ViewRefreshIcon(), func() {
-		ui.LoadWeekCommits(true)
+		ui.NeedSettings("Reading your commits from GitHub", "", []shell.Setting{shell.ReposSetting},
+			func() { ui.LoadWeekCommits(true) }, nil)
 	})
 
 	ui.CommitTitle = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})

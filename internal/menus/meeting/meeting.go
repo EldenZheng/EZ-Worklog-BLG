@@ -72,7 +72,8 @@ func BuildMeetingTab(ui *shell.UI) fyne.CanvasObject {
 	})
 	here := widget.NewButton("This week", func() { walkTo(shell.MeetingWeekStartOf(shell.Today())) })
 	refresh := widget.NewButtonWithIcon("Refresh from GitHub", theme.ViewRefreshIcon(), func() {
-		LoadMeetingCommits(ui, true)
+		ui.NeedSettings("Reading your meetings from GitHub", "", []shell.Setting{shell.ReposSetting},
+			func() { LoadMeetingCommits(ui, true) }, nil)
 	})
 
 	ui.MeetingTitle = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})

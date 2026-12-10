@@ -234,7 +234,7 @@ func TestWorklogIssueFieldPrefersReportedAndKeepsFormerNameCompatible(t *testing
 func TestManualIssueKindsAreCreatedAsWorklog(t *testing.T) {
 	previous := Gh
 	t.Cleanup(func() { Gh = previous })
-	for _, kind := range []string{KindMeeting, KindBulkReview, KindIndependent} {
+	for _, kind := range []string{KindMeeting, KindBulkReview} {
 		t.Run(kind, func(t *testing.T) {
 			owner := "manual-worklog-type-tests-" + strings.ReplaceAll(kind, "_", "-")
 			typed := false
@@ -262,11 +262,40 @@ func TestManualIssueKindsAreCreatedAsWorklog(t *testing.T) {
 			}
 			cfg := Config{MeetingRepo: owner + "/repo", BulkCodeReviewRepo: owner + "/repo", WorklogOwner: "team-alex"}
 			patch, err := EnsureIssueRef(cfg, Row{"id": "row", "type": kind, "date": "2026-11-19", "remarks": "- work",
-				"parent_repo": owner + "/repo", "parent_title": "Independent work", "meeting_title": "Planning"})
-			if err != nil || patch["issue"] == "" || !typed {
+				"meeting_title": "Planning"})
+			if err != nil || patch["issue"] == "" || patch["mode"] != "issue" || !typed {
 				t.Fatalf("manual issue type was not Worklog: %v %v", patch, err)
 			}
 		})
+	}
+}
+
+func TestIndependentIssueRetryFindsEarlierParentOrStandaloneIssue(t *testing.T) {
+	oldGh := Gh
+	t.Cleanup(func() { Gh = oldGh })
+	const url = "https://github.com/independent-retry/repo/issues/2"
+	marker := entryMarker("parent-batch")
+	Gh = func(args []string, _ ...string) (string, error) {
+		switch {
+		case len(args) > 1 && args[0] == "api" && args[1] == "user":
+			return "tester", nil
+		case strings.Contains(strings.Join(args, " "), "filterBy:{createdBy:"):
+			return fmt.Sprintf(`{"data":{"repository":{"issues":{"nodes":[{"number":2,"url":%q,"body":%q}]}}}}`, url, marker), nil
+		default:
+			t.Fatalf("unexpected call while recovering the existing issue: %v", args)
+			return "", nil
+		}
+	}
+	r := Row{"type": KindIndependent, "id": "draft", "date": "2026-11-21", "parent_repo": "independent-retry/repo", "parent_title": "Notes", "independent_batch": "batch", "mode": "subissue"}
+	patch, err := EnsureIssueRef(Config{}, r)
+	if err != nil || patch["issue"] != "independent-retry/repo#2" || patch["mode"] != "subissue" {
+		t.Fatalf("shared parent was not recovered: %v, %v", patch, err)
+	}
+	r["independent_batch"], r["mode"] = "", "issue"
+	marker = entryMarker("draft")
+	patch, err = EnsureIssueRef(Config{}, r)
+	if err != nil || patch["issue"] != "independent-retry/repo#2" || patch["mode"] != "issue" {
+		t.Fatalf("older standalone issue was not recovered: %v, %v", patch, err)
 	}
 }
 

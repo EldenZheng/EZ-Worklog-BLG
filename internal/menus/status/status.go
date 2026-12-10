@@ -431,25 +431,37 @@ func DrawDayPanel(ui *shell.UI) {
 			head = container.NewVBox(head,
 				shell.ParentTag(backend.OrDefault(it.ParentTitle, "Parent issue"), it.ParentURL))
 		}
-		var card []fyne.CanvasObject
-		if it.Backdated() {
-			pushed := widget.NewLabelWithStyle("Pushed "+it.Created, fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
-			card = append(card, pushed)
-		}
-		if strings.TrimSpace(it.Remarks) != "" {
-			rem := widget.NewLabel(it.Remarks)
-			rem.Wrapping = fyne.TextWrapWord
-			card = append(card, rem)
-		}
-
 		// The same org-tinted bubble a worklog wears on Log Work. The heading
 		// and parent stay; the rest folds away under the gold arrow at its right,
 		// shut until opened, and stays as left while the panel is redrawn.
 		bubble := fyne.CanvasObject(head)
-		if len(card) > 0 {
+		remarks := it.Remarks
+		if strings.TrimSpace(remarks) == "" {
+			remarks = backend.WorklogRemarks(it.Body)
+		}
+		hasRemarks, backdated := strings.TrimSpace(remarks) != "", it.Backdated()
+		if hasRemarks || backdated {
 			key := bubbleKey(it)
-			line, area := shell.CollapseLine(head, nil, container.NewVBox(card...), openBubbles[key], 0,
-				func(open bool) { openBubbles[key] = open }, relayout)
+			details := container.NewVBox()
+			// Parse Markdown only when the details are opened.
+			populate := func() {
+				if backdated {
+					details.Add(widget.NewLabelWithStyle("Pushed "+it.Created, fyne.TextAlignLeading, fyne.TextStyle{Italic: true}))
+				}
+				if hasRemarks {
+					details.Add(shell.StatusRemarks(remarks, it.Body, it.URL))
+				}
+			}
+			if openBubbles[key] {
+				populate()
+			}
+			line, area := shell.CollapseLine(head, nil, details, openBubbles[key], 0, func(open bool) {
+				openBubbles[key] = open
+				if open && len(details.Objects) == 0 {
+					populate()
+					relayout(true)
+				}
+			}, relayout)
 			bubble = container.NewVBox(line, area)
 		}
 		body = append(body, shell.OrgBubble(shell.OrgColor(ui.Cfg, org), bubble))

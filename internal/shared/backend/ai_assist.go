@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -141,13 +142,14 @@ func PRNotesPrompt(prURL string, brief PullRequestBrief) string {
 }
 
 // SuggestPRNotes asks the AI for a reviewed PR's worklog points, one per
-// line without the bullet.
-func SuggestPRNotes(command, prURL string) ([]string, error) {
+// line without the bullet. status is as in SuggestWorklogTitle.
+func SuggestPRNotes(ctx context.Context, command, prURL string, status func(string)) ([]string, error) {
+	status("Reading the PR from GitHub")
 	brief, err := FetchPullRequestBrief(prURL)
 	if err != nil {
 		return nil, err
 	}
-	out, label, err := askCLI(command, PRNotesPrompt(prURL, brief))
+	out, label, err := askCLI(ctx, command, PRNotesPrompt(prURL, brief), status)
 	if err != nil {
 		return nil, err
 	}
@@ -167,8 +169,8 @@ func CleanBullets(out string) []string {
 		if l == "" || strings.HasPrefix(l, "```") {
 			continue
 		}
-		if note, ok := reviewNoteLine(l); ok {
-			if note = strings.Trim(note, "*` "); note != "" {
+		if note, ok := bulletText(l); ok {
+			if note != "" {
 				bullets = append(bullets, note)
 			}
 			continue
@@ -190,12 +192,13 @@ func RemarksPrompt(text string) string {
 }
 
 // SummarizeRemarks asks the AI to cut text down to Worklog remarks that fit
-// RemarkCap. An answer still too long loses whole points from the end.
-func SummarizeRemarks(command, text string) (string, error) {
+// RemarkCap. An answer still too long loses whole points from the end. status
+// is as in SuggestWorklogTitle.
+func SummarizeRemarks(ctx context.Context, command, text string, status func(string)) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("nothing to summarise yet")
 	}
-	out, label, err := askCLI(command, RemarksPrompt(text))
+	out, label, err := askCLI(ctx, command, RemarksPrompt(text), status)
 	if err != nil {
 		return "", err
 	}

@@ -35,11 +35,11 @@ func TestSuggestPRNotesReadsThePRAndReturnsItsPoints(t *testing.T) {
 			Reviews: []string{"APPROVED: lgtm"}, Comments: []string{"a.ts: preselected rows past 50 are dropped"}}, nil
 	}
 	var prompt string
-	runTitleCLI = func(_ context.Context, _ TitleCLI, p string) (string, error) {
+	runTitleCLI = func(_ context.Context, _ TitleCLI, p string, _ func(string)) (string, error) {
 		prompt = p
 		return "- Loads 50 rows a page\n- Keeps preselected rows", nil
 	}
-	got, err := SuggestPRNotes("claude", "https://github.com/o/r/pull/1")
+	got, err := SuggestPRNotes(context.Background(), "claude", "https://github.com/o/r/pull/1", func(string) {})
 	if err != nil || len(got) != 2 || got[0] != "Loads 50 rows a page" {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -54,14 +54,14 @@ func TestSuggestPRNotesReadsThePRAndReturnsItsPoints(t *testing.T) {
 func TestSummarizeRemarksFitsTheCap(t *testing.T) {
 	old := runTitleCLI
 	t.Cleanup(func() { runTitleCLI = old })
-	runTitleCLI = func(context.Context, TitleCLI, string) (string, error) {
+	runTitleCLI = func(context.Context, TitleCLI, string, func(string)) (string, error) {
 		return strings.Repeat("- "+strings.Repeat("z", 300)+"\n", 6), nil
 	}
-	got, err := SummarizeRemarks("claude", strings.Repeat("long notes ", 200))
+	got, err := SummarizeRemarks(context.Background(), "claude", strings.Repeat("long notes ", 200), func(string) {})
 	if err != nil || len(got) > RemarkCap || !strings.HasPrefix(got, "- z") {
 		t.Fatalf("got %d chars, %v", len(got), err)
 	}
-	if _, err := SummarizeRemarks("claude", " "); err == nil {
+	if _, err := SummarizeRemarks(context.Background(), "claude", " ", func(string) {}); err == nil {
 		t.Fatal("nothing to summarise should be an error")
 	}
 }

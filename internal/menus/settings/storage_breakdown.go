@@ -26,6 +26,7 @@ var storageCategoryColours = map[backend.StorageKind]color.NRGBA{
 	backend.StorageProjectHistory: {R: 0xa7, G: 0x8b, B: 0xfa, A: 0xff},
 	backend.StoragePlans:          {R: 0x22, G: 0xb8, B: 0xcf, A: 0xff},
 	backend.StorageIssueCache:     {R: 0xf9, G: 0x73, B: 0x16, A: 0xff},
+	backend.StorageImages:         {R: 0x61, G: 0xa5, B: 0x96, A: 0xff},
 	backend.StorageSupport:        {R: 0x4a, G: 0xde, B: 0x80, A: 0xff},
 	backend.StorageExports:        {R: 0xfb, G: 0x71, B: 0x85, A: 0xff},
 	backend.StorageHistory:        {R: 0x14, G: 0xb8, B: 0xa6, A: 0xff},

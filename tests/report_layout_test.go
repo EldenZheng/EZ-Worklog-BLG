@@ -49,7 +49,7 @@ func TestReportProjectsSavedSupportDraftsWithoutCountingPartialPushTwice(t *test
 	if !contains(payableCard, "RM 0.00") || contains(payableCard, "RM 400.00") {
 		t.Fatalf("payable after pendings should use the earned support amount: %v", payableCard)
 	}
-	if !contains(bonusCard, "RM 400.00") || !contains(bonusCard, "Projected · 1 set including 6 saved drafts") || strings.Contains(strings.Join(bonusCard, "\n"), " earned") {
+	if !contains(bonusCard, "RM 400.00") || !contains(bonusCard, "Projected: 1 set including 6 saved drafts") || strings.Contains(strings.Join(bonusCard, "\n"), " earned") {
 		t.Fatalf("the blue card should show the projected amount and set count: %v", bonusCard)
 	}
 	if got := labels(ui.RepBox); !contains(got, "0m") {
@@ -137,7 +137,7 @@ func TestReportPutsMoneyAboveTheChartAndTimeBelowIt(t *testing.T) {
 	}
 	wants := [][]string{
 		{"Payable", "RM 258.00", "1.00 days × RM 133.00", "(RM 133.00 before support)", "Converted: IDR 980.40"},
-		{"Payable after pendings", "RM 324.50", "1.50 days × RM 133.00", "(RM 199.50 before support)", "Converted: IDR 1,233.10"},
+		{"Payable after pendings", "RM 324.50", "1.50 days, +RM 66.50 pending", "(RM 199.50 before support)", "Converted: IDR 1,233.10"},
 		{"Support bonus", "RM 125.00", "Converted: IDR 475.00"},
 	}
 	for i, want := range wants {
@@ -165,11 +165,11 @@ func TestReportPutsMoneyAboveTheChartAndTimeBelowIt(t *testing.T) {
 		blueAside := false
 		walk(card, func(o fyne.CanvasObject) {
 			if text, ok := o.(*canvas.Text); ok && text.Text == beforeSupport[i] && sameColor(text.Color, report.ReportSupportAccent()) {
-				blueAside = text.Alignment == fyne.TextAlignTrailing && text.TextSize == theme.Size(theme.SizeNameCaptionText)
+				blueAside = text.Alignment == fyne.TextAlignTrailing && text.TextSize == theme.TextSize()
 			}
 		})
 		if !blueAside {
-			t.Fatal("each payable card should inline its pre-support value in small blue text")
+			t.Fatal("each payable card should inline its pre-support value in blue, at body size")
 		}
 	}
 	conversions := []struct {
@@ -193,13 +193,26 @@ func TestReportPutsMoneyAboveTheChartAndTimeBelowIt(t *testing.T) {
 	}
 	inlineDetails := [][2]string{
 		{"1.00 days × RM 133.00", "Converted: IDR 980.40"},
-		{"1.50 days × RM 133.00", "Converted: IDR 1,233.10"},
+		{"1.50 days, +RM 66.50 pending", "Converted: IDR 1,233.10"},
 		{"7 issues, 1 set(s)", "Converted: IDR 475.00"},
 	}
 	for i, detail := range inlineDetails {
 		if !hasInlineReportDetail(top.Objects[i], detail[0], detail[1]) {
 			t.Fatalf("card %d should keep %q inline with %q", i, detail[0], detail[1])
 		}
+	}
+	// The pending note fits one line beside its conversion.
+	oneLine, pendingNote := widget.NewLabel("x").MinSize().Height, false
+	walk(top.Objects[1], func(o fyne.CanvasObject) {
+		if l, ok := o.(*widget.Label); ok && strings.Contains(l.Text, "pending") {
+			pendingNote = true
+			if l.Size().Height > oneLine {
+				t.Fatalf("the pending note should fit one line: %q is %v tall, a line is %v", l.Text, l.Size().Height, oneLine)
+			}
+		}
+	})
+	if !pendingNote {
+		t.Fatal("the pending note was not found")
 	}
 	if got := labels(top.Objects[2]); !inOrder(got, "7 issues, 1 set(s)", "Converted: IDR 475.00") {
 		t.Fatalf("support conversion should follow the set count: %v", got)
@@ -239,7 +252,7 @@ func TestReportPutsMoneyAboveTheChartAndTimeBelowIt(t *testing.T) {
 	// The time past 480 has a beige section of its own: how much in all, then
 	// each day over, the most extra first.
 	got := labels(bottomScroll.Content)
-	if !contains(got, "Extra past 480") || !contains(got, "1 day over 480") ||
+	if !contains(got, "Extra past 480") || !inOrder(got, "Extra past 480", "Time past 480", "2h", "Days past 480") ||
 		!inOrder(got, "Extra past 480", "2026-08-11", "600", "120") {
 		t.Fatalf("the report should list the days past 480 with their extra: %v", got)
 	}
@@ -306,8 +319,8 @@ func hasInlineReportDetail(o fyne.CanvasObject, left, right string) bool {
 	return false
 }
 
-// The SOP is expected to count only five days past 480. Until that is final,
-// the five with the most extra are numbered and drawn in gold.
+// Time past 480 counts on the period's five highest days only, numbered and
+// drawn in gold, each adding half a day per full 4 hours up to 15h.
 func TestExtraPast480MarksTheTopFive(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()
@@ -337,6 +350,29 @@ func TestExtraPast480MarksTheTopFive(t *testing.T) {
 	}
 	if !contains(got, "420 MAX") || !contains(got, "480 MAX") {
 		t.Fatalf("days at 15h or more should say MAX: %v", got)
+	}
+	// 960 and 900 reach 12h: half a day each. 700 is a top day short of the
+	// step; 490, outside the top five, adds nothing.
+	adds := map[string]int{}
+	for i, l := range got {
+		if l == "+0.5 day" || l == "—" || (l == "0" && i > 0 && got[i-1] != "Logged (min)") {
+			adds[l]++
+		}
+	}
+	if !inOrder(got, "1. 2026-08-08", "+0.5 day", "3. 2026-08-07", "2026-08-03", "—") ||
+		adds["+0.5 day"] != 2 || adds["0"] != 3 || adds["—"] != 1 {
+		t.Fatalf("each day past 480 should say what it adds (%v): %v", adds, got)
+	}
+	// 6 days at 480 and 1 extra day, at RM 133.00 a day.
+	footnote := ""
+	walk(ui.RepBox, func(o fyne.CanvasObject) {
+		if r, ok := o.(*widget.RichText); ok && strings.Contains(r.String(), "8h on every day left") {
+			footnote = r.String()
+		}
+	})
+	if !contains(got, "1.0 days × RM 133.00") || !contains(got, "7.00 days × RM 133.00") ||
+		!strings.Contains(footnote, "Includes 1.0 days for hours past 8 on your top 5 days.") {
+		t.Fatalf("the extra days should be paid at the daily rate (footnote %q): %v", footnote, got)
 	}
 	gold := 0
 	walk(ui.RepBox, func(o fyne.CanvasObject) {

@@ -53,6 +53,7 @@ func (s *arrivalState) stop() {
 type Arrival struct {
 	state   *arrivalState
 	elapsed time.Duration // how far into the arrival this draw comes in
+	held    bool          // it waits for Release
 }
 
 // Arrival is slot's arrival for identity: a new one when identity is new to
@@ -137,7 +138,30 @@ func (a *Arrival) play(anim *fyne.Animation, ended *func()) {
 	}
 	s.live++
 	s.running = append(s.running, anim)
-	anim.Start()
+	if !a.held {
+		anim.Start()
+	}
+}
+
+// Hold keeps the arrival at its start, its pieces covered, until Release: for
+// the contents of a popup, which would otherwise arrive unseen behind the
+// picture the popup opens as (see WhenOpen).
+func (a *Arrival) Hold() *Arrival {
+	if a != nil {
+		a.held = true
+	}
+	return a
+}
+
+// Release plays an arrival kept by Hold, unless another has replaced it.
+func (a *Arrival) Release() {
+	if a == nil || !a.held {
+		return
+	}
+	a.held = false
+	for _, anim := range a.state.running {
+		anim.Start()
+	}
 }
 
 // easeOutQuart settles more softly than a cubic: most of the move early, then a
@@ -310,7 +334,14 @@ type Reveal struct {
 	OnDismiss func()
 	// Fold makes the reveal ask for only its share of the content's height,
 	// so whatever holds it grows and shrinks with it (a drop-down).
-	Fold  bool
+	Fold bool
+	// Frame, when set, is drawn behind the content at the size that shows,
+	// so an outline round a drop-down follows its edge as it unfolds rather
+	// than being cut away with the content and snapping in whole at the end.
+	// While cut, the content stops Inset short of the frame's foot, so it
+	// never runs over the outline there.
+	Frame fyne.CanvasObject
+	Inset float32
 	clip  *clipBox
 	share float32
 }
@@ -380,7 +411,15 @@ func (r *Reveal) layout(size fyne.Size) {
 	}
 	full := size
 	if r.Fold {
-		full.Height = max(size.Height, r.Content.MinSize().Height)
+		// A folding reveal is given only the share of its height that shows:
+		// the content keeps the height it has unfolded, so it is uncovered
+		// with the menu's edge, not squeezed, even when it scrolls and asks
+		// for little height of its own.
+		unfolded := size.Height
+		if r.share > 0 {
+			unfolded = size.Height / r.share
+		}
+		full.Height = max(unfolded, r.Content.MinSize().Height)
 	}
 	if r.Content.Position() != fyne.NewPos(0, 0) {
 		r.Content.Move(fyne.NewPos(0, 0))
@@ -388,7 +427,16 @@ func (r *Reveal) layout(size fyne.Size) {
 	if r.Content.Size() != full {
 		r.Content.Resize(full)
 	}
-	r.clip.Resize(fyne.NewSize(size.Width, full.Height*r.share))
+	shown := full.Height * r.share
+	cut := shown
+	if r.Frame != nil {
+		r.Frame.Move(fyne.NewPos(0, 0))
+		r.Frame.Resize(fyne.NewSize(size.Width, shown))
+		if r.share < 1 {
+			cut = max(0, shown-r.Inset)
+		}
+	}
+	r.clip.Resize(fyne.NewSize(size.Width, cut))
 }
 
 func (rr *revealRenderer) MinSize() fyne.Size {
@@ -419,10 +467,14 @@ func (rr *revealRenderer) Refresh() {
 }
 
 func (rr *revealRenderer) Objects() []fyne.CanvasObject {
+	shown := rr.r.Content
 	if rr.clipped {
-		return []fyne.CanvasObject{rr.r.clip}
+		shown = rr.r.clip
 	}
-	return []fyne.CanvasObject{rr.r.Content}
+	if rr.r.Frame != nil {
+		return []fyne.CanvasObject{rr.r.Frame, shown}
+	}
+	return []fyne.CanvasObject{shown}
 }
 
 func (rr *revealRenderer) Destroy() {}

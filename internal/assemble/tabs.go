@@ -11,6 +11,7 @@ import (
 	"worklog/internal/menus/loglist"
 	"worklog/internal/menus/logwork"
 	"worklog/internal/menus/meeting"
+	"worklog/internal/menus/notifications"
 	"worklog/internal/menus/projects"
 	"worklog/internal/menus/report"
 	"worklog/internal/menus/settings"
@@ -33,6 +34,7 @@ func BuildAllTabs(ui *shell.UI) {
 		container.NewTabItem(shell.KanbanTabName, kanban.BuildKanbanTab(ui)),
 		container.NewTabItem(shell.PlannerTabName, kanban.BuildPlannerTab(ui)),
 		container.NewTabItem(shell.ProjectsTabName, projects.BuildProjectsTab(ui)),
+		container.NewTabItemWithIcon(shell.NotificationsTabName, shell.BellIcon(), notifications.BuildNotificationsTab(ui)),
 	)
 	// Kanban and the Sprint Calendar share one redraw, which skips whichever
 	// of the two is out of sight; opening it draws what it missed.

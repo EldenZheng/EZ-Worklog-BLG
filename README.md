@@ -18,6 +18,8 @@ period totalled against a daily target.
 Built with [Fyne](https://fyne.io). All GitHub access goes through the
 [`gh` CLI](https://cli.github.com), so the app never handles a token itself.
 
+In worklog remarks, paste a screenshot with **Ctrl+V** on Windows or **Command+V** on macOS. **Preview** shows the local image. Saving a draft keeps it under `data/attachments/`. **Push** uploads it to the destination repository using your GitHub CLI sign-in and inserts its hosted URL into the outgoing Markdown. Images can be up to 10 MB and require write access to that repository.
+
 ## Tabs
 
 | Tab | What it does |
@@ -499,13 +501,20 @@ GitHub links.
 | **Code Review** | One PR: the app resolves the issue named by its `Refs`. If several issues are referenced, choose one beside the link. A direct issue works too. The entry carries a purple Code review badge. |
 | **Bulk Review** | A growing two-column PR/minutes sheet. It totals the rows and creates one daily `<Name> Code Review: <date>` issue in the configured bulk-review repository on push. |
 | **Meeting** | Meeting and ad-hoc time with an editable issue title, notes and optional recording link, filed in the configured meeting repository. |
-| **Independent** | Work with no existing issue: choose a repository, enter the new parent issue's title and description, then the worklog details. The parent and its worklog are created on the first push. |
+| **Independent** | Group related work under one new Ad Hoc task in a repository you choose. Add a row per Worklog with its own title, remarks and minutes. Suggest can fill the combined parent title or each child title. The parent and each Worklog have separate Ad Hoc prefix checkboxes. |
 | **Create Weekday Support Slate** | Paste the team's support epic, choose the week, and tap any public holidays to skip them. **Save drafts** opens that week in **Saved locally** with turquoise drafts prefilled with the shift minutes from Settings. Push each entry on or after its Malaysia date. The first push creates your weekly epic. |
 | **Create Weekend Support Slate** | Paste the team's support epic, choose the week, and tap any weekday public holidays. **Save drafts** opens that week in the **Saved locally** calendar and puts a dark-blue draft on each day. Each draft has its own shift, title, and support questions. Push each entry on or after its Malaysia date. The first push creates your weekly epic, and past days get a `Logged for YYYY-MM-DD` line. |
 
 **Save locally** keeps a draft under **Saved locally, not pushed yet**; **Save &
 push** sends it to GitHub. Drafts can be sorted by duration or earliest creation.
 The same search narrows pending commits, saved entries and the Log Work calendar.
+
+Worklog remarks open on **Write**. Select text and click a formatting icon
+for a heading, emphasis, quote, code, link or list. Hover over an icon to see
+its name. **Preview** shows the formatted remarks as they appear in Status.
+Click **Write** to keep editing. In Bulk Review, each line becomes one point
+under its PR and supports inline formatting and task checkboxes.
+
 The remarks editor counts towards the board's 1024-character limit. At the
 limit, **Separate worklog remarks** offers an animated checkbox; selecting it
 slides a second field in from the right. Edit the copy in that field to fit
@@ -770,6 +779,7 @@ Git and do not belong in a commit:
 | `sprint-planner.json` | local blocks, estimates, notes, calendar mode, filters and ordering |
 | `support-weeks.json` | the weeks selected for the weekday-support preview |
 | `projects.json` | named projects, parent scope, tab order and weekly status snapshots |
+| `discord-rules.json` | the Notifications page's Discord rules: each rule's group, day and time, condition and message, and the groups switched off (the webhook stays in Windows Credential Manager) |
 
 The historical GitHub backup is stored separately by default in the operating
 system's user-config folder under `EZ-Worklog/history/` (on Windows,
@@ -811,7 +821,7 @@ or hosted Worklog server. GitHub remains the source for pushed records.
 | Currency / Display in | Search dropdowns of the codes `open.er-api.com` has rates for. Display in is converted with a rate fetched from it, at most once a day; untick it to hide the conversion. |
 | Look back (days) | How far back the pending-commit scan goes. |
 | Push minutes to | Which issue field a push writes the entry's minutes to: **Worklog Reported(mins)** (default), **Worklog Approved(mins)**, or both. A retry or re-push uses the choice set at that time. |
-| AI for titles | The AI command-line assistant (Claude Code, Codex or Gemini CLI, whichever are installed) that **Suggest** asks for a Worklog title from the remarks. It runs on that CLI's own sign-in; Claude Code on a subscription uses your plan, not API credit. **None** hides Suggest. |
+| AI for titles | The AI command-line assistant (Claude Code, Codex or Gemini CLI, whichever are installed) that **Suggest** asks for a Worklog title from the remarks. It runs on that CLI's own sign-in; Claude Code on a subscription uses your plan, not API credit. **None** hides Suggest. Claude Code answers with the model you have picked in it. The progress popup says what the AI is doing (waiting, retrying an overloaded model, writing) and for how long; **Cancel** stops it, and a failure says why. |
 | Repo folders | Folders containing your local clones. Clones nested up to four folders down are found too (a library cloned inside a project, such as `<project>/micro-fe/projects/<library>`), skipping hidden folders, `node_modules` and build output. When a repository is cloned in several places, a commit's reference is added in the clone the commit was made in. Clone discovery and local Git log scans share at most two workers, or one on machines with one or two logical CPUs, to reduce startup contention. |
 | Clean up after (days) | Forgets ignored commits and commit details on pushed entries after this many days (or the lookback, if longer). The worklog entries stay. Blank keeps everything. |
 | Finished report range (months) | Months per page in Projects' Finished report; clicking its month label opens all weeks. |
@@ -852,6 +862,7 @@ Each menu has its own package; anything two menus share lives under `shared`.
 | `internal/menus/status` | Status calendar and day panel |
 | `internal/menus/report` | Report, its chart and CSV export |
 | `internal/menus/settings` | Settings |
+| `internal/menus/notifications` | Notifications (the bell beside the gear): the Discord posts and their scheduled tasks |
 | `internal/menus/kanban` | Kanban board |
 | `internal/menus/sprintcalendar` | Sprint Calendar and plan upkeep |
 | `internal/menus/projects` | Projects: saved projects, child-issue fetch, figures and charts |

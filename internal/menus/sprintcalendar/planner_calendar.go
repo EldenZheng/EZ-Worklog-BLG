@@ -123,11 +123,7 @@ func Calendar(k *shell.KanbanUI) fyne.CanvasObject {
 	sprintSelect.OnChanged = func(v string) {
 		for i, label := range options {
 			if label == v {
-				p := k.Plan
-				p.CalendarSprint = keys[i]
-				if !k.Save(p) {
-					return
-				}
+				// Remembered for this run only, not saved.
 				k.CalendarSprint = keys[i]
 				for _, g := range groups {
 					if g.Key == keys[i] {
@@ -510,14 +506,7 @@ func Calendar(k *shell.KanbanUI) fyne.CanvasObject {
 	// Work keep theirs by their controls.
 	// The legend scrolls sideways, so it takes the row's free width; beside the
 	// checkbox as a left part it was squeezed to nothing.
-	types := shell.ItemTypeControls(k.VisibleCalendarType, func(selected []string) {
-		chosen := append([]string{}, selected...)
-		p := k.Plan
-		p.CalendarTypes = &chosen
-		if k.Save(p) {
-			DrawKeepingCalendarScroll(k)
-		}
-	})
+	types := calendarTypeControls(k)
 	noteRow := container.NewBorder(nil, nil, nil, container.NewHBox(types, shell.SupportChoice(support, rota).View), k.ProjectLegend(true))
 	shell.ShowIf(periodNote, periodNote.Text != "")
 	legend := container.NewBorder(nil, nil, nil, shell.WeekCaption("Projects: GitHub · Gold: drafts/support · Purple: plans"), nil)

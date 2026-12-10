@@ -55,17 +55,40 @@ func reportMetricWithAside(value, label, note, aside, conversion string) fyne.Ca
 // they can count up when the period arrives.
 var metricFigures []*canvas.Text
 
-func reportMetricContent(value, note, aside, conversion string, amountColor, conversionColor color.Color) fyne.CanvasObject {
-	amount := canvas.NewText(value, amountColor)
+// reportFigure is a tile's big figure, inset to share the labels' left edge.
+func reportFigure(value string, c color.Color) fyne.CanvasObject {
+	amount := canvas.NewText(value, c)
 	metricFigures = append(metricFigures, amount)
 	amount.TextSize = theme.Size(theme.SizeNameHeadingText)
 	amount.TextStyle = fyne.TextStyle{Bold: true}
-	// Match the labels' inset so the large figure shares their left edge.
-	var figure fyne.CanvasObject = container.New(
-		layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), amount)
+	return container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), amount)
+}
+
+// reportFigureWithFacts is a big figure with its note and conversion on the
+// left, and facts beside it on the right: a label and a value each.
+func reportFigureWithFacts(value, note, conversion string, facts [][2]string) fyne.CanvasObject {
+	left := []fyne.CanvasObject{reportFigure(value, theme.Color(theme.ColorNameForeground)), reportText(note)}
+	if conversion != "" {
+		converted := canvas.NewText(conversion, ReportConversionAccent())
+		metricFigures = append(metricFigures, converted)
+		converted.TextSize = theme.Size(theme.SizeNameSubHeadingText)
+		converted.TextStyle = fyne.TextStyle{Bold: true}
+		left = append(left, container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), converted))
+	}
+	grid := container.New(layout.NewFormLayout())
+	for _, f := range facts {
+		grid.Add(widget.NewLabel(f[0]))
+		grid.Add(widget.NewLabelWithStyle(f[1], fyne.TextAlignTrailing, fyne.TextStyle{Bold: true, Monospace: true}))
+	}
+	return container.NewBorder(nil, nil, nil, container.NewVBox(layout.NewSpacer(), grid, layout.NewSpacer()),
+		container.NewVBox(left...))
+}
+
+func reportMetricContent(value, note, aside, conversion string, amountColor, conversionColor color.Color) fyne.CanvasObject {
+	figure := reportFigure(value, amountColor)
 	if aside != "" {
 		bonus := canvas.NewText(aside, ReportSupportAccent())
-		bonus.TextSize = theme.Size(theme.SizeNameCaptionText)
+		bonus.TextSize = theme.TextSize()
 		bonus.TextStyle = fyne.TextStyle{Bold: true}
 		bonus.Alignment = fyne.TextAlignTrailing
 		figure = container.NewBorder(nil, nil, nil, container.NewCenter(bonus), figure)
@@ -185,11 +208,12 @@ func overTargetPanel(title string, content fyne.CanvasObject) fyne.CanvasObject 
 }
 
 // periodProjection is one of the period's two "if every day left is worked"
-// figures. On the left its name, the days left in bold gold and the days gone
-// under them; on the right, side by side with a gap, worklog pay alone and
-// with the support bonus, each amount over its conversion in green. Every
-// number counts up with the tiles when the period arrives.
-func periodProjection(title, left, gone string, pay [2][2]string) fyne.CanvasObject {
+// figures. On the left its name, the days left in bold gold, a gold bar of the
+// days gone out of all of them and the count under it; on the right, side by
+// side with a gap, worklog pay alone and with the support bonus, each amount
+// over its conversion in green. Every number counts up with the tiles when the
+// period arrives.
+func periodProjection(title, left, gone string, done, total int, pay [2][2]string) fyne.CanvasObject {
 	text := func(s string, c color.Color, size float32, bold bool, align fyne.TextAlign) *canvas.Text {
 		t := canvas.NewText(s, c)
 		t.TextSize, t.TextStyle, t.Alignment = size, fyne.TextStyle{Bold: bold}, align
@@ -204,6 +228,7 @@ func periodProjection(title, left, gone string, pay [2][2]string) fyne.CanvasObj
 	name := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	days := container.NewVBox(name, inset(container.NewVBox(
 		text(left, widgets.LogoGold, sub, true, fyne.TextAlignLeading),
+		daysGoneBar(done, total),
 		text(gone, muted, theme.CaptionTextSize(), false, fyne.TextAlignLeading))))
 
 	column := func(heading string, amounts [2]string) fyne.CanvasObject {
@@ -222,6 +247,27 @@ func periodProjection(title, left, gone string, pay [2][2]string) fyne.CanvasObj
 	// A gap under each projection, so the divider and the footnote do not sit
 	// on its figures.
 	return container.New(layout.NewCustomPaddedLayout(0, theme.Padding()*3, 0, 0), row)
+}
+
+// daysGoneBar is the days gone out of all of them, in gold. Its track is a
+// gold wash rather than the input colour, which vanishes on the green panel.
+func daysGoneBar(done, total int) fyne.CanvasObject {
+	const height = 8
+	track := canvas.NewRectangle(shell.BlendColor(theme.Color(theme.ColorNameBackground), widgets.LogoGold, 0.3))
+	track.CornerRadius = height / 2
+	track.SetMinSize(fyne.NewSize(0, height))
+	if total <= 0 || done <= 0 {
+		return track
+	}
+	part := min(float32(done)/float32(total), 1)
+	fill := canvas.NewRectangle(widgets.LogoGold)
+	fill.CornerRadius = height / 2
+	fill.SetMinSize(fyne.NewSize(0, height))
+	weights, parts := []float32{part}, []fyne.CanvasObject{fill}
+	if rest := 1 - part; rest > 0.001 {
+		weights, parts = append(weights, rest), append(parts, canvas.NewRectangle(color.Transparent))
+	}
+	return container.NewStack(track, container.New(widgets.NewTightRow(weights...), parts...))
 }
 
 // refreshRateIcon is a banknote, for the Report's "Refresh rate": the button

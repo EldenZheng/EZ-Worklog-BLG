@@ -91,3 +91,30 @@ func TestUnpushedWorkIsTaggedPendingPush(t *testing.T) {
 		t.Fatal("a pushed commit was tagged")
 	}
 }
+
+// A commit saved in an entry not pushed yet, such as one set for a later day,
+// is still unlogged: the branch gets no pull request offer until that entry is
+// pushed too.
+func TestSavedButUnpushedEntryKeepsBranchUnlogged(t *testing.T) {
+	store := backend.NewStore(tempDir(t))
+	pushed := backend.Row{"date": "2026-12-04", "type": backend.KindCommit, "issue": "o/r#6537", "mode": "subissue",
+		"refs": "o/r@ce5caca", "minutes": "120", "issue_url": "https://github.com/o/r/issues/7483", "pushed_at": "2026-12-04T10:12:47"}
+	later := backend.Row{"date": "2026-12-05", "type": backend.KindCommit, "issue": "o/r#6537", "mode": "subissue",
+		"refs": "o/r@682ab7c", "minutes": "150"}
+	if _, err := store.AppendRows([]backend.Row{pushed, later}); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := store.LoggedTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !logged("ce5caca0000000000000000000000000000000000", "Pushed work") {
+		t.Fatal("commit of a pushed entry not logged")
+	}
+	if !logged("1111111", "Refs o/r/issues/7483: more") {
+		t.Fatal("commit naming a pushed Worklog not logged")
+	}
+	if logged("682ab7c0000000000000000000000000000000000", "Saved for tomorrow") {
+		t.Fatal("commit of an entry only saved counted as logged")
+	}
+}

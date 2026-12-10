@@ -21,19 +21,15 @@ import (
 //   - codereview_bulk — the day's own "<Name> Code Review: <date>" issue, with
 //     all reviewed PR links and their minutes in its body.
 //   - independent — an issue that does not exist yet; the app creates it in a
-//     repo you pick, then logs under it the way a commit entry does.
+//     repo you pick as the parent for one or more Worklogs.
 //
 // All four save locally first and touch GitHub only on push, which is the same
 // bargain the commit entries make: nothing is created for an entry that ends up
 // being deleted or re-dated.
 
 const (
-	// The issue types the created kinds take. A meeting is not a piece of
-	// development work and the board types it apart; code review and independent
-	// entries are ordinary tasks.
-	meetingIssueType     = "Worklog"
-	independentIssueType = "Worklog"
-	codeReviewIssueType  = "Worklog"
+	meetingIssueType    = "Worklog"
+	codeReviewIssueType = "Worklog"
 
 	KindCommit      = "commit"
 	KindMeeting     = "meeting"
@@ -44,7 +40,14 @@ const (
 )
 
 func RowPushMode(r Row) string {
-	if RowCreatesOwnIssue(r) && r["type"] != KindIndependent {
+	if r["type"] == KindIndependent {
+		// Keep any standalone issue already created by the earlier build.
+		if r["mode"] == "issue" && r["issue"] != "" {
+			return "issue"
+		}
+		return "subissue"
+	}
+	if RowCreatesOwnIssue(r) {
 		return "issue"
 	}
 	if r["pushed_at"] != "" && r["mode"] == "issue" {
@@ -143,7 +146,7 @@ func MeetingTitle(cfg Config, date string) string {
 }
 
 // CodeReviewTitle is the auto-title a code-review sub-issue takes on push,
-// mirroring the "Worklog: <date>" default that other and independent entries
+// mirroring the "Worklog: <date>" default that other entries
 // wear. A review filed under someone else's issue reads on the board as
 // "Code Review: <date>" rather than as another Worklog stub.
 func CodeReviewTitle(date string) string {
@@ -203,6 +206,9 @@ func SingleCodeReviewTitle(cfg Config, what, date string) string {
 func SubTitleBaseFor(cfg Config, r Row) string {
 	if r["type"] == KindCodeReview {
 		return SingleCodeReviewTitle(cfg, r["worklog_title"], r["date"])
+	}
+	if r["type"] == KindIndependent && RowPushMode(r) == "subissue" {
+		return IndependentWorklogTitle(cfg, r)
 	}
 	return strings.TrimSpace(r["worklog_title"])
 }
@@ -381,7 +387,7 @@ func EnsureCodeReviewIssue(cfg Config, date, body string) (string, error) {
 // pushed, because its issue is decided when it is pushed rather than typed in.
 //
 // Meetings and code reviews go to their own daily issues and an independent
-// entry creates the parent it names, so all three sit on disk looking unfiled
+// entry creates the issue it names, so all three sit on disk looking unfiled
 // and are not. Reading an empty issue column as "nothing to push to" would grey
 // out the button on the kinds that were built to work that way.
 func PushableWithoutIssue(r Row) bool {
@@ -445,16 +451,13 @@ var githubPathRe = regexp.MustCompile(`(?i)^(?:(?:https?://)?(?:www\.)?github\.c
 // the kinds whose issue is only decided at push time. It returns the patch to
 // apply to the row, or an empty patch when there is nothing to resolve.
 func EnsureIssueRef(cfg Config, r Row) (Row, error) {
+	if r["type"] == KindIndependent {
+		return ensureIndependentIssue(r)
+	}
 	if strings.TrimSpace(r["issue"]) != "" {
 		return Row{}, nil // already filed somewhere
 	}
-	body := strings.TrimSpace(r["issue_body"])
-	if body == "" {
-		body = strings.TrimSpace(r["remarks"])
-	}
-	if body == "" {
-		body = strings.TrimSpace(r["description"])
-	}
+	body := TrimRemarks(OrDefault(r["issue_body"], OrDefault(r["remarks"], r["description"])))
 
 	switch r["type"] {
 	case KindMeeting:
@@ -489,18 +492,6 @@ func EnsureIssueRef(cfg Config, r Row) (Row, error) {
 			}
 			return Row{"issue": ref, "mode": "issue"}, nil
 		}
-
-	case KindIndependent:
-		repo := strings.TrimSpace(r["parent_repo"])
-		title := strings.TrimSpace(r["parent_title"])
-		if repo == "" || title == "" {
-			return Row{}, GhErr("This entry has no parent issue to create — set a repo and a title on it.")
-		}
-		_, ref, err := createTypedIssue(repo, title, body, independentIssueType)
-		if ref == "" {
-			return Row{}, err
-		}
-		return Row{"issue": ref, "mode": "subissue"}, nil
 	}
 	return Row{}, nil
 }

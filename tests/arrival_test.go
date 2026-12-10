@@ -304,7 +304,7 @@ func TestKindSwitchSlidesTheOldFormOut(t *testing.T) {
 	defer fyne.CurrentApp().Quit()
 	ui.Win.Resize(fyne.NewSize(1400, 900))
 	var morph *shell.Morph
-	var tabs *shell.UnderlineTabs
+	tabs := manualKindPicker(t, ui.Win.Content())
 	walk(ui.Win.Content(), func(o fyne.CanvasObject) {
 		switch x := o.(type) {
 		case *shell.Morph:
@@ -313,11 +313,9 @@ func TestKindSwitchSlidesTheOldFormOut(t *testing.T) {
 			if morph == nil {
 				morph = x
 			}
-		case *shell.UnderlineTabs:
-			tabs = x
 		}
 	})
-	if morph == nil || tabs == nil {
+	if morph == nil {
 		t.Fatal("the Log Work form or its tabs are missing")
 	}
 	morph.Snapshot()
@@ -441,12 +439,7 @@ func TestCommitsTabReplaysThePendingArrival(t *testing.T) {
 		{Date: "2026-08-10", Issue: "exampleorg/app#1", Commits: []backend.Commit{{Sha: "a", Repo: "exampleorg/app", Message: "one"}}},
 	}}
 	logwork.RenderPending(ui)
-	var tabs *shell.UnderlineTabs
-	walk(ui.Win.Content(), func(o fyne.CanvasObject) {
-		if x, ok := o.(*shell.UnderlineTabs); ok {
-			tabs = x
-		}
-	})
+	tabs := manualKindPicker(t, ui.Win.Content())
 	tabs.SetSelected("Worklog")
 	tabs.SetSelected("Commits")
 	arrived := false

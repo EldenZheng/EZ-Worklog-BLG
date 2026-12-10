@@ -286,6 +286,10 @@ type Morph struct {
 	Content fyne.CanvasObject
 	// Duration overrides the default when a view needs a longer slide.
 	Duration time.Duration
+	// OwnWidth lays the content out at its own width rather than the
+	// Morph's: a popup easing to the next message's width shows that message
+	// as it will stand, not squeezed and rewrapped on the way.
+	OwnWidth bool
 	height   float32 // shown height while moving; below zero, the content's own
 	shift    float32 // sideways offset while sliding in
 	move     *fyne.Animation
@@ -415,9 +419,13 @@ func (m *Morph) Change(dir int, relayout func(final bool)) {
 }
 
 func (m *Morph) layoutContent(size fyne.Size) {
-	full := m.Content.MinSize().Height
+	full := m.Content.MinSize()
+	width := size.Width
+	if m.OwnWidth {
+		width = full.Width
+	}
 	m.Content.Move(fyne.NewPos(m.shift, 0))
-	m.Content.Resize(fyne.NewSize(size.Width, max(full, size.Height)))
+	m.Content.Resize(fyne.NewSize(width, max(full.Height, size.Height)))
 	if m.old != nil {
 		m.old.Move(fyne.NewPos(m.oldShift, 0))
 	}

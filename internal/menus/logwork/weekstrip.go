@@ -517,6 +517,13 @@ func ExportWeekForEmail(ui *shell.UI, days []string, byDay map[string][]backend.
 		ui.Errf(err)
 		return
 	}
+	exported := 0
+	for _, it := range items {
+		exported += it.Minutes
+	}
+	// Kept for the Discord reminder, which asks after a week not exported by
+	// its last day of work. A week that cannot be kept is still exported.
+	_ = backend.RecordWeekExport(from, to, n, exported)
 
 	// Short, because the week itself is already on the tab behind this. All the
 	// dialog has to say is where the file went and what was left out of it.
@@ -785,6 +792,7 @@ func supportCustomerPreview(r backend.Row) string {
 		if !ok {
 			continue
 		}
+		answer = shell.RemarkTitle(strings.Join(strings.Fields(answer), " "))
 		for customer := range strings.SplitSeq(answer, ",") {
 			customer = strings.Join(strings.Fields(customer), " ")
 			key := strings.ToLower(customer)
@@ -1292,6 +1300,10 @@ func rowPlace(r backend.Row) string {
 func duplicateRows(rows []backend.Row) map[string]bool {
 	byPlace := map[string][]string{}
 	for _, r := range rows {
+		// Each worklog in an Ad Hoc batch is intentionally a separate child.
+		if r["independent_batch"] != "" {
+			continue
+		}
 		if p := rowPlace(r); p != "" {
 			key := r["date"] + "|" + p
 			byPlace[key] = append(byPlace[key], r["id"])

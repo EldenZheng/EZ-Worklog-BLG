@@ -1298,13 +1298,31 @@ func (ui *UI) Async(work func() error, done func()) {
 // — which is where async runs its done func. The progress callback is safe to
 // call from a background goroutine; it hops onto the UI thread on its own.
 func (ui *UI) PushSpinner(label string) (func(backend.FetchProgress), func()) {
+	return ui.spinner(label, nil)
+}
+
+// CancelSpinner is PushSpinner with a Cancel button under the bar, for work
+// that can be given up part-way. Cancel only calls onCancel, on the UI thread;
+// onCancel calls stop.
+func (ui *UI) CancelSpinner(label string, onCancel func()) (func(backend.FetchProgress), func()) {
+	return ui.spinner(label, onCancel)
+}
+
+func (ui *UI) spinner(label string, onCancel func()) (func(backend.FetchProgress), func()) {
 	ind := NewLoadingIndicator()
 	ind.SetActive(true)
+	// It opens saying so, not with an empty line the first step's caption
+	// then fills, mid-way through the popup growing in.
+	ind.Caption.SetText("Starting…")
 	// A fixed narrow width keeps the modal compact — the bar is a signal that
 	// something is running, not a canvas to be filled. A caption too long for
 	// it wraps onto a second line rather than widening the popup.
 	ind.Caption.Wrapping = fyne.TextWrapWord
-	sized := container.New(&fixedWidthLayout{width: 320}, ind.View)
+	body := ind.View
+	if onCancel != nil {
+		body = container.NewVBox(ind.View, DialogButtons(widget.NewButton("Cancel", onCancel)))
+	}
+	sized := container.New(&fixedWidthLayout{width: 320}, body)
 	d := dialog.NewCustomWithoutButtons(label,
 		container.NewPadded(sized), ui.Win)
 	ShowDialog(d, ui.Win)

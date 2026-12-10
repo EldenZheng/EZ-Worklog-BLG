@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // ---- the weekday support placeholder, remembered per week ----
@@ -78,11 +79,9 @@ const (
 
 // FieldOrder is the exact CSV column order, matching the Python version.
 // parent_repo and parent_title are only filled for an "independent" entry: the
-// issue it belongs under does not exist yet, and is created on the first push
-// rather than when the entry is saved. Nothing reaches GitHub until you push,
-// which is the rest of the app's bargain too.
+// repository and base title for the issue created on the first push.
 //
-// issue_body is the sub-issue's description when it was split off from the
+// issue_body is the Worklog's description when it was split off from the
 // worklog remarks. Empty means the two are one text, which is every row
 // written before the split existed and every row that never outgrew remarkCap.
 var FieldOrder = []string{
@@ -90,6 +89,7 @@ var FieldOrder = []string{
 	"owner", "remarks", "mode", "issue_url", "item_id", "pushed_at", "logged_at",
 	"parent_repo", "parent_title", "issue_body", "issue_title", "meeting_title", "meeting_recording", "display_title",
 	"legacy", "ref_state", "ref_note", "merged_refs", "commit_date", "worklog_title", "commit_time",
+	"independent_ad_hoc", "independent_batch", "independent_number",
 }
 
 // FillCommitTimes writes commit_time, the author time of an entry's earliest
@@ -131,11 +131,24 @@ func (s *Store) FillCommitTimes(times map[string]string) (int, error) {
 	return filled, s.writeRowsLocked(rows)
 }
 
+// TrimRemarks keeps leading Markdown indentation and hard breaks within
+// the text while dropping blank lines around it.
+func TrimRemarks(text string) string {
+	text = strings.TrimRightFunc(text, unicode.IsSpace)
+	for {
+		first, rest, ok := strings.Cut(text, "\n")
+		if !ok || strings.TrimSpace(first) != "" {
+			return text
+		}
+		text = rest
+	}
+}
+
 // CapRemarks fits text to RemarkCap, the board's Worklog Remarks field,
 // keeping whole lines while they fit; a first line longer than the cap is cut
 // at it. Nothing is lost: the Worklog's description carries the whole text.
 func CapRemarks(text string) string {
-	text = strings.TrimSpace(text)
+	text = TrimRemarks(text)
 	if len(text) <= RemarkCap {
 		return text
 	}
@@ -152,10 +165,10 @@ func CapRemarks(text string) string {
 		kept = append(kept, line)
 		size += add
 	}
-	if capped := strings.TrimSpace(strings.Join(kept, "\n")); capped != "" {
+	if capped := TrimRemarks(strings.Join(kept, "\n")); capped != "" {
 		return capped
 	}
-	return strings.TrimSpace(strings.ToValidUTF8(text[:RemarkCap], ""))
+	return TrimRemarks(strings.ToValidUTF8(text[:RemarkCap], ""))
 }
 
 // Config mirrors config.json so data carries over from the Python app.
@@ -259,6 +272,7 @@ func (r Row) Minutes() int {
 
 // Store owns the on-disk files and guards them with a mutex.
 type Store struct {
+	imageMu sync.Mutex
 	Dir     string
 	config  string
 	logf    string
@@ -392,6 +406,16 @@ func (s *Store) AppendRows(newRows []Row) ([]Row, error) {
 		return nil, err
 	}
 	return s.appendRowsLocked(rows, newRows)
+}
+
+// AppendIndependentBatch saves the worklogs together so they can share a parent on push.
+func (s *Store) AppendIndependentBatch(rows []Row) ([]Row, error) {
+	batch := newID()
+	for i, row := range rows {
+		row["independent_batch"] = batch
+		row["independent_number"] = strconv.Itoa(i + 1)
+	}
+	return s.AppendRows(rows)
 }
 
 func (s *Store) appendRowsLocked(rows, newRows []Row) ([]Row, error) {

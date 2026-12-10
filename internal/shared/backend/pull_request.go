@@ -27,8 +27,10 @@ type PullRequestPlan struct {
 	Unlogged int
 }
 
-// LoggedTest says whether a commit is logged: saved in an entry, or naming a
-// Worklog an entry pushed.
+// LoggedTest says whether a commit is logged: in an entry already pushed, or
+// naming a Worklog an entry pushed. A commit in an entry only saved, such as
+// one set for a later day, still waits: its branch is not ready for a pull
+// request until that entry is pushed too.
 func (s *Store) LoggedTest() (func(sha, message string) bool, error) {
 	rows, err := s.ReadRows()
 	if err != nil {
@@ -37,6 +39,10 @@ func (s *Store) LoggedTest() (func(sha, message string) bool, error) {
 	shas := map[string]bool{}
 	var worklogs []string
 	for _, r := range rows {
+		// Sent as Log Work counts it: pushed, or its Worklog made.
+		if r["pushed_at"] == "" && r["issue_url"] == "" {
+			continue
+		}
 		for _, c := range ParseCommitRefs(r["refs"]) {
 			shas[strings.ToLower(Short(c.Sha))] = true
 		}

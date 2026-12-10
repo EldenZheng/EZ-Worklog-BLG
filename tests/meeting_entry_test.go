@@ -48,13 +48,7 @@ func TestMissingMeetingRecordingUsesMaroonBadgeAndAllowsBlankLink(t *testing.T) 
 func TestMeetingRecordingSitsBelowRemarksAndWarnsOnlyOnSavedBubble(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()
-	var tabs *shell.UnderlineTabs
-	walk(ui.Win.Content(), func(o fyne.CanvasObject) {
-		if x, ok := o.(*shell.UnderlineTabs); ok {
-			tabs = x
-		}
-	})
-	tabs.SetSelected("Meeting")
+	manualKindPicker(t, ui.Win.Content()).SetSelected("Meeting")
 	view := ui.Win.Content()
 	entryByPlaceholder(view, "Meeting title (e.g. Sprint planning)").SetText("Planning")
 	entryByPlaceholder(view, "minutes").SetText("30")
@@ -153,16 +147,7 @@ func TestCustomMeetingCreationAndRetryKeepChosenTitle(t *testing.T) {
 func TestMeetingFormSavesAndReopensCustomTitleAndRecording(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()
-	var tabs *shell.UnderlineTabs
-	walk(ui.Win.Content(), func(o fyne.CanvasObject) {
-		if x, ok := o.(*shell.UnderlineTabs); ok {
-			tabs = x
-		}
-	})
-	if tabs == nil {
-		t.Fatal("missing logwork kinds")
-	}
-	tabs.SetSelected("Meeting")
+	manualKindPicker(t, ui.Win.Content()).SetSelected("Meeting")
 	form := ui.Win.Content()
 	entryByPlaceholder(form, "Meeting title (e.g. Sprint planning)").SetText("PC Image discussion")
 	entryByPlaceholder(form, "https://… (meeting recording)").SetText("https://example.com/recording")
@@ -192,8 +177,8 @@ func TestMeetingFormSavesAndReopensCustomTitleAndRecording(t *testing.T) {
 	}
 }
 
-func TestWorklogsAlwaysUseSubIssuesAndKeepDailyIssueKinds(t *testing.T) {
-	for _, kind := range []string{backend.KindCommit, backend.KindOther, backend.KindCodeReview, backend.KindIndependent} {
+func TestWorklogsUseSubIssuesForExistingIssues(t *testing.T) {
+	for _, kind := range []string{backend.KindCommit, backend.KindOther, backend.KindCodeReview} {
 		if got := backend.RowPushMode(backend.Row{"type": kind, "mode": "issue"}); got != "subissue" {
 			t.Fatalf("%s mode = %s", kind, got)
 		}
@@ -205,5 +190,13 @@ func TestWorklogsAlwaysUseSubIssuesAndKeepDailyIssueKinds(t *testing.T) {
 	}
 	if got := backend.RowPushMode(backend.Row{"type": backend.KindOther, "mode": "issue", "pushed_at": "yesterday"}); got != "issue" {
 		t.Fatal("old pushed direct entry lost its original target")
+	}
+	old := backend.Row{"type": backend.KindIndependent, "mode": "subissue", "issue": "exampleorg/repo#1"}
+	if got := backend.RowPushMode(old); got != "subissue" {
+		t.Fatal("an independent draft must file its worklog under its parent")
+	}
+	old["mode"], old["issue_url"] = "issue", "https://github.com/exampleorg/repo/issues/1"
+	if got := backend.RowPushMode(old); got != "issue" {
+		t.Fatal("an existing standalone independent issue lost its original target")
 	}
 }

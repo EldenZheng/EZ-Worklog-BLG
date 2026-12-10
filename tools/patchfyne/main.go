@@ -134,13 +134,13 @@ func run(stage string) error {
 	if err := patchPopupDismiss(module.Dir, dependency); err != nil {
 		return err
 	}
-	if err := patchWheel(module.Dir, dependency); err != nil {
+	if err := patchWindowInput(module.Dir, dependency); err != nil {
 		return err
 	}
 	if err := patchScrollBarInset(module.Dir, dependency); err != nil {
 		return err
 	}
-	if err := patchBlur(module.Dir, dependency); err != nil {
+	if err := patchPainter(module.Dir, dependency); err != nil {
 		return err
 	}
 	if err := patchAnimationClock(module.Dir, dependency); err != nil {
@@ -299,7 +299,9 @@ func patchOverridePrune(source, dependency string) error {
 }
 
 // patchScrollBarInset lets a floating header cover a scroll's content while
-// its native scrollbar starts below the header.
+// its native scrollbar starts below the header, and keeps a scroll's edge
+// shades in the scroll's theme when they show again
+// (_fynepatch/internal/widget/worklog_scroll_shadow.go).
 func patchScrollBarInset(source, dependency string) error {
 	const file = "internal/widget/scroller.go"
 	code, err := readSource(source, file)
@@ -316,6 +318,8 @@ func patchScrollBarInset(source, dependency string) error {
 		{"length = float32(int(scrollLength)) * portion\n\t\tlength = fyne.Max(length, scrollBarSize)\n\t} else {\n\t\tlength = scrollLength",
 			"length = float32(int(trackLength)) * portion\n\t\tlength = min(trackLength, fyne.Max(length, scrollBarSize))\n\t} else {\n\t\tlength = trackLength", "the inset thumb height"},
 		{"lengthOffset = (scrollLength - length) *", "lengthOffset = (trackLength - length) *", "the inset thumb travel"},
+		{"\t\tshadowStart.Show()\n", "\t\tr.worklogShowShadow(shadowStart)\n", "the scroll's start shade"},
+		{"\t\tshadowEnd.Show()\n", "\t\tr.worklogShowShadow(shadowEnd)\n", "the scroll's end shade"},
 		{"maxOffset := scrollLength - length\n\tif offset < 0 {",
 			"trackLength := scrollLength\n\tif a.orientation == scrollBarOrientationVertical {\n\t\ttrackLength = a.Size().Height\n\t}\n\tmaxOffset := trackLength - length\n\tif maxOffset <= 0 {\n\t\treturn 0\n\t}\n\tif offset < 0 {", "the inset thumb drag mapping"},
 	} {
@@ -327,9 +331,9 @@ func patchScrollBarInset(source, dependency string) error {
 	return writePatched(dependency, file, code)
 }
 
-// patchWheel renames the window's own wheel handler out of the way, so the one in
-// _fynepatch replaces it.
-func patchWheel(source, dependency string) error {
+// patchWindowInput connects the desktop input handlers to Worklog's wheel,
+// button release and popup opening behaviour.
+func patchWindowInput(source, dependency string) error {
 	const file = "internal/driver/glfw/window.go"
 	code, err := readSource(source, file)
 	if err != nil {
@@ -350,6 +354,17 @@ func patchWheel(source, dependency string) error {
 	code = strings.Replace(code, release, "\tcase release:\n\t\tw.mouseButton &= ^button\n"+
 		"\t\tif held, ok := w.mousePressed.(interface{ PressReleased() }); ok && w.mousePressed != co {\n"+
 		"\t\t\theld.PressReleased()\n\t\t}\n\t}", 1)
+	for _, change := range []replacement{
+		{"\tcoMouse := co\n", "\tdefer w.canvas.worklogOriginDuring(co, mousePos.Subtract(pos))()\n\tcoMouse := co\n", "the mouse target"},
+		{"\t\t\t\t\t\tsec2.TappedSecondary(ev2)", "\t\t\t\t\t\tdefer w.canvas.worklogOriginDuring(co2, mousePos.Subtract(pos2))()\n\t\t\t\t\t\tsec2.TappedSecondary(ev2)", "the forwarded secondary tap"},
+		{"func (w *window) waitForDoubleTapEnded(co fyne.CanvasObject, ev *fyne.PointEvent) {", "func (w *window) waitForDoubleTapEnded(co fyne.CanvasObject, ev *fyne.PointEvent) {\n\tdefer w.canvas.worklogOriginDuring(co, ev.AbsolutePosition.Subtract(ev.Position))()", "the deferred tap target"},
+		{"\t\tfocused.TypedKey(keyEvent)", "\t\tw.worklogFocusedKey(focused, keyEvent)", "the focused key target"},
+	} {
+		if strings.Count(code, change.original) != 1 {
+			return fmt.Errorf("review %s for this Fyne version", change.review)
+		}
+		code = strings.Replace(code, change.original, change.replaced, 1)
+	}
 	return writePatched(dependency, file, code)
 }
 
@@ -451,10 +466,22 @@ var blurChanges = []struct{ file, original, replaced string }{
 		"mix(texture2D(tex, fragTexCoord), sum, alpha * (1.0 - clear));"},
 }
 
-func patchBlur(source, dependency string) error {
+// pictureChanges draw a picture that only moves and scales exactly where it is
+// (see _fynepatch/internal/painter/gl/worklog_moving_picture.go).
+var pictureChanges = []struct{ file, original, replaced string }{
+	{"canvas/image.go", "\tpreviousRender bool //", "\tworklogMoves bool // it only moves and scales\n\tpreviousRender bool //"},
+	{"internal/painter/gl/draw.go",
+		"\tpoints, insets := p.rectCoords(size, pos, frame, fill, aspect, pad)\n\tinner, _ := rectInnerCoords",
+		"\tpoints, insets := p.worklogRectCoords(o, size, pos, frame, fill, aspect, pad)\n\tinner, _ := rectInnerCoords"},
+	{"internal/painter/gl/texture.go", "\treturn p.imgToTexture(tex, img.ScaleMode)\n", "\treturn p.worklogImageTexture(img, tex)\n"},
+}
+
+// patchPainter makes the blurChanges and the pictureChanges, which share a
+// file.
+func patchPainter(source, dependency string) error {
 	files := map[string]string{}
 	var order []string
-	for _, c := range blurChanges {
+	for _, c := range append(blurChanges, pictureChanges...) {
 		code, seen := files[c.file]
 		if !seen {
 			var err error
@@ -464,7 +491,7 @@ func patchBlur(source, dependency string) error {
 			order = append(order, c.file)
 		}
 		if strings.Count(code, c.original) != 1 {
-			return fmt.Errorf("review the blur fade patch in %s for this Fyne version", c.file)
+			return fmt.Errorf("review the painter patch in %s for this Fyne version", c.file)
 		}
 		files[c.file] = strings.Replace(code, c.original, c.replaced, 1)
 	}
@@ -490,5 +517,20 @@ func patchPopupDismiss(source, dependency string) error {
   if h, ok := p.Content.(interface{ DismissPopup() bool }); ok && h.DismissPopup() { return }
   p.Hide()
  }`, 1)
+	// The app's gold edge (_fynepatch/widget/worklog_popup_outline.go) is
+	// drawn over the content and keeps the card's size and corners.
+	for _, c := range []struct{ original, replaced string }{
+		{"\tpopUp      *PopUp\n\tbackground *canvas.Rectangle\n}",
+			"\tpopUp      *PopUp\n\tbackground *canvas.Rectangle\n\tworklogEdge *canvas.Rectangle\n}"},
+		{"\tr.background.Resize(size)\n}",
+			"\tr.background.Resize(size)\n\tif r.worklogEdge != nil {\n\t\tr.worklogEdge.Resize(size)\n\t}\n}"},
+		{"\tr.background.CornerRadius = th.Size(theme.SizeNamePopupRadius)\n",
+			"\tr.background.CornerRadius = th.Size(theme.SizeNamePopupRadius)\n\tif r.worklogEdge != nil {\n\t\tr.background.CornerRadius = r.worklogEdge.CornerRadius\n\t\tr.worklogEdge.Refresh()\n\t}\n"},
+	} {
+		if strings.Count(code, c.original) != 1 {
+			return fmt.Errorf("review the popup outline patch for this Fyne version")
+		}
+		code = strings.Replace(code, c.original, c.replaced, 1)
+	}
 	return writePatched(dependency, file, code)
 }

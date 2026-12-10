@@ -286,12 +286,11 @@ func PlannerIssueFinished(it SprintItem, task SprintTask) bool {
 type SprintPlan struct {
 	// Boards and Fetched live in memory only: the boards are refetched from
 	// GitHub each run, so saving them would only grow sprint-planner.json.
-	Boards         []SprintBoard `json:"-"`
-	Tasks          map[string]SprintTask
-	Fetched        string    `json:"-"`
-	CalendarMode   string    `json:",omitempty"`
-	CalendarSprint string    `json:",omitempty"`
-	KanbanColumns  *[]string `json:",omitempty"`
+	Boards        []SprintBoard `json:"-"`
+	Tasks         map[string]SprintTask
+	Fetched       string    `json:"-"`
+	CalendarMode  string    `json:",omitempty"`
+	KanbanColumns *[]string `json:",omitempty"`
 	// KanbanColumnOrder is the status columns in the order they were dragged
 	// to on the Kanban board. A status it does not name keeps its usual place
 	// after those it does.

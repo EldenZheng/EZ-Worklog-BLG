@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"fmt"
+	"os"
 	"runtime"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"worklog/internal/menus/loglist"
 	"worklog/internal/menus/logwork"
 	"worklog/internal/menus/meeting"
+	"worklog/internal/menus/notifications"
 	"worklog/internal/menus/projects"
 	"worklog/internal/menus/report"
 	"worklog/internal/menus/settings"
@@ -28,6 +30,20 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == notifications.DiscordReminderArg {
+		if err := notifications.RunDiscordReminder(backend.NewStore(os.Args[2])); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == notifications.DiscordExportReminderArg {
+		if err := notifications.RunDiscordExportReminder(backend.NewStore(os.Args[2])); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	assemble.WireHooks()
 	// The binary the last update replaced was kept running until this one
 	// started; nothing uses it now.

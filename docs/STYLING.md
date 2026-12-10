@@ -20,7 +20,9 @@ The reference for floating capsules and scrolling content is the Kanban column.
   Keep its own child buttons interactive, with a normal cursor over neutral
   areas of the capsule.
 - Suppress stock scroll shadows with `shell.NoScrollShadow`. Keep the scroll
-  bar along the outer edge, as in Kanban.
+  bar along the outer edge, as in Kanban. A shade that sat hidden long enough
+  for Fyne to drop its renderer keeps that theme when it shows again
+  (`_fynepatch/internal/widget/worklog_scroll_shadow.go`).
 - Measure a wrapping capsule at its assigned width before using its height.
 
 References:
@@ -79,7 +81,9 @@ use the button roles for green GitHub actions and destructive red actions.
 
 All option dropdowns use `shell.NewGoldSelect`: a muted gold field with a
 rounded outline and gold chevron, opening a dark inset menu with a gold edge.
-The selected row is gold with dark words and a bare check at the right. Keep
+The edge is the reveal's frame (`shell.DropdownReveal`), drawn round the part
+of the menu that shows, so it follows the menu's foot as it unfolds and folds
+rather than appearing whole at the end. The selected row is gold with dark words and a bare check at the right. Keep
 one travelling gold hover across the rows. Selection uses the top menu's
 click-origin gold spread and ink transition, draining the previous row and
 drawing the new check. By default the action runs immediately and the popup
@@ -104,6 +108,21 @@ Escape and clicking the field again dismiss it with the usual closing motion.
 - Wrap popup preference checkboxes with `shell.GoldTickChoice` to give the
   box and its label the Kanban filter's gold hover and animated tick.
 - Push progress and push results use their dedicated status popups.
+- When one popup's message follows straight on from another's (a push's
+  progress, a combine or rewrite question, the result, Push to PR, Create
+  PR), show them in one `ui.NewPopupSequence()`. Each message keeps its own
+  shape: `Progress` is the compact push spinner, `Show` a confirmation,
+  `ShowInformation` the stock information notice. The popup eases to the
+  next one's width and height as it slides in, and the backdrop stays.
+  `ResumeProgress` goes back to the progress after a question; `Close` ends
+  it. A popup closed under a modal one (an editor under its push result)
+  leaves the one on top open.
+- A request to the AI runs through `askAI` in Log Work: its popup says what the
+  AI is doing and for how long, and has Cancel. A failure gets a popup saying why.
+- A feature that needs a Settings field checks it with `ui.NeedSettings`
+  before it runs. A missing required field gets a warning naming it, with
+  Not now and Open Settings; a missing optional one (Repo folders before a
+  push) also offers Push anyway. Add new fields to `shell/settings_needed.go`.
 
 ## Motion and feedback
 
@@ -116,7 +135,70 @@ Escape and clicking the field again dismiss it with the usual closing motion.
 - Use the shared hover, press, tick and popup motion. Do not substitute a snap
   transition or a separate timing for the same kind of control.
 - Show and close popups with `shell.ShowDialog` / `CloseDialog`, or the matching
-  stock-dialog and popup wrappers.
+  stock-dialog and popup wrappers. A dialog grows out of the activating
+  control over 600 ms while its backdrop dims: a picture of the whole popup
+  scales up evenly, with the live controls under it taking clicks, and the
+  live popup takes over once it stands within a quarter of a pixel of its
+  place. The picture then fades off the live popup over 180 ms, never vanishing
+  in one frame: it was painted before the popup was
+  first shown, and a caption that came in or a field that took the focus since
+  then eases in rather than jumps. Every popup moves this way, whatever its
+  size. The graphics card paints the picture at full size in a frame that is
+  read and never shown (`WorklogPaintAhead` in `_fynepatch`), and draws it over
+  the popup's own shadow scaled with it; only a popup partly off the window is
+  painted off screen instead. Closing, over 450 ms, is the same backwards: it
+  shrinks a picture read from the window back into that control, where it
+  shows by then. Do not open a popup one way and close it another. It leaves
+  solid and gently, speeds up as it nears the control (`closeCurve`, never an
+  ease-out, which would crawl at the small end), and dissolves on the way,
+  gone just before it arrives; when it is gone (a Save
+  that closed its own form, a row the save rebuilt), the popup shrinks about
+  its own centre. Automatic notices grow from part size about their centre. Move and scale pictures on the graphics card (`resizeOnGPU`); never
+  resize or refresh a large `canvas.Image` every frame. A picture moved that
+  way is drawn between pixels (`worklog_moving_picture.go` in `_fynepatch`),
+  so take it with `pictureFrom`, which leaves a clear margin for its outline to
+  blend into. A pressed card (`CardPress`) shrinks the same way.
+- Contents that move as a popup opens (the Projects issue bubbles) wait for it:
+  `Hold` their `Arrival`, then `shell.WhenOpen(win.Canvas(), arrive.Release)`
+  straight after `ShowDialog`. The popup opens as a still picture, so anything
+  timed to start sooner plays unseen behind it. The picture fades off such a
+  popup in 80 ms, as nothing in it has changed yet.
+- Every popup is edged in gold (`AnimateOpening` sets it, through
+  `WorklogSetOutline` in `_fynepatch`). The edge is drawn over the popup's
+  content, since a dialog paints its own background, and the card, that
+  background and the edge share the dialog corner radius (`popupCorner`), so
+  the edge is one rounded outline. While the
+  popup grows or shrinks the edge is part of its picture, scaling and fading
+  with it. Never draw a separate outline round a moving picture: a line is a
+  whole number of pixels wide and steps on its own, which shows as a jerk.
+- A row of icon tools (the remarks editor's Markdown toolbar, the time
+  picker's arrows) shares the filters' gold hover pill, which slides from one
+  tool to the next as the pointer runs along them and holds on the last one
+  across the gaps; the tools drop their own hover wash, and keep their size
+  under the pointer. Tappables get this from `shell.FilterGroup`; other
+  controls from `shell.HoverTrack` (`Layer`, `Member`, `Over`). Make a tool
+  with a tooltip a `shell.TipCaption` member: a tooltip is an overlay, which
+  takes every hover while it is up, so the caption keeps the pill lit under
+  it and passes the pointer back to the track as it leaves.
+- Checkboxes in a form use `shell.GoldTickChoice`, the Kanban filter's gold
+  hover and drawn tick. A column of them shares one sliding hover through
+  `HoverTrack.Tick`.
+- A button whose work takes a moment (Send test, Trigger, Save notifications) shows
+  it on itself: it greys and the loading strip's thin gold bar runs along its
+  foot until the work is done. A button in a heading keeps its words, so the
+  heading does not shift.
+- A card ticked on and off at its head (a Discord rule on the Notifications
+  page) lights as it turns on: its wash lightens and its edge turns gold over
+  `SlowFade` (`paintCard`). Its fields stay editable while it is off, and its
+  sample stays readable. A tick in a section's heading switches the whole
+  section: its cards dim and their ticks grey, each keeping its own state.
+- Cards a user orders (Discord rules) carry a grip (`shell.DragHandle`, the
+  dots of `shell.GripIcon`) with up and down arrows below it down their left
+  side. The grip shows the grab hand and has no hover; the arrows share one
+  `shell.FilterGroup`, so the gold hover slides between them. Dragging the
+  grip shows a ghost and a gold line where the card will land, under a
+  `shell.GrabCover` that keeps the grab hand. An arrow that cannot move the
+  card is dimmed and takes no hover.
 - Only show hover feedback on controls that have an action.
 
 ## Checking a change

@@ -43,6 +43,9 @@ func RunGh(args []string, extraHeaders ...string) (string, error) {
 	hideConsole(cmd) // stop a console window flashing per call on Windows
 	var out, errb strings.Builder
 	cmd.Stdout = &out
+	if len(args) == 2 && args[0] == "api" && IsHostedRemarkImage(args[1]) {
+		cmd.Stdout = remarkImageOutput{&out}
+	}
 	cmd.Stderr = &errb
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
@@ -1203,15 +1206,10 @@ func (s *Store) FetchPending(cfg Config, progress ...func(FetchProgress)) (Pendi
 	// be read is reported by the reads just below.
 	_, _ = s.PruneIgnored(cfg.CleanupDays, days, now.Format("2006-01-02"))
 	_, _ = s.PruneCommitRefs(cfg.CleanupDays, days, now.Format("2006-01-02"))
-	done, err := s.LoggedShas()
+	groups, err := s.unloggedCommitGroups(commits)
 	if err != nil {
 		return PendingResult{}, err
 	}
-	skip, err := s.IgnoredShas()
-	if err != nil {
-		return PendingResult{}, err
-	}
-	groups := GroupPending(commits, done, skip)
 	live := 0
 	for _, g := range groups {
 		if !g.Ignored {
@@ -1222,6 +1220,117 @@ func (s *Store) FetchPending(cfg Config, progress ...func(FetchProgress)) (Pendi
 		Groups: groups, Errors: errs, Count: live,
 		Range: []string{sinceDate, untilDate}, Local: localKeys(commits), Times: commitTimes(commits),
 	}, nil
+}
+
+// UnloggedCommitsOn counts pending commits for one worklog day without cleanup
+// or any other changes to the local worklog files.
+func (s *Store) UnloggedCommitsOn(cfg Config, date string) (int, error) {
+	return s.unloggedCommitsIn(cfg, date, date)
+}
+
+// unloggedCommitsIn counts the pending commits authored from one worklog day
+// to another, both included, changing nothing.
+func (s *Store) unloggedCommitsIn(cfg Config, from, to string) (int, error) {
+	start, err := time.ParseInLocation(time.DateOnly, from, MalaysiaTime)
+	if err != nil {
+		return 0, err
+	}
+	end, err := time.ParseInLocation(time.DateOnly, to, MalaysiaTime)
+	if err != nil {
+		return 0, err
+	}
+	commits, scanErrors, err := s.gatherAuthorCommits(cfg, start, end.AddDate(0, 0, 1))
+	if err != nil {
+		return 0, err
+	}
+	groups, err := s.unloggedCommitGroups(commits)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, group := range groups {
+		if group.Date >= from && group.Date <= to && !group.Ignored {
+			count += len(group.Commits)
+		}
+	}
+	if count == 0 && len(scanErrors) > 0 {
+		return 0, errors.New("the commit scan was incomplete")
+	}
+	return count, nil
+}
+
+// PendingWork is what is still to do by a worklog day: the day itself short
+// of Target, saved entries dated up to it that are not pushed yet, and
+// unlogged commits over the look-back days up to it. Entries saved for later
+// days are work done in advance, not owed yet.
+type PendingWork struct {
+	// Minutes is everything saved on the day, pushed or not. Short is the day
+	// below Target: a weekday always, a weekend day only once something is
+	// logged on it, since an empty one is a day off.
+	Minutes int
+	Short   bool
+	// Drafts are the day's own entries not pushed yet, and DraftMinutes
+	// their time: the part of Minutes not on the board.
+	Drafts, DraftMinutes int
+	Entries, Commits     int
+	// EntryMinutes is the time in Entries, the saved entries dated up to the
+	// day that are not pushed yet.
+	EntryMinutes int `json:"entry_minutes,omitempty"`
+	// Unexported is the week holding the day not exported on Log List when
+	// its export is due. PendingOn leaves it to the caller, which knows when.
+	Unexported bool `json:"unexported,omitempty"`
+}
+
+// PendingOn counts the PendingWork for day without cleanup or any other change
+// to the local files, reading the commits from GitHub only when commits is
+// set. The day and its entries are counted even when the commits cannot be
+// read, so a failed scan still reports them with its error.
+func (s *Store) PendingOn(cfg Config, day string, commits bool) (PendingWork, error) {
+	var p PendingWork
+	rows, err := s.ReadRows()
+	if err != nil {
+		return p, err
+	}
+	for _, r := range rows {
+		waiting := strings.TrimSpace(r["pushed_at"]) == "" && !RowIsLegacy(r)
+		if r["date"] == day {
+			p.Minutes += r.Minutes()
+			if waiting {
+				p.Drafts++
+				p.DraftMinutes += r.Minutes()
+			}
+		}
+		if waiting && r["date"] != "" && r["date"] <= day {
+			p.Entries++
+			p.EntryMinutes += r.Minutes()
+		}
+	}
+	p.Short = p.Minutes < Target && (!IsWeekend(day) || p.Minutes > 0)
+	if !commits {
+		return p, nil
+	}
+	end, err := time.ParseInLocation(time.DateOnly, day, MalaysiaTime)
+	if err != nil {
+		return p, err
+	}
+	days := cfg.LookbackDays
+	if days < 1 {
+		days = 7 // FetchPending's default
+	}
+	p.Commits, err = s.unloggedCommitsIn(cfg, end.AddDate(0, 0, -(days-1)).Format(time.DateOnly), day)
+	return p, err
+}
+
+func (s *Store) unloggedCommitGroups(commits []Commit) ([]Group, error) {
+	done, err := s.LoggedShas()
+	if err != nil {
+		return nil, err
+	}
+	skip, err := s.IgnoredShas()
+	if err != nil {
+		return nil, err
+	}
+	return GroupPending(commits, done, skip), nil
 }
 
 // FetchWeekCommits returns every commit the author authored in the given
@@ -1577,7 +1686,7 @@ func commitBody(c Commit) []string {
 		if ln == "" || refHeaderRe.MatchString(ln) {
 			continue
 		}
-		ln = strings.TrimSpace(strings.TrimLeft(ln, "-*• \t"))
+		ln, _ = bulletText(ln)
 		if ln != "" {
 			body = append(body, ln)
 		}
@@ -2389,12 +2498,13 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 			return PushResult{}, GhErr("This entry's earlier Worklog was not found under %s. A new one cannot be created before %s.", ref, wdate)
 		}
 		if existing != nil {
+			updated := addMissingRemarkImages(existing.Body, body)
 			if SOPApplies(wdate) {
-				updated := loggedForBody(existing.Body, wdate)
-				if updated != existing.Body {
-					if _, e := Gh([]string{"issue", "edit", existing.URL, "--body", updated}); e != nil {
-						problems = append(problems, "Could not add the logged-for date: "+e.Error())
-					}
+				updated = loggedForBody(updated, wdate)
+			}
+			if updated != existing.Body {
+				if _, e := Gh([]string{"issue", "edit", existing.URL, "--body", updated}); e != nil {
+					problems = append(problems, "Could not update the Worklog description: "+e.Error())
 				}
 			}
 			// A Worklog title set or edited since it was filed renames it.
@@ -2488,7 +2598,7 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 	// Dedicated writers already send an annotated description. For a direct
 	// target without that writer, prepend the date to its existing body.
 	if date, _ := splitLoggedForHeader(issueBody); date != wdate {
-		if updated := loggedForBody(issue.Body, wdate); updated != issue.Body {
+		if updated := loggedForBody(addMissingRemarkImages(issue.Body, body), wdate); updated != issue.Body {
 			if _, e := Gh([]string{"issue", "edit", issue.URL, "--body", updated}); e != nil {
 				problems = append(problems, "Could not add the logged-for date: "+e.Error())
 			}

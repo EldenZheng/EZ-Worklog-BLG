@@ -61,7 +61,7 @@ func TestDraftOwnIssueCreationUsesFullSplitBody(t *testing.T) {
 	previous := backend.Gh
 	t.Cleanup(func() { backend.Gh = previous })
 	cfg := backend.Config{WorklogOwner: "team-alex", MeetingRepo: "exampleorg/repo", BulkCodeReviewRepo: "exampleorg/repo"}
-	for _, kind := range []string{backend.KindMeeting, backend.KindBulkReview, backend.KindIndependent} {
+	for _, kind := range []string{backend.KindMeeting, backend.KindBulkReview} {
 		for _, tc := range []struct {
 			name, body, remarks, description, want string
 		}{
@@ -94,7 +94,7 @@ func TestDraftOwnIssueCreationUsesFullSplitBody(t *testing.T) {
 				if !errors.Is(err, stopped) || backend.WorklogRemarks(createdBody) != strings.TrimSpace(tc.want) {
 					t.Fatalf("issue creation body = %q, err = %v", createdBody, err)
 				}
-				if kind != backend.KindIndependent && !strings.HasPrefix(createdBody, "Logged for 2026-11-06\n\n") {
+				if !strings.HasPrefix(createdBody, "Logged for 2026-11-06\n\n") {
 					t.Fatal("the past Worklog issue must start with its logged-for date")
 				}
 			})
