@@ -104,6 +104,7 @@ func Calendar(k *shell.KanbanUI) fyne.CanvasObject {
 		}
 	}
 	sprintSelect := shell.NewGoldSelect(options, nil)
+	sprintSelect.CenterEnds = true
 	sprintSelect.Current = currentLabel
 	if len(options) == 0 {
 		sprintSelect.PlaceHolder = "No sprints"

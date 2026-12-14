@@ -436,6 +436,7 @@ func issueURLOf(ref string) string {
 // ---- commits that reference a Worklog ----
 
 type worklogParent struct {
+	title   string
 	worklog bool
 	parent  string // the Worklog's parent, as owner/repo#N
 }
@@ -444,6 +445,21 @@ var (
 	worklogRefMu    sync.Mutex
 	worklogRefCache = map[string]worklogParent{}
 )
+
+// LinkedIssueInfo reuses titles already returned in the batched Worklog lookup.
+func LinkedIssueInfo(ref string) (IssueInfo, bool) {
+	worklogRefMu.Lock()
+	title := worklogRefCache[strings.ToLower(ref)].title
+	worklogRefMu.Unlock()
+	if title == "" {
+		return IssueInfo{}, false
+	}
+	owner, repo, num, err := SplitIssue(ref)
+	if err != nil {
+		return IssueInfo{}, false
+	}
+	return IssueInfo{Org: owner, Repo: repo, Number: num, Title: title, URL: fmt.Sprintf("https://github.com/%s/%s/issues/%d", owner, repo, num)}, true
+}
 
 // ResolveWorklogRefs finds commits that reference a Worklog sub-issue, as the
 // SOP has them do. Such a commit is already logged: its Worklog is set on it,
@@ -502,7 +518,9 @@ func commitIssueRefs(c Commit) []string {
 		add(ref)
 	}
 	if c.Repo != "" {
-		for _, m := range hashRe.FindAllStringSubmatch(text, -1) {
+		// A qualified other/repo#42 is not also #42 in the commit repo.
+		bare := issueRefAnywhereRe.ReplaceAllString(text, " ")
+		for _, m := range hashRe.FindAllStringSubmatch(bare, -1) {
 			add(c.Repo + "#" + m[1])
 		}
 	}
@@ -519,7 +537,7 @@ func lookupWorklogRefs(refs []string) {
 		if err != nil || !safeName.MatchString(owner) || !safeName.MatchString(repo) {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf(`r%d:repository(owner:"%s",name:"%s"){issue(number:%d){issueType{name} parent{url}}}`,
+		parts = append(parts, fmt.Sprintf(`r%d:repository(owner:"%s",name:"%s"){issue(number:%d){title issueType{name} parent{url}}}`,
 			len(asked), owner, repo, number))
 		asked = append(asked, ref)
 	}
@@ -529,9 +547,18 @@ func lookupWorklogRefs(refs []string) {
 	out, err := Gh([]string{"api", "graphql", "-f", "query={" + strings.Join(parts, " ") + "}"}, "GraphQL-Features: sub_issues")
 	// A repository the user cannot see fails its own part, not the others,
 	// and GitHub still sends the data it has with the errors.
+	if failure, ok := err.(*GhError); ok && out == "" {
+		out = failure.partial
+	}
 	var resp struct {
+		Errors []struct {
+			Type string
+			Path []any
+		}
+
 		Data map[string]*struct {
 			Issue *struct {
+				Title     string
 				IssueType *struct {
 					Name string `json:"name"`
 				} `json:"issueType"`
@@ -561,14 +588,32 @@ func lookupWorklogRefs(refs []string) {
 		worklogRefMu.Unlock()
 		return
 	}
+	// A missing issue can be remembered. Retry other field failures on
+	// the next fetch, even when GitHub returned part of the issue.
+	failed := map[string]bool{}
+	missing := map[string]bool{}
+	for _, field := range resp.Errors {
+		if len(field.Path) == 0 {
+			continue
+		}
+		alias, _ := field.Path[0].(string)
+		failed[alias] = true
+		if field.Type == "NOT_FOUND" && len(field.Path) == 2 && field.Path[1] == "issue" {
+			missing[alias] = true
+		}
+	}
 	worklogRefMu.Lock()
 	defer worklogRefMu.Unlock()
 	for i, ref := range asked {
-		repo := resp.Data[fmt.Sprintf("r%d", i)]
-		if repo == nil || repo.Issue == nil {
+		alias := fmt.Sprintf("r%d", i)
+		if missing[alias] {
+			worklogRefCache[strings.ToLower(ref)] = worklogParent{}
+		}
+		repo := resp.Data[alias]
+		if failed[alias] || repo == nil || repo.Issue == nil {
 			continue
 		}
-		wp := worklogParent{}
+		wp := worklogParent{title: repo.Issue.Title}
 		if repo.Issue.IssueType != nil && strings.EqualFold(repo.Issue.IssueType.Name, "Worklog") {
 			wp.worklog = true
 			if repo.Issue.Parent != nil {

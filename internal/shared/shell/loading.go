@@ -131,7 +131,11 @@ func (p *loadingIndicator) animateTo(target float64) {
 		p.percent.SetValue(p.animTarget)
 		return
 	}
-	anim := fyne.NewAnimation(250*time.Millisecond, func(f float32) {
+	var anim *fyne.Animation
+	anim = fyne.NewAnimation(250*time.Millisecond, func(f float32) {
+		if p.animRunning != anim {
+			return
+		}
 		v := p.animFrom + (p.animTarget-p.animFrom)*float64(f)
 		p.animCurrent = v
 		p.percent.SetValue(v)
@@ -161,6 +165,10 @@ func (p *loadingIndicator) ShowProgress(active bool, state backend.FetchProgress
 		p.Bar.Stop()
 		p.Bar.Hide()
 		p.percent.Show()
+		if changed {
+			// Returning to a running fetch resumes at its current percentage.
+			p.animCurrent = frac
+		}
 		p.animateTo(frac)
 		p.Caption.SetText(state.Stage)
 		p.percentText.SetText(fmt.Sprintf("%d%%", int(frac*100+0.5)))
@@ -227,19 +235,33 @@ type fetchJob struct {
 	progress backend.FetchProgress
 }
 
+// BeginCommitFetch starts at a known zero even while GitHub is still
+// identifying the author. The bar never needs a looping initial animation.
+func (ui *UI) BeginCommitFetch(key string) (func(backend.FetchProgress), func()) {
+	return ui.beginFetch(key, backend.FetchProgress{Stage: "Discovering repositories and branches", Total: 100})
+}
+
+func (ui *UI) BeginFetch(key, stage string) (func(backend.FetchProgress), func()) {
+	return ui.beginFetch(key, backend.FetchProgress{Stage: stage})
+}
+
 // Background callbacks only enqueue UI updates. Removed jobs ignore late
 // updates, and overlapping title lookups retain their own progress entries.
-func (ui *UI) BeginFetch(key, stage string) (func(backend.FetchProgress), func()) {
+func (ui *UI) beginFetch(key string, initial backend.FetchProgress) (func(backend.FetchProgress), func()) {
 	if ui.fetchJobs == nil {
 		ui.fetchJobs = map[*fetchJob]bool{}
 	}
-	job := &fetchJob{key: key, progress: backend.FetchProgress{Stage: stage}}
+	job := &fetchJob{key: key, progress: initial}
 	ui.fetchJobs[job] = true
 	ui.SyncLoading()
 	return func(p backend.FetchProgress) {
 			fyne.Do(func() {
 				if !ui.fetchJobs[job] {
 					return
+				}
+				// Advance completes a phase without supplying a new caption.
+				if p.Stage == "" {
+					p.Stage = job.progress.Stage
 				}
 				job.progress = p
 				ui.SyncLoading()

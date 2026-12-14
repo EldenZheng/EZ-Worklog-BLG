@@ -31,6 +31,8 @@ func WireHooks() {
 	shell.Hooks.OpenPendingIssue = logwork.OpenPendingIssue
 	shell.Hooks.DropLoggedSupportWeek = sprintcalendar.DropLoggedSupportWeek
 	shell.Hooks.ExportWeekForEmail = logwork.ExportWeekForEmail
+	shell.Hooks.DraftWeekEmail = logwork.DraftWeekEmail
+	shell.Hooks.AskAI = logwork.AskAI
 	shell.Hooks.EntryPushed = notifications.PostEntryPushed
 	shell.Hooks.KanbanUIBubbleContents = kanban.BubbleContents
 	shell.Hooks.KanbanUIBubbleSurface = kanban.BubbleSurface

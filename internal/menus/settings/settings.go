@@ -65,6 +65,8 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	}
 	pushMinutes := pushMinutesPicker(ui.Cfg.PushMinutesTo)
 	titleCLI := titleCLIPicker(ui.Cfg.TitleCLI)
+	greeting := widget.NewEntry()
+	greeting.SetPlaceHolder(backend.DefaultEmailGreeting)
 	back := widget.NewEntry()
 	cleanup := widget.NewEntry()
 	cleanup.SetPlaceHolder("Blank keeps everything")
@@ -118,6 +120,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	supportMins.SetText(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-29")))
 	newSupportMins.SetText(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-30")))
 	meetingDest.SetText(c.MeetingRepo)
+	greeting.SetText(c.EmailGreeting)
 	reviewDest.SetText(c.BulkCodeReviewRepo)
 	boardViews.SetText(strings.Join(c.BoardViewURLs, "\n"))
 	if c.LookbackDays > 0 {
@@ -296,6 +299,11 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		newCfg.CleanupDays = cleanupN
 		newCfg.PushMinutesTo = pushMinutesValue(pushMinutes.Selected)
 		newCfg.TitleCLI = titleCLIValue(titleCLI.Selected)
+		// The default is saved as nothing, so a later default reaches it.
+		newCfg.EmailGreeting = strings.TrimSpace(greeting.Text)
+		if newCfg.EmailGreeting == backend.DefaultEmailGreeting {
+			newCfg.EmailGreeting = ""
+		}
 		newCfg.DefaultMode = "subissue"
 		// One month is the default, saved as nothing.
 		newCfg.ReportMonths = 0
@@ -464,6 +472,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		shell.LabeledHint("Repo folders", "Your clones, one folder per line: a clone, or a folder of clones (clones nested up to four folders down count too). The app adds each Worklog's reference to its commits there and force-pushes the branch.", repoFolders),
 		shell.LabeledHint("Project board URLs", "One per line. Status and Report read every board on the list, filtered to the worklog owner above.", projURL),
 		shell.LabeledHint("Board view URLs", "Optional saved views for weekly links. Blank uses the project boards above.", boardViews),
+		shell.LabeledHint("Email greeting", "Opens the weekly email Log List's Draft email writes. Blank uses \""+backend.DefaultEmailGreeting+"\".", greeting),
 		shell.LabeledHint("Kanban boards and filters", "Project URLs are read directly; shared view changes do not affect these filters. Applies to Kanban and Sprint Calendar.", kanbanFields),
 		container.NewGridWithColumns(2,
 			shell.LabeledHint("Meeting repository", "Destination for meeting issues (owner/repo).", meetingDest),
@@ -496,7 +505,7 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	worklogFields := []fyne.CanvasObject{
 		shell.LabeledHint("Look back", "Days back the commit sweep scans for unlogged work.", back),
 		shell.LabeledHint("Push minutes to", "Which Worklog field a push fills with its minutes: Worklog Reported(mins), Worklog Approved(mins), or both.", pushMinutes),
-		shell.LabeledHint("AI for titles", "The AI CLI that Suggest asks for a Worklog title, from the ones installed here. It runs on that CLI's own sign-in: Claude Code on a subscription uses your plan, not API credit.", titleCLI),
+		shell.AILabeledHint("AI for titles", "The AI CLI that Suggest asks for a Worklog title, and Draft email (Log List and each project) for the email's summary, from the ones installed here. It runs on that CLI's own sign-in: Claude Code on a subscription uses your plan, not API credit.", titleCLI),
 		shell.LabeledHint("Clean up after (days)", "Forgets ignored commits, and the commit list on pushed entries, after this many days, or the look back if longer. The entries themselves stay. Blank keeps everything.", cleanup),
 	}
 	projectsSection := container.NewVBox(

@@ -46,6 +46,9 @@ var (
 	MeetingRepoSetting = Setting{Name: "Meeting repository",
 		Why:     "A meeting's issue is created there (owner/repo).",
 		Missing: func(c backend.Config) bool { return !backend.ValidRepo(c.MeetingRepo) }}
+	AISetting = Setting{Name: "AI for titles",
+		Why:     "The email's summary is written by it, from your worklogs, commits and project issues.",
+		Missing: func(c backend.Config) bool { return blankSetting(c.TitleCLI) }}
 	ReviewRepoSetting = Setting{Name: "Bulk review repository",
 		Why:     "The day's code review issue is created there (owner/repo).",
 		Missing: func(c backend.Config) bool { return !backend.ValidRepo(c.BulkCodeReviewRepo) }}

@@ -16,11 +16,14 @@ import (
 )
 
 // GhError is a user-facing failure from a gh invocation.
-type GhError struct{ msg string }
+type GhError struct {
+	msg     string
+	partial string // GraphQL can return data alongside field errors.
+}
 
 func (e *GhError) Error() string { return e.msg }
 
-func GhErr(f string, a ...any) *GhError { return &GhError{fmt.Sprintf(f, a...)} }
+func GhErr(f string, a ...any) *GhError { return &GhError{msg: fmt.Sprintf(f, a...)} }
 
 // GhTimeout bounds one gh invocation. A stalled connection then fails the
 // call instead of hanging whatever waits on it, such as the Kanban save
@@ -65,7 +68,11 @@ func RunGh(args []string, extraHeaders ...string) (string, error) {
 		if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
 			last = strings.TrimSpace(lines[len(lines)-1])
 		}
-		return "", GhErr("%s", last)
+		failure := GhErr("%s", last)
+		if len(args) >= 2 && args[0] == "api" && args[1] == "graphql" {
+			failure.partial = out.String()
+		}
+		return "", failure
 	}
 	return out.String(), nil
 }
@@ -322,7 +329,7 @@ func fetchIssueInfo(ref string) (IssueInfo, error) {
 // FetchIssueInfos resolves many refs concurrently, de-duplicated. Errors are
 // returned per ref so one unreadable issue does not blank the rest.
 func FetchIssueInfos(refs []string, progress ...func(FetchProgress)) (map[string]IssueInfo, map[string]error) {
-	counter := newFetchCounter("issue titles", progress)
+	counter := fetchCounter{stage: "Loading issue titles", changed: progress}
 	infos := map[string]IssueInfo{}
 	errs := map[string]error{}
 	var mu sync.Mutex
@@ -335,7 +342,6 @@ func FetchIssueInfos(refs []string, progress ...func(FetchProgress)) (map[string
 			continue
 		}
 		seen[ref] = true
-		counter.add()
 		wg.Add(1)
 		go func(ref string) {
 			defer wg.Done()
@@ -351,7 +357,7 @@ func FetchIssueInfos(refs []string, progress ...func(FetchProgress)) (map[string
 			mu.Unlock()
 		}(ref)
 	}
-	counter.seal()
+	counter.start(len(seen))
 	wg.Wait()
 	return infos, errs
 }
@@ -677,11 +683,8 @@ func FetchProjectWorklogs(cfg Config, ownerFilter, fromDate, toDate string, prog
 // Any failed board still fails the whole result: partial totals could underpay.
 func FetchProjectBoards(urls []string, owner, filter string,
 	fetch func(string, string, string) ([]WorklogItem, error), progress ...func(FetchProgress)) ([]WorklogItem, error) {
-	counter := newFetchCounter("boards", progress)
-	for range urls {
-		counter.add()
-	}
-	counter.seal()
+	counter := fetchCounter{stage: "boards", changed: progress}
+	counter.start(len(urls))
 	type result struct {
 		items []WorklogItem
 		err   error
@@ -937,6 +940,32 @@ func ParseAuthorEvents(out string, lo, hi time.Time) authorEvents {
 	return got
 }
 
+// Branch activity is expensive across a whole organisation. Reuse only a
+// successful scan of the same window and user while pushed_at is unchanged.
+// Expire even unchanged listings in case GitHub reported activity late.
+type branchActivity struct {
+	author                  string
+	cutoff, pushed, fetched time.Time
+	branches                []string
+}
+
+func (s *Store) activeBranches(repo, author string, cutoff, pushed time.Time) ([]string, string) {
+	if pushed.IsZero() {
+		return repoBranchesSince(repo, author, cutoff)
+	}
+	if value, ok := s.activity.Load(repo); ok {
+		last := value.(branchActivity)
+		if last.author == author && last.cutoff.Equal(cutoff) && last.pushed.Equal(pushed) && time.Since(last.fetched) < time.Hour {
+			return last.branches, ""
+		}
+	}
+	names, err := repoBranchesSince(repo, author, cutoff)
+	if err == "" {
+		s.activity.Store(repo, branchActivity{author, cutoff, pushed, time.Now(), names})
+	}
+	return names, err
+}
+
 // repoBranchesSince lists the branches of a repo the author moved since the
 // given moment. This is the backstop for a lost PushEvent: the repo's own
 // activity log is kept per repository and filtered by actor server-side, so it
@@ -1009,12 +1038,12 @@ func ParseActivityRefs(out string, since time.Time) []string {
 // Cost is one request, not one per repo. The listing is sorted newest-push
 // first, so the walk stops at the first repo older than the cutoff — a few
 // dozen active repos out of hundreds, on the first page.
-func reposPushedSince(owner string, cutoff time.Time) ([]string, string) {
+func reposPushedSince(owner string, cutoff time.Time, pushed map[string]time.Time) ([]string, string) {
 	// An entry in the config may be an organisation or a personal account, and
 	// they are different endpoints. Try the org first; most are.
 	var lastErr string
 	for _, path := range []string{"orgs/" + owner + "/repos", "users/" + owner + "/repos"} {
-		names, err := listReposPushedSince(path, cutoff)
+		names, err := listReposPushedSince(path, cutoff, pushed)
 		if err == "" {
 			return names, ""
 		}
@@ -1028,7 +1057,7 @@ func reposPushedSince(owner string, cutoff time.Time) ([]string, string) {
 // cutoff is wrong, and paging forever would hang the fetch rather than show it.
 const pageCap = 10
 
-func listReposPushedSince(path string, cutoff time.Time) ([]string, string) {
+func listReposPushedSince(path string, cutoff time.Time, pushed map[string]time.Time) ([]string, string) {
 	var names []string
 	for page := 1; page <= pageCap; page++ {
 		out, err := Gh([]string{
@@ -1040,7 +1069,7 @@ func listReposPushedSince(path string, cutoff time.Time) ([]string, string) {
 		if err != nil {
 			return nil, err.Error()
 		}
-		got, more := ParseReposPushedSince(out, cutoff)
+		got, more := parseReposPushedSince(out, cutoff, pushed)
 		names = append(names, got...)
 		if !more {
 			break
@@ -1059,6 +1088,10 @@ func listReposPushedSince(path string, cutoff time.Time) ([]string, string) {
 // a missing date as "older than the cutoff" would end the walk on the first of
 // them and lose every active repo behind it.
 func ParseReposPushedSince(out string, cutoff time.Time) ([]string, bool) {
+	return parseReposPushedSince(out, cutoff, nil)
+}
+
+func parseReposPushedSince(out string, cutoff time.Time, pushed map[string]time.Time) ([]string, bool) {
 	var names []string
 	seen := 0
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -1082,6 +1115,9 @@ func ParseReposPushedSince(out string, cutoff time.Time) ([]string, bool) {
 		}
 		if r.Name != "" {
 			names = append(names, r.Name)
+			if pushed != nil {
+				pushed[r.Name] = at
+			}
 		}
 	}
 	return names, seen >= 100
@@ -1433,8 +1469,13 @@ func (s *Store) gatherAuthorCommits(cfg Config, start, endExclusive time.Time, p
 			bareOrgs++
 		}
 	}
-	counter := newFetchCounter("Discovering repositories and branches", progress)
-	counter.addPhase("Discovering repositories and branches", 1+bareOrgs)
+	// The requests overlap, but the progress bar reports one stage at a
+	// time. Each stage starts when its full task count is known.
+	listings := fetchCounter{stage: "Discovering repositories and branches", changed: progress, end: 30}
+	activity := fetchCounter{stage: "Checking repository activity", changed: progress, begin: 30, end: 70}
+	scans := fetchCounter{stage: "Scanning commits", changed: progress, begin: 70, end: 90}
+	issues := fetchCounter{stage: "Resolving linked issues", changed: progress, begin: 90, end: 100}
+	listings.start(1 + bareOrgs)
 
 	// Neither commit source below sees unmerged branches, so also walk every
 	// branch the author worked on in the window and list it explicitly. Results
@@ -1447,58 +1488,36 @@ func (s *Store) gatherAuthorCommits(cfg Config, start, endExclusive time.Time, p
 	// The cutoff is padded a day: a commit authored just before midnight and
 	// pushed a moment later still belongs to the window it was written in.
 	cutoff := start.AddDate(0, 0, -1)
-	var (
-		discoverWG sync.WaitGroup
-		ev         authorEvents
-		refErr     string
-		owned      = make([][]string, len(cfg.Repos))
-	)
-	discoverWG.Add(1)
+	// Consume each listing as soon as it lands. The paginated event feed
+	// can take longer than listing both organisations and scanning their repos.
+	type discovery struct {
+		repos  []string
+		pushed map[string]time.Time
+		refs   []PushRef
+		err    string
+	}
+	found := make(chan discovery, 1+bareOrgs)
 	go func() {
-		defer discoverWG.Done()
-		defer counter.finish()
-		ev, refErr = userEvents(author, start, endExclusive)
+		ev, err := userEvents(author, start, endExclusive)
+		found <- discovery{repos: ev.Repos, refs: ev.Refs, err: err}
 	}()
-	for i, entry := range cfg.Repos {
-		entry = strings.TrimSpace(entry)
+	for _, entry := range cfg.Repos {
+		entry := strings.TrimSpace(entry)
 		if entry == "" || strings.Contains(entry, "/") {
-			continue // an explicit repo is already scanned; there is nothing to list
+			continue
 		}
-		i, entry := i, entry
-		discoverWG.Add(1)
 		go func() {
-			defer discoverWG.Done()
-			defer counter.finish()
-			names, e := reposPushedSince(entry, cutoff)
-			owned[i] = names
-			if e != "" {
-				mu.Lock()
-				errs = append(errs, e)
-				mu.Unlock()
-			}
+			pushed := map[string]time.Time{}
+			names, err := reposPushedSince(entry, cutoff, pushed)
+			found <- discovery{repos: names, pushed: pushed, err: err}
 		}()
 	}
-	discoverWG.Wait()
-	if refErr != "" {
-		mu.Lock()
-		errs = append(errs, refErr)
-		mu.Unlock()
-	}
 
-	// Phase 2 — commit scans. Count the config-repo scans up front; branch scans
-	// come from the sweepRepos loop below (added as each repo's activity log is
-	// read), so the total may grow briefly. Emit-on-add keeps the percentage
-	// live and the caption tells the user which stage they are in.
-	scanStart := 0
-	for _, entry := range cfg.Repos {
-		if strings.TrimSpace(entry) != "" {
-			scanStart++
-		}
-	}
-	counter.addPhase("Scanning commits", scanStart)
+	// Start default branch scans alongside the listings.
+	defaultScans := 0
 	scan := func(entry string) {
 		defer wg.Done()
-		defer counter.finish()
+		defer scans.finish()
 		sem <- struct{}{}
 		defer func() { <-sem }()
 		if strings.Contains(entry, "/") {
@@ -1512,29 +1531,9 @@ func (s *Store) gatherAuthorCommits(cfg Config, start, endExclusive time.Time, p
 		if entry == "" {
 			continue
 		}
+		defaultScans++
 		wg.Add(1)
 		go scan(entry)
-	}
-
-	// The union, in config order first so the sweep starts on the repos the user
-	// actually named. matchesConfig still gates everything: the feed reports work
-	// on repos outside the config, and those are not this worklog's business.
-	var sweepRepos []string
-	inSweep := map[string]bool{}
-	addSweep := func(repo string) {
-		if repo == "" || inSweep[repo] || !MatchesConfig(repo, cfg.Repos) {
-			return
-		}
-		inSweep[repo] = true
-		sweepRepos = append(sweepRepos, repo)
-	}
-	for _, names := range owned {
-		for _, n := range names {
-			addSweep(n)
-		}
-	}
-	for _, repo := range ev.Repos {
-		addSweep(repo)
 	}
 
 	// Branch scans are started from the goroutines that discover them, so the
@@ -1553,56 +1552,63 @@ func (s *Store) gatherAuthorCommits(cfg Config, start, endExclusive time.Time, p
 		if seen {
 			return
 		}
-		counter.add()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer counter.finish()
+			defer scans.finish()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			collect(repoCommits(p.Repo, p.Ref, author, since, until))
 		}()
 	}
-	for _, p := range ev.Refs {
-		scanRef(p)
-	}
-
-	// Ask each candidate repo's own activity log which branches the author moved
-	// in the window, and scan those. Each branch is scanned as soon as its repo
-	// answers, so the two rounds of calls overlap rather than the whole sweep
-	// waiting on the slowest repo.
 	var branchWG sync.WaitGroup
-	for _, repo := range sweepRepos {
-		repo := repo
-		branchWG.Add(1)
-		go func() {
-			defer branchWG.Done()
-			sem <- struct{}{}
-			names, e := repoBranchesSince(repo, author, cutoff)
-			<-sem
-			if e != "" {
-				mu.Lock()
-				errs = append(errs, e)
-				mu.Unlock()
+	inSweep := map[string]bool{}
+	for range 1 + bareOrgs {
+		result := <-found
+		listings.finish()
+		if result.err != "" {
+			collect(nil, result.err)
+		}
+		for _, p := range result.refs {
+			scanRef(p)
+		}
+		for _, repo := range result.repos {
+			if repo == "" || inSweep[repo] || !MatchesConfig(repo, cfg.Repos) {
+				continue
 			}
-			for _, n := range names {
-				scanRef(PushRef{Repo: repo, Ref: n})
-			}
-		}()
+			inSweep[repo] = true
+			pushed := result.pushed[repo]
+			branchWG.Add(1)
+			go func() {
+				defer branchWG.Done()
+				defer activity.finish()
+				sem <- struct{}{}
+				names, e := s.activeBranches(repo, author, cutoff, pushed)
+				<-sem
+				if e != "" {
+					collect(nil, e)
+				}
+				for _, n := range names {
+					scanRef(PushRef{Repo: repo, Ref: n})
+				}
+			}()
+		}
 	}
+	activity.start(len(inSweep))
 	branchWG.Wait()
-	counter.seal()
+	scans.start(defaultScans + len(scanned) + 1) // include the local clone scan
 	wg.Wait()
 	<-localDone
 	commits = mergeLocal(commits, local)
+	scans.finish()
 
-	counter.addPhase("Resolving linked issues", 1)
+	issues.start(1)
 	// Worklog references first: a commit naming its Worklog names the issue it
 	// was for through the Worklog's parent, and that beats a guess from the
 	// branch.
 	ResolveWorklogRefs(commits)
 	ResolveCommitBranchIssues(commits)
-	counter.finish()
+	issues.finish()
 	return commits, errs, nil
 }
 
@@ -1657,7 +1663,8 @@ func GroupPending(commits []Commit, done, ignored map[string]bool) []Group {
 // header that names the issue the tile already shows.
 func CommitSubject(c Commit) string {
 	if body := commitBody(c); len(body) > 0 {
-		return body[0]
+		first, _, _ := strings.Cut(body[0], "\n")
+		return first
 	}
 	if s := strings.TrimSpace(c.Message); s != "" {
 		return s
@@ -1672,18 +1679,33 @@ func CommitSubject(c Commit) string {
 // happens to begin with the word "refs" is not swallowed.
 var refHeaderRe = regexp.MustCompile(`(?i)^refs?\s+([\w.-]+/[\w.-]+/issues/\d+|[\w.-]+/[\w.-]+#\d+|#?\d+)\s*:?\s*$`)
 
-// commitBody returns the lines of a commit message worth putting in remarks:
-// the body if there is one, otherwise the subject. Leading bullet markers are
-// stripped so the caller can apply its own consistently.
+var tableDividerRe = regexp.MustCompile(`^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$`)
+
+// commitBody returns one item per point. Keep Markdown tables as single
+// multiline items so repeated rows survive and the divider stays under its header.
 func commitBody(c Commit) []string {
 	full := strings.TrimSpace(c.Full)
 	if full == "" {
 		full = strings.TrimSpace(c.Message)
 	}
 	var body []string
-	for _, ln := range strings.Split(full, "\n") {
-		ln = strings.TrimSpace(ln)
+	lines := strings.Split(strings.ReplaceAll(full, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		ln := strings.TrimSpace(lines[i])
 		if ln == "" || refHeaderRe.MatchString(ln) {
+			continue
+		}
+		if i+1 < len(lines) && strings.Contains(ln, "|") &&
+			strings.Contains(lines[i+1], "|") && tableDividerRe.MatchString(strings.TrimSpace(lines[i+1])) {
+			start := i
+			i++
+			for i+1 < len(lines) && strings.Contains(lines[i+1], "|") {
+				if _, bullet := bulletText(strings.TrimSpace(lines[i+1])); bullet {
+					break
+				}
+				i++
+			}
+			body = append(body, strings.Join(lines[start:i+1], "\n"))
 			continue
 		}
 		ln, _ = bulletText(ln)
@@ -1704,6 +1726,7 @@ func commitBody(c Commit) []string {
 func BuildRemarks(commits []Commit) string {
 	seen := map[string]bool{}
 	var lines []string
+	previousTable := false
 	for _, c := range commits {
 		if IsMergeCommit(c) {
 			continue
@@ -1723,7 +1746,15 @@ func BuildRemarks(commits []Commit) string {
 			// 1024 cap. The commit is still reachable: the sha rides on the
 			// tile, links out from the editor's commit list, and is stored in
 			// the row's refs column.
-			lines = append(lines, "- "+b)
+			table := strings.Contains(b, "\n")
+			if len(lines) > 0 && (previousTable || table) {
+				lines = append(lines, "")
+			}
+			if !table {
+				b = "- " + b
+			}
+			lines = append(lines, b)
+			previousTable = table
 		}
 	}
 	// Deliberately uncapped. Dropping bullets here lost real work silently; the

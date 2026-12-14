@@ -135,6 +135,19 @@ func TestLocalDateAgreesAcrossAPIFormats(t *testing.T) {
 	}
 }
 
+func TestCommitRemarksKeepMarkdownTables(t *testing.T) {
+	const table = "| Area | Change | Mins |\n| --- | --- | ---: |\n" +
+		"| Build | Test | 25 |\n| Build | Test | 25 |\n| **Total** | | **50** |"
+	c := backend.Commit{Full: "Refs exampleorg/repo/issues/1:\n\n" + table + "\n\n- Verified build\nVerified build"}
+	if got, want := backend.BuildRemarks([]backend.Commit{c}), table+"\n\n- Verified build"; got != want {
+		t.Fatalf("remarks = %q, want %q", got, want)
+	}
+	const second = "Area | Mins\n--- | ---\nDeploy | 20"
+	if got, want := backend.BuildRemarks([]backend.Commit{{Full: "Check A | B\n\n" + second}}), "- Check A | B\n\n"+second; got != want {
+		t.Fatalf("remarks = %q, want %q", got, want)
+	}
+}
+
 func TestRemarksUseBodyNotRefsHeader(t *testing.T) {
 	c := backend.Commit{
 		Sha:     "05c9cae",

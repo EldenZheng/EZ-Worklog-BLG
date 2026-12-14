@@ -154,3 +154,22 @@ func TestOrgColorPickerConfirmIsGreen(t *testing.T) {
 		t.Fatalf("colour picker Confirm primary = %v (found %v), want GitHubGreen", c, ok)
 	}
 }
+
+// Every control that asks the AI wears the same sparkle, and stays a plain
+// gold button: asking the AI writes nothing to GitHub.
+func TestAIButtonWearsTheSparkle(t *testing.T) {
+	b := shell.AIButton(widget.NewButton("Suggest", nil))
+	if b.Icon != shell.AIIcon() || b.Importance != widget.MediumImportance || b.Text != "Suggest" {
+		t.Fatalf("AI button = icon %v, importance %v, text %q", b.Icon, b.Importance, b.Text)
+	}
+}
+
+// The AI for titles setting wears the sparkle just after its label.
+func TestAISettingLabelWearsTheSparkle(t *testing.T) {
+	box := shell.AILabeledHint("AI for titles", "hint", widget.NewLabel("picker")).(*fyne.Container)
+	head := box.Objects[0].(*fyne.Container)
+	label, icon := head.Objects[0].(*widget.Label), head.Objects[1].(*widget.Icon)
+	if label.Text != "AI for titles" || icon.Resource != shell.AIIcon() {
+		t.Fatalf("AI setting label = %q with icon %v", label.Text, icon.Resource)
+	}
+}

@@ -242,9 +242,10 @@ type UI struct {
 
 	// Pending commits, held so a bubble can be re-rendered without refetching,
 	// plus the issue titles their refs resolve to.
-	Pending        backend.PendingResult
-	PendingLoaded  bool
-	PendingLoading bool
+	Pending          backend.PendingResult
+	PendingListeners map[fyne.CanvasObject]func()
+	PendingLoaded    bool
+	PendingLoading   bool
 	// PendingTitlesLoading covers the issue titles fetched after the pending
 	// commits, which the saved entries are named by too.
 	PendingTitlesLoading bool
@@ -319,12 +320,19 @@ func Relayout(column *fyne.Container) {
 	}
 }
 
-func (ui *UI) ShowDraftSavedInfo() {
+func (ui *UI) ShowDraftSavedInfo(onClosed func()) {
 	if ui.Win == nil {
+		if onClosed != nil {
+			onClosed()
+		}
 		return
 	}
-	ShowInformation("Draft saved locally",
+	d := dialog.NewInformation("Draft saved locally",
 		"This worklog is saved on this computer and has not been pushed to GitHub yet.", ui.Win)
+	if onClosed != nil {
+		d.SetOnClosed(onClosed)
+	}
+	ShowStockDialog(d, ui.Win, "OK")
 }
 
 // OrgShown reports whether an organisation's work belongs in the current view.
@@ -345,7 +353,7 @@ func (ui *UI) ToggleOrg(org string) {
 	} else {
 		ui.OrgOff[org] = true
 	}
-	// Reuse the cached work and replay each view's entrance after filtering it.
+	// Reuse the cached work when redrawing the filtered views.
 	ui.ReplayWorkArrivals()
 	Hooks.DrawCalendar(ui)
 	Hooks.DrawReport(ui)
@@ -486,7 +494,7 @@ func PendingIsStale(at time.Time) bool { return time.Since(at) >= PendingFresh }
 // still fresh unless forced. The Log tab is the default tab, so this also runs
 // at startup rather than waiting for a tab change that never fires.
 func (ui *UI) LoadPending(force bool) {
-	if ui.PendingBox == nil || ui.PendingLoading {
+	if ui.PendingBox == nil || ui.PendingLoading || ui.PendingTitlesLoading {
 		return
 	}
 	if ui.PendingLoaded && !force && !PendingIsStale(ui.PendingAt) {
@@ -510,7 +518,7 @@ func (ui *UI) LoadPending(force bool) {
 		}
 	}
 	ui.PendingLoading = true
-	progress, finish := ui.BeginFetch("pending", "Discovering repositories and branches")
+	progress, finish := ui.BeginCommitFetch("pending")
 	// A stale list is left on screen while the new one is fetched; only a first
 	// load or a button press has nothing worth looking at behind the wait.
 	if force || !ui.PendingLoaded {
@@ -532,9 +540,6 @@ func (ui *UI) LoadPending(force bool) {
 	ui.Async(func() error {
 		res, ferr = ui.Store.FetchPending(ui.Cfg, composer.Phase(pendingWeight))
 		if ferr == nil {
-			// Saved entries' commits may have been merged since: Saved
-			// locally, drawn once the titles are in, then says so.
-			_, _ = ui.Store.RefreshMergedRefs()
 			// Entries saved without their commit's time take it from this
 			// fetch, so their push order is right from the next start.
 			_, _ = ui.Store.FillCommitTimes(res.Times)
@@ -554,8 +559,17 @@ func (ui *UI) LoadPending(force bool) {
 		ui.PendingLoaded = true
 		ui.PendingAt = time.Now()
 		ui.Pending = res
-		// Keep the loading message (or the previous list) until titles land,
-		// then build both lists once instead of rebuilding during their arrival.
+		// The complete pending list is usable before draft merge checks
+		// and missing issue titles finish.
+		var changed bool
+		ui.Async(func() error {
+			changed, _ = ui.Store.RefreshMergedRefs()
+			return nil
+		}, func() {
+			if changed {
+				Hooks.DrawRecent(ui)
+			}
+		})
 		ui.PendingTitlesLoading = true
 		ui.loadIssueInfos(composer, titlesWeight, func() {
 			finish()
@@ -593,7 +607,7 @@ func (ui *UI) LoadWeekCommits(force bool) {
 		return // buildCommitListTab shows the same nudge Log Work does
 	}
 	ui.WeekCommitLoad[weekStart] = true
-	progress, finish := ui.BeginFetch("commits:"+weekStart, "Discovering repositories and branches")
+	progress, finish := ui.BeginCommitFetch("commits:" + weekStart)
 	Hooks.DrawCommitList(ui) // repaint so the header can say "fetching…"
 
 	composer := NewProgressComposer(progress)
@@ -687,8 +701,8 @@ func (ui *UI) LearnIssueInfos(infos map[string]backend.IssueInfo) {
 	Hooks.DrawRecent(ui)
 }
 
-// loadIssueInfos fills the pending title cache before the caller draws the
-// finished list. It does not trigger intermediate pending or saved-list draws.
+// loadIssueInfos shows the pending list with all available titles while
+// fetching any that were missing from the batched reference lookup.
 //
 // Runs inside the pending fetch's own progress job as a final phase in the
 // caller's composer — the bar reads as one continuous 0-to-100 climb rather
@@ -703,6 +717,10 @@ func (ui *UI) loadIssueInfos(composer *ProgressComposer, weight float64, finish 
 			continue
 		}
 		if _, done := ui.IssueInfo[g.Issue]; !done {
+			if info, ok := backend.LinkedIssueInfo(g.Issue); ok {
+				ui.IssueInfo[g.Issue] = info
+				continue
+			}
 			refs = append(refs, g.Issue)
 		}
 	}
@@ -711,6 +729,7 @@ func (ui *UI) loadIssueInfos(composer *ProgressComposer, weight float64, finish 
 		finish()
 		return
 	}
+	Hooks.RenderPending(ui)
 	var infos map[string]backend.IssueInfo
 	ui.Async(func() error {
 		infos, _ = backend.FetchIssueInfos(refs, composer.Phase(weight))
@@ -1369,8 +1388,8 @@ func (ui *UI) spinner(label string, onCancel func()) (func(backend.FetchProgress
 		if grow != nil {
 			grow.Stop()
 		}
-		ind.SetActive(false)
 		CloseDialog(d, ui.Win)
+		ind.SetActive(false)
 	}
 	return progress, stop
 }

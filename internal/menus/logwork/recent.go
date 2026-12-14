@@ -496,7 +496,7 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 		full := fyne.MeasureText(summaryText, theme.CaptionTextSize(), fyne.TextStyle{}).Width + minutesTagGap()
 		summary = container.New(&RefTagLayout{Full: full}, summary, tag)
 	}
-	footLines := container.NewVBox(savedReferenceLine(r, fallback), summary, caption(state))
+	footLines := container.NewVBox(savedReferenceLine(ui, r, fallback), summary, caption(state))
 	if line := refStateLine(r); line != "" && !backend.RefsLocked(r) {
 		footLines.Add(caption(line))
 	}
@@ -581,7 +581,7 @@ func minutesTag(ui *shell.UI, r backend.Row) fyne.CanvasObject {
 func minutesTagGap() float32 { return 2.5 * theme.Padding() }
 
 // savedReferenceLine is shared by the saved list and the week's day cards.
-func savedReferenceLine(r backend.Row, fallback string) fyne.CanvasObject {
+func savedReferenceLine(ui *shell.UI, r backend.Row, fallback string) fyne.CanvasObject {
 	label, issueURL := backend.OrDefault(r["issue"], fallback), ""
 	issue, _ := backend.IssueRefFromAny(r["issue"])
 	if owner, repo, num, err := backend.SplitIssue(issue); err == nil {
@@ -608,7 +608,7 @@ func savedReferenceLine(r backend.Row, fallback string) fyne.CanvasObject {
 		full = fyne.MeasureText(label, theme.TextSize(), plain.TextStyle).Width + 2*theme.InnerPadding() + 1
 	}
 
-	var beside []fyne.CanvasObject
+	var beside fyne.CanvasObject
 	if r["type"] == backend.KindCommit || r["type"] == "" {
 		var refs []backend.CommitRef
 		for _, ref := range backend.ParseCommitRefs(r["refs"]) {
@@ -616,85 +616,44 @@ func savedReferenceLine(r backend.Row, fallback string) fyne.CanvasObject {
 				refs = append(refs, ref)
 			}
 		}
-		for i, ref := range refs {
-			// Older rows have only a SHA. The issue can live in a different repo.
-			commitURL := ""
-			if ref.Repo != "" {
-				commitURL = fmt.Sprintf("https://github.com/%s/commit/%s", ref.Repo, ref.Sha)
-			}
-			// Several commits read as one list, "a1b2c3d, e4f5a6b".
-			text := backend.Short(ref.Sha)
-			if i < len(refs)-1 {
-				text += ","
-			}
-			beside = append(beside, shell.NewHoverLink(text, commitURL))
-		}
-		if len(refs) > 1 {
-			return container.New(&refFlowLayout{Full: full}, append([]fyne.CanvasObject{where}, beside...)...)
-		}
+		beside = savedCommitLinks(ui, refs)
 	}
 	// A single review's Code review tag stands beside its minutes (minutesTag).
 	if backend.MissingMeetingRecording(r) {
-		beside = append(beside, shell.MissingMeetingRecordingTag())
+		beside = shell.MissingMeetingRecordingTag()
 	}
-	if len(beside) == 0 {
+	if beside == nil {
 		return where
 	}
-	next := beside[0]
-	if len(beside) > 1 {
-		next = container.NewVBox(beside...)
-	}
-	return container.New(&RefTagLayout{Full: full}, where, next)
+	return container.New(&RefTagLayout{Full: full}, where, beside)
 }
 
-// refFlowLayout lays out an entry's issue reference and then its commits on
-// one line, "repo#12  a1b2c3d, e4f5a6b", wrapping a commit to the next line
-// only when the card is too narrow for it. The reference takes Full pixels
-// when it can. The height is worked out for the width of the last layout, as
-// widgets.FlowGrid does.
-type refFlowLayout struct {
-	Full  float32
-	width float32
-}
-
-// place walks the objects at width (0: one line), calling at for each with
-// its position and size, and returns the height used.
-func (l *refFlowLayout) place(objects []fyne.CanvasObject, width float32, at func(fyne.CanvasObject, fyne.Position, fyne.Size)) float32 {
-	refSize := objects[0].MinSize()
-	refW := l.Full
-	if width > 0 {
-		refW = min(l.Full, width)
-	}
-	at(objects[0], fyne.NewPos(0, 0), fyne.NewSize(refW, refSize.Height))
-	x, y, rowH := refW, float32(0), refSize.Height
-	for _, o := range objects[1:] {
-		m := o.MinSize()
-		if width > 0 && x > 0 && x+m.Width > width {
-			x, y, rowH = 0, y+rowH, 0
+func savedCommitLinks(ui *shell.UI, refs []backend.CommitRef) fyne.CanvasObject {
+	link := func(ref backend.CommitRef) fyne.CanvasObject {
+		url := ""
+		if ref.Repo != "" {
+			url = fmt.Sprintf("https://github.com/%s/commit/%s", ref.Repo, ref.Sha)
 		}
-		at(o, fyne.NewPos(x, y), m)
-		x += m.Width
-		rowH = max(rowH, m.Height)
+		return shell.NewHoverLink(backend.Short(ref.Sha), url)
 	}
-	return y + rowH
-}
-
-func (l *refFlowLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	l.width = size.Width
-	l.place(objects, size.Width, func(o fyne.CanvasObject, p fyne.Position, s fyne.Size) {
-		o.Move(p)
-		o.Resize(s)
+	switch len(refs) {
+	case 0:
+		return nil
+	case 1:
+		return link(refs[0])
+	}
+	body := func() fyne.CanvasObject {
+		grid := container.NewGridWithColumns(min(4, len(refs)))
+		for _, ref := range refs {
+			grid.Add(container.NewHBox(link(ref)))
+		}
+		return grid
+	}
+	return shell.NewHoverLinkWithTip("Multiple Hash", body, func() {
+		var popup *widget.PopUp
+		close := widget.NewButton("Close", func() { shell.ClosePopUp(popup) })
+		popup = ui.ShowConfirmation("Commit hashes", body(), shell.DialogButtons(close))
 	})
-}
-
-func (l *refFlowLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	// As narrow as its widest piece: the card's width decides the wrapping.
-	width := objects[0].MinSize().Width
-	for _, o := range objects[1:] {
-		width = max(width, o.MinSize().Width)
-	}
-	height := l.place(objects, l.width, func(fyne.CanvasObject, fyne.Position, fyne.Size) {})
-	return fyne.NewSize(width, height)
 }
 
 // textWidthLayout holds a link at the width of its whole text. Only when the

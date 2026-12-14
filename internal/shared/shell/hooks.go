@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"context"
+
 	"fyne.io/fyne/v2"
 
 	"worklog/internal/shared/backend"
@@ -9,6 +11,9 @@ import (
 // Hooks lets shared code reach functions that live in a menu package
 // without importing it. main wires every hook before the window opens.
 var Hooks struct {
+	// AskAI runs work, a request to the AI, under Log Work's progress popup
+	// with Cancel; done runs on the UI thread when it ends or is cancelled.
+	AskAI                             func(ui *UI, label string, work func(context.Context, func(backend.FetchProgress)), done func(cancelled bool))
 	ClearProjectHistory               func(*backend.Store) error
 	ReloadProjectHistory              func(*UI)
 	DrawCalendar                      func(*UI)
@@ -23,6 +28,7 @@ var Hooks struct {
 	OpenPendingIssue                  func(*UI, []backend.Row, []backend.Group)
 	DropLoggedSupportWeek             func(*UI, string, map[string][]backend.WorklogItem, string)
 	ExportWeekForEmail                func(*UI, []string, map[string][]backend.WorklogItem, string)
+	DraftWeekEmail                    func(*UI, []string, map[string][]backend.WorklogItem, string)
 	KanbanUIBubbleContents            func(*KanbanUI, fyne.CanvasObject, fyne.CanvasObject, string) fyne.CanvasObject
 	KanbanUIBubbleSurface             func(*KanbanUI, backend.SprintBoard, backend.SprintItem, fyne.CanvasObject) fyne.CanvasObject
 	KanbanUICalendar                  func(*KanbanUI) fyne.CanvasObject

@@ -200,7 +200,7 @@ func TestClaudeIsAskedLeanAndFallsBackToPlain(t *testing.T) {
 		t.Fatal("claude is a known assistant")
 	}
 	joined := strings.Join(cli.args, " ")
-	for _, want := range []string{"--strict-mcp-config", "--tools", "--effort low", "stream-json"} {
+	for _, want := range []string{"--strict-mcp-config", "--tools", "--effort low", "stream-json", `--settings {"disableAllHooks":true}`} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("claude args %q lack %s", joined, want)
 		}
@@ -208,7 +208,9 @@ func TestClaudeIsAskedLeanAndFallsBackToPlain(t *testing.T) {
 	if strings.Contains(joined, "model") {
 		t.Fatalf("claude args %q name a model; it should be the user's own", joined)
 	}
-	if got := plainCLIArgs(cli.args); len(got) != 1 || got[0] != "-p" {
-		t.Fatalf("plain args = %q, want only -p", got)
+	// The plain retry still turns the hooks off: a plugin's start-up hook
+	// would otherwise write its own instructions into the answer.
+	if got := plainCLIArgs(cli.args); strings.Join(got, " ") != `-p --settings {"disableAllHooks":true}` {
+		t.Fatalf("plain args = %q, want -p with the hooks off", got)
 	}
 }

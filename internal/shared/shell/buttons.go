@@ -22,6 +22,9 @@ package shell
 //	                      under the pointer         row it sits on (Settings storage)
 //	(plain button)        gold, rounded           everything local: Save, Cancel, Close,
 //	                                                fetching or refreshing (reads only)
+//	AIButton              gold, AI sparkle        asking the AI in Settings: Suggest,
+//	                      before the label          Refresh remarks, Draft email, Ask
+//	                                                again; AIIcon on menu rows and ticks
 //	QuietButton           no fill                 icon buttons and Back
 //
 // Pick by what happens when it is pressed, not by how important it looks: a
@@ -72,6 +75,23 @@ func (t gitHubTheme) Size(name fyne.ThemeSizeName) float32 {
 		return 100
 	}
 	return t.Theme.Size(name)
+}
+
+// aiIcon is the sparkle on everything that asks the AI Settings names: a large
+// four-pointed star with a small one above it. Themed, so it takes the gold
+// of the button or row it is on.
+var aiIcon = theme.NewThemedResource(fyne.NewStaticResource("ai-sparkle.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#000000" d="M9.5 5.5 Q10.5 12.5 17.5 13.5 Q10.5 14.5 9.5 21.5 Q8.5 14.5 1.5 13.5 Q8.5 12.5 9.5 5.5 Z M18 1.5 Q18.6 5.4 22.5 6 Q18.6 6.6 18 10.5 Q17.4 6.6 13.5 6 Q17.4 5.4 18 1.5 Z"/></svg>`)))
+
+// AIIcon marks a control that asks the AI Settings names, where a button
+// cannot carry it: a menu row, a tick.
+func AIIcon() fyne.Resource { return aiIcon }
+
+// AIButton gives a button that asks the AI the AI sparkle before its label.
+// It stays a plain gold button: asking the AI writes nothing to GitHub.
+func AIButton(button *widget.Button) *widget.Button {
+	button.IconPlacement = widget.ButtonIconLeadingText
+	button.SetIcon(aiIcon)
+	return button
 }
 
 // GitHubButton styles a button that writes to GitHub: green, pill-shaped.

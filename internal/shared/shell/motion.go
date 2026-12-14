@@ -190,6 +190,9 @@ type MeterPart struct {
 	Weight float32
 }
 
+// WeekCalendarMotionTime keeps the Log Work calendar's meters and bubbles in step.
+const WeekCalendarMotionTime = 600 * time.Millisecond
+
 // A fixed slot retains only the displayed day/week, so browsing history does
 // not accumulate widgets. First display is immediate; updates interpolate from
 // the currently painted shares, including an update arriving mid-animation.
@@ -233,7 +236,11 @@ func (ui *UI) ProgressBarParts(slot, identity string, parts []MeterPart, height 
 	}
 	m.track.FillColor = theme.Color(theme.ColorNameInputBackground)
 	m.track.Refresh()
-	m.update(parts)
+	duration, curve := 250*time.Millisecond, fyne.AnimationCurve(easeOutQuart)
+	if strings.HasPrefix(slot, "strip/") {
+		duration, curve = WeekCalendarMotionTime, EaseInOutCubic
+	}
+	m.update(parts, duration, curve)
 	// Data refreshes can redraw another tab in the background. Paint its final
 	// reading directly rather than spending frames on a hidden view.
 	if ui.Tabs != nil && ui.Tabs.Selected() != nil {
@@ -295,7 +302,7 @@ func (ui *UI) FinishProgress() {
 	}
 }
 
-func (m *meterMotion) update(next []MeterPart) {
+func (m *meterMotion) update(next []MeterPart, duration time.Duration, curve fyne.AnimationCurve) {
 	if sameMeterParts(m.Target, next) {
 		return
 	}
@@ -341,7 +348,11 @@ func (m *meterMotion) update(next []MeterPart) {
 		start[i].Weight = from[part.Key].Weight
 	}
 	m.setParts(start)
-	m.Animation = fyne.NewAnimation(250*time.Millisecond, func(p float32) {
+	var anim *fyne.Animation
+	anim = fyne.NewAnimation(duration, func(p float32) {
+		if m.Animation != anim {
+			return
+		}
 		for i := range m.Parts {
 			m.Parts[i].Weight = start[i].Weight + (end[i]-start[i].Weight)*p
 		}
@@ -351,8 +362,9 @@ func (m *meterMotion) update(next []MeterPart) {
 			m.setParts(m.Target)
 		}
 	})
-	m.Animation.Curve = easeOutQuart
-	m.Animation.Start()
+	anim.Curve = curve
+	m.Animation = anim
+	anim.Start()
 }
 
 func (m *meterMotion) Layout(objects []fyne.CanvasObject, size fyne.Size) {

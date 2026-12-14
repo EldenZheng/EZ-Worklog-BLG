@@ -64,6 +64,7 @@ Choose buttons by their action. All roles live in
 | Accept a popup choice or start an update | `ConfirmButton` |
 | Delete, clear or discard | `DestructiveButton`; `RemovalButtons` for a pair |
 | Local save, cancel, close, fetch or refresh | Plain gold button |
+| Ask the AI (Suggest, Refresh remarks, Draft email) | `AIButton`; `AIIcon` on menu rows and ticks; `AILabeledHint` on the AI setting |
 | Icon-only action or Back | `QuietButton` |
 
 Use `DialogButtons` with the way out first and action last. Do not assign
@@ -117,8 +118,10 @@ Escape and clicking the field again dismiss it with the usual closing motion.
   `ResumeProgress` goes back to the progress after a question; `Close` ends
   it. A popup closed under a modal one (an editor under its push result)
   leaves the one on top open.
-- A request to the AI runs through `askAI` in Log Work: its popup says what the
-  AI is doing and for how long, and has Cancel. A failure gets a popup saying why.
+- A request to the AI runs through `askAI` in Log Work (`shell.Hooks.AskAI`
+  from other menus): its popup says what the AI is doing and for how long, and
+  has Cancel. A failure gets a popup saying why. An email the AI drafts opens
+  in `ui.ShowEmailDraft`, to edit, Copy or Ask again.
 - A feature that needs a Settings field checks it with `ui.NeedSettings`
   before it runs. A missing required field gets a warning naming it, with
   Not now and Open Settings; a missing optional one (Repo folders before a

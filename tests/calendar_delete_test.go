@@ -25,7 +25,7 @@ func menuReveals(root fyne.CanvasObject) int {
 	return n
 }
 
-func TestDeletingSavedEntryReplaysTheMenuAfterConfirmation(t *testing.T) {
+func TestDeletingSavedEntryKeepsTheWeekInPlaceAfterConfirmation(t *testing.T) {
 	ui := weekUI(t)
 	defer fyne.CurrentApp().Quit()
 	rows, err := ui.Store.AppendRows([]backend.Row{
@@ -68,8 +68,8 @@ func TestDeletingSavedEntryReplaysTheMenuAfterConfirmation(t *testing.T) {
 	if err != nil || len(remaining) != 2 || refreshes != 1 {
 		t.Fatalf("the confirmed entry alone should be deleted: rows=%d refreshes=%d err=%v", len(remaining), refreshes, err)
 	}
-	if menuReveals(ui.WeekBox) == 0 || menuReveals(ui.RecentBox) == 0 {
-		t.Fatal("deletion should replay both the week and the remaining saved bubbles")
+	if menuReveals(ui.WeekBox) != 0 || menuReveals(ui.RecentBox) == 0 {
+		t.Fatal("deletion should replay the saved list while the calendar stays in place")
 	}
 	logwork.DrawRecent(ui)
 	if menuReveals(ui.WeekBox) != 0 || menuReveals(ui.RecentBox) != 0 {

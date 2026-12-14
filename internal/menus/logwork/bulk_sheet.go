@@ -57,7 +57,7 @@ func newBulkSheet(ui *shell.UI, relayout func(), say func(string)) *bulkSheet {
 	)
 	addPR := widget.NewButtonWithIcon("Add PR", theme.ContentAddIcon(), func() { s.grow(func() { s.addRow() }) })
 	// Every row with a PR and no points yet, three PRs at a time.
-	suggestAll := widget.NewButton("Suggest all", func() {
+	suggestAll := shell.AIButton(widget.NewButton("Suggest all", func() {
 		var empty []*bulkReviewInput
 		for _, in := range s.inputs {
 			if strings.TrimSpace(in.notes.Text) == "" {
@@ -65,7 +65,7 @@ func newBulkSheet(ui *shell.UI, relayout func(), say func(string)) *bulkSheet {
 			}
 		}
 		s.suggest(empty)
-	})
+	}))
 	s.View = container.NewVBox(header, s.morph,
 		container.NewBorder(nil, nil, container.NewHBox(addPR, suggestAll), nil, s.total))
 	s.addRow()
@@ -98,7 +98,7 @@ func (s *bulkSheet) addRow() *bulkReviewInput {
 	in.issue.SizeName = theme.SizeNameCaptionText
 	in.pr.OnChanged = func(source string) { s.prChanged(in, source) }
 	in.mins.OnChanged = func(string) { s.updateTotal() }
-	suggest := widget.NewButton("Suggest", func() { s.suggest([]*bulkReviewInput{in}) })
+	suggest := shell.AIButton(widget.NewButton("Suggest", func() { s.suggest([]*bulkReviewInput{in}) }))
 	del := shell.FadeDeleteIcon(func() { s.removeRow(in) })
 	// The PR and its minutes; under them the issue with Suggest beside it;
 	// then the PR's remarks across the full width.

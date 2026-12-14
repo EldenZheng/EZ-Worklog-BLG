@@ -77,6 +77,7 @@ func TestSprintDropdownCentersSelectedFirstMiddleAndLast(t *testing.T) {
 		options = append(options, label)
 	}
 	s := shell.NewGoldSelect(options, nil)
+	s.CenterEnds = true
 	w.SetContent(container.NewVBox(container.NewGridWrap(fyne.NewSize(360, 40), s)))
 	w.Resize(fyne.NewSize(700, 650))
 	for _, count := range []int{3, 30} {

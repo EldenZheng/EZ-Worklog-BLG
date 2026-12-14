@@ -370,9 +370,6 @@ func (s *SupportSlate) saveDrafts() {
 		message = fmt.Sprintf("Saved %d of %d daily drafts.", len(made), s.draftDayCount())
 	}
 	if err == nil {
-		if len(made) > 0 || s.ui.WeekStart != s.week {
-			s.ui.ReplayArrival("week")
-		}
 		s.ui.WeekStart = s.week
 		if Hooks.DrawRecent != nil && s.ui.RecentBox != nil {
 			Hooks.DrawRecent(s.ui)

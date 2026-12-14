@@ -3,8 +3,10 @@ package tests
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/menus/logwork"
@@ -115,6 +117,88 @@ func TestManualFormSplitsLongRemarks(t *testing.T) {
 
 // Under the cap a manual entry stays one text, and Bulk Review, which has no
 // remarks box, never picks up what was left in it.
+func TestManualDraftAnimatesWhenTheSavedCalendarComesIntoView(t *testing.T) {
+	ui := editorUI(t)
+	defer fyne.CurrentApp().Quit()
+	ui.IssueInfo = map[string]backend.IssueInfo{"exampleorg/repo#7": {Title: "Known issue"}}
+	ui.Win.Resize(fyne.NewSize(1100, 280))
+	tab := ui.Win.Content()
+	manualKindPicker(t, tab).SetSelected("Worklog")
+	entryByPlaceholder(tab, logwork.IssuePlaceholder).SetText("exampleorg/repo#7")
+	entryByPlaceholder(tab, "minutes").SetText("30")
+	entryByPlaceholder(tab, manualRemarksPlaceholder).SetText("- drafted from the top of Log Work")
+	logwork.DrawRecent(ui)
+
+	day := shell.Today()
+	date, _ := time.Parse("2006-01-02", day)
+	meter := ui.Meters["strip/"+date.Format("Mon")]
+	driver := collectMotion(t)
+	tapButton(t, tab, "Save draft")
+	rows, err := ui.Store.ReadRows()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("the form did not save its draft: %v", err)
+	}
+	if len(dragTilesIn(ui.WeekCols[day])) != 0 || meter.Animation != nil {
+		t.Fatal("the draft and meter should wait while the save notice is open")
+	}
+	var ok *widget.Button
+	walkPopup(ui.Win.Canvas().Overlays().Top(), func(o fyne.CanvasObject) {
+		if b, isButton := o.(*widget.Button); isButton && b.Text == "OK" {
+			ok = b
+		}
+	})
+	if ok == nil {
+		t.Fatal("missing draft saved confirmation")
+	}
+	ok.OnTapped()
+	if len(dragTilesIn(ui.WeekCols[day])) != 0 || meter.Animation != nil {
+		t.Fatal("the draft and meter should wait until the calendar is visible")
+	}
+
+	var page *container.Scroll
+	walk(tab, func(o fyne.CanvasObject) {
+		if scroll, ok := o.(*container.Scroll); ok && page == nil {
+			page = scroll
+		}
+	})
+	if page == nil {
+		t.Fatal("missing Log Work scroll")
+	}
+	page.ScrollToBottom()
+	barMotion := meter.Animation
+	if barMotion == nil || barMotion.Duration != 600*time.Millisecond || meter.Parts[0].Weight != 0 {
+		t.Fatal("the bar should begin a 600 ms fill from its previous reading")
+	}
+	var bubble *shell.Reveal
+	walk(ui.WeekCols[day], func(o fyne.CanvasObject) {
+		if r, ok := o.(*shell.Reveal); ok && r.Fold {
+			bubble = r
+		}
+	})
+	if bubble == nil || bubble.Share() != 0 {
+		t.Fatal("the newly saved bubble should start folded")
+	}
+	var incoming *fyne.Animation
+	for _, anim := range driver.anims {
+		if anim != barMotion && anim.Duration == 600*time.Millisecond {
+			incoming = anim
+		}
+	}
+	if incoming == nil {
+		t.Fatal("missing 600 ms bubble animation")
+	}
+	barMotion.Tick(.5)
+	incoming.Tick(.5)
+	if bubble.Share() != .5 || meter.Parts[0].Weight <= 0 || meter.Parts[0].Weight >= 30.0/backend.Target {
+		t.Fatal("both the bubble and its meter should be in motion at the midpoint")
+	}
+	barMotion.Tick(1)
+	incoming.Tick(1)
+	if len(dragTilesIn(ui.WeekCols[day])) != 1 || meter.Parts[0].Weight != 30.0/backend.Target {
+		t.Fatal("the new draft and its minutes should settle in the calendar")
+	}
+}
+
 func TestManualFormWithoutSplitStoresNoBody(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()

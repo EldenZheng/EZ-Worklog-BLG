@@ -31,6 +31,8 @@ type GoldSelect struct {
 	// Searchable tops the popup with a search field that narrows its rows, for
 	// a list too long to scroll through.
 	Searchable bool
+	// CenterEnds adds space to center even the first and last sprint.
+	CenterEnds bool
 	// StayOpen keeps the menu open after a pick, so the pick's animation is
 	// seen and choices can be compared without reopening it. On by default;
 	// outside click, Escape and clicking the field still close it.
@@ -251,7 +253,7 @@ func (s *GoldSelect) showChoices() {
 	// allows (centerActive). Only the Sprint list ("Sprint 4 | Oct 01 – …")
 	// gets blank ends, so even its first and last sprint sit in the middle.
 	var content fyne.CanvasObject = s.Rows
-	if !s.Searchable && strings.Contains(s.Options[0], " | ") {
+	if !s.Searchable && s.CenterEnds {
 		top, bottom := canvas.NewRectangle(color.Transparent), canvas.NewRectangle(color.Transparent)
 		top.SetMinSize(fyne.NewSize(0, height/2))
 		bottom.SetMinSize(fyne.NewSize(0, height/2))

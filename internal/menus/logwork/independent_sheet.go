@@ -204,7 +204,6 @@ func pushIndependentRows(ui *shell.UI, rows []backend.Row, say func(string)) {
 	var pushNext func(int)
 	refresh := func() {
 		DrawRecent(ui)
-		DrawWeekStrip(ui)
 	}
 	pushNext = func(i int) {
 		if i == len(rows) {

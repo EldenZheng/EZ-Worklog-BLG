@@ -114,9 +114,8 @@ func main() {
 			kanban.Draw(ui.Kanban)
 		case shell.LogWorkTabName:
 			// Both week tabs carry the support checkbox: drop finished weeks
-			// before it is read. Redrawn either way, so the week arrives again.
+			// before it is read, then show the current calendar.
 			sprintcalendar.PruneSupportWeeks(ui)
-			ui.ReplayArrival("week")
 			logwork.DrawWeekStrip(ui)
 			if ui.PendingLoaded {
 				ui.ReplayArrival("pending")

@@ -394,26 +394,27 @@ func (p *page) openMenu(anchor fyne.CanvasObject) {
 		return
 	}
 	shell.FinishDropdownClosings()
-	fill := theme.Color(theme.ColorNameOverlayBackground)
 	row := func(text string, icon fyne.Resource, ink color.Color, run func()) fyne.CanvasObject {
 		label := canvas.NewText(text, ink)
-		bg := canvas.NewRectangle(fill)
-		bg.CornerRadius = 5
 		line := container.New(layout.NewCustomPaddedHBoxLayout(theme.Padding()*2), widget.NewIcon(icon), label)
-		return shell.NewCardTappable(container.NewStack(bg, container.NewPadded(line)), func() {
+		return shell.NewTappable(container.NewPadded(line), func() {
 			p.closeMenu()
 			run()
 		})
 	}
 	ink := theme.Color(theme.ColorNameForeground)
 	id := cur.ID
-	rows := container.NewVBox(
+	rows := shell.FilterGroup(layout.NewVBoxLayout(),
 		row("Edit project", theme.DocumentCreateIcon(), ink, func() {
 			if project := p.saved.Find(id); project != nil {
 				p.openEditor(project)
 			}
 		}),
 		row("Refresh from GitHub", theme.ViewRefreshIcon(), ink, func() { p.load(true) }),
+		// The project's update emails, for the week its Week panel shows:
+		// the user's own part, or the whole project's.
+		row("Draft email for me", shell.AIIcon(), ink, func() { p.draftEmail(id, false) }),
+		row("Draft email for project", shell.AIIcon(), ink, func() { p.draftEmail(id, true) }),
 		row("Export issues to CSV", theme.DownloadIcon(), ink, func() {
 			if snap, ok := p.snaps[id]; ok {
 				p.export("all", snap.Items())
@@ -424,14 +425,13 @@ func (p *page) openMenu(anchor fyne.CanvasObject) {
 		widget.NewSeparator(),
 		row("Delete project", theme.NewErrorThemedResource(theme.DeleteIcon()), theme.Color(theme.ColorNameError), p.confirmDelete),
 	)
-	body := container.NewPadded(rows)
-	unfold := shell.NewReveal(body)
+	unfold := shell.DropdownReveal(rows)
 	unfold.Fold = true
 	unfold.OnDismiss = p.closeMenu
 	window := p.ui.Win.Canvas()
 	p.menu = widget.NewPopUp(unfold, window)
-	size := body.MinSize()
-	size.Width = max(size.Width+theme.Padding()*4, 230)
+	size := unfold.MinSize()
+	size.Width = max(size.Width, 230)
 	p.menu.Resize(size)
 	origin := fyne.CurrentApp().Driver().AbsolutePositionForObject(anchor)
 	p.menu.ShowAtPosition(origin.Add(fyne.NewPos(0, anchor.Size().Height+2)))
@@ -1207,15 +1207,8 @@ func (v *view) burnUp() fyne.CanvasObject {
 // weekIndex is the week picked for the week panel: the one last picked, or
 // this one.
 func (v *view) weekIndex() int {
-	weeks := v.s.Weeks
-	if picked, ok := v.p.weeks[v.cur.ID]; ok {
-		for i, w := range weeks {
-			if w.Start.Equal(picked) {
-				return i
-			}
-		}
-	}
-	return len(weeks) - 1
+	picked, ok := v.p.weeks[v.cur.ID]
+	return pickedWeek(v.s.Weeks, picked, ok)
 }
 
 // pickWeek shows week i in the week panel.

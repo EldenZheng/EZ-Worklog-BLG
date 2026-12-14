@@ -218,6 +218,116 @@ func TestWeekArrivesOnlyWhenItChanges(t *testing.T) {
 	}
 }
 
+func TestFilteringSavedCalendarFoldsBubblesAndResizesTheDayFrames(t *testing.T) {
+	ui := weekUI(t)
+	defer fyne.CurrentApp().Quit()
+	drafts := make([]backend.Row, 4)
+	for i := range drafts {
+		drafts[i] = backend.Row{"date": ui.WeekStart, "minutes": "30", "remarks": "Draft work"}
+	}
+	if _, err := ui.Store.AppendRows(drafts); err != nil {
+		t.Fatal(err)
+	}
+	logwork.DrawRecent(ui)
+	grid := func() *fyne.Container { return ui.WeekBox.Objects[2].(*fyne.Container) }
+	column := func() *shell.DayColumn { return ui.WeekCols[ui.WeekStart] }
+	foldShare := func() float32 {
+		t.Helper()
+		var folds []*shell.Reveal
+		walk(column(), func(o fyne.CanvasObject) {
+			if r, ok := o.(*shell.Reveal); ok && r.Fold {
+				folds = append(folds, r)
+			}
+		})
+		if len(folds) != len(drafts) {
+			t.Fatalf("expected %d moving bubbles, got %d", len(drafts), len(folds))
+		}
+		return folds[0].Share()
+	}
+	start := grid().Size().Height
+	startFrame := column().Frame.Size().Height
+	driver := collectMotion(t)
+	latest := func() *fyne.Animation {
+		t.Helper()
+		if _, ok := grid().Objects[0].(*shell.DayColumn); !ok {
+			t.Fatalf("filter replayed the calendar entrance: %T", grid().Objects[0])
+		}
+		for i := len(driver.anims) - 1; i >= 0; i-- {
+			if a := driver.anims[i]; a.Duration == 600*time.Millisecond {
+				return a
+			}
+		}
+		t.Fatal("filter did not start a 600 ms bubble animation")
+		return nil
+	}
+	ui.ToggleOrg(shell.DraftsKey)
+	closing := latest()
+	if share, height := foldShare(), grid().Size().Height; share != 1 || height != start {
+		t.Fatalf("hiding started at share %v and height %v, want 1 and %v", share, height, start)
+	}
+	closing.Tick(.5)
+	mid := grid().Size().Height
+	midFrame := column().Frame.Size().Height
+	if foldShare() != .5 || mid >= start || midFrame >= startFrame {
+		t.Fatalf("halfway through hiding, bubbles and frames should contract: grid %v, frame %v", mid, midFrame)
+	}
+
+	ui.ToggleOrg(shell.DraftsKey)
+	reversing := latest()
+	closing.Tick(1)
+	if share, height := foldShare(), grid().Size().Height; reversing == closing || share != .5 || height != mid {
+		t.Fatalf("unhiding mid-fold started at share %v and height %v, want .5 and %v", share, height, mid)
+	}
+	reversing.Tick(1)
+	if grid().Size().Height != start || len(dragTilesIn(column())) != len(drafts) {
+		t.Fatal("reversing the fold should restore the calendar and its bubbles")
+	}
+
+	ui.ToggleOrg(shell.DraftsKey)
+	latest().Tick(1)
+	end := grid().Size().Height
+	if end >= mid || len(dragTilesIn(column())) != 0 {
+		t.Fatal("the hidden bubbles should be removed and the calendar should settle at its lower height")
+	}
+	ui.ToggleOrg(shell.DraftsKey)
+	opening := latest()
+	if foldShare() != 0 || grid().Size().Height != end {
+		t.Fatal("unhiding should start with the bubbles folded away")
+	}
+	opening.Tick(.5)
+	if h := grid().Size().Height; foldShare() != .5 || h <= end || h >= start {
+		t.Fatalf("bubbles and calendar should expand together, got height %v", h)
+	}
+	opening.Tick(1)
+	if grid().Size().Height != start || column().Frame.Size().Height != startFrame {
+		t.Fatal("the calendar and day frames should settle at their original height")
+	}
+}
+
+func TestSavedCalendarKeepsItsReadingDuringRefresh(t *testing.T) {
+	ui := weekUI(t)
+	defer fyne.CurrentApp().Quit()
+	withProject(ui, "2026-08")
+	key := shell.StatusCacheKey("2026-08")
+	const day = "2026-08-12"
+	ui.ProjItems[key] = []backend.WorklogItem{{Date: day, Minutes: 240}}
+	logwork.DrawWeekStrip(ui)
+
+	delete(ui.ProjLoaded, key)
+	ui.ProjLoading[key] = true
+	logwork.DrawWeekStrip(ui)
+	if len(ui.WeekBox.Objects) != 3 || ui.WeekCols[day].Mins != 240 {
+		t.Fatal("a refresh in flight should leave the calendar and its last totals visible")
+	}
+	ui.ProjItems[key] = []backend.WorklogItem{{Date: day, Minutes: 360}}
+	ui.ProjLoading[key], ui.ProjLoaded[key] = false, true
+	logwork.DrawWeekStrip(ui)
+	grid := ui.WeekBox.Objects[2].(*fyne.Container)
+	if _, ok := grid.Objects[0].(*shell.DayColumn); !ok || ui.WeekCols[day].Mins != 360 {
+		t.Fatal("the updated totals should appear without a new entrance")
+	}
+}
+
 // The cards on a newly shown week wait for their own day to be in place, then
 // wipe in themselves; a redraw of the same week shows them as they are.
 func TestWeekCardsArriveAfterTheirDays(t *testing.T) {

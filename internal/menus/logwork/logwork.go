@@ -77,7 +77,6 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// Separate worklog remarks tick. Here the boxes grow with what is typed, a
 	// row at a time, instead of scrolling inside a box of four.
 	mText := commitTextEditor(ui, "", "")
-	mText.Summarize = aiRemarks(ui)
 	mText.desc.SetPlaceHolder("- one bullet per thing done; this becomes the worklog remarks")
 	mText.growWithText(4, func() { shell.Relayout(ui.LogBody) })
 	recordingRow := meetingRecordingField(mRecording)
@@ -293,13 +292,13 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			review.Reset()
 			bulk.Reset()
 			DrawRecent(ui)
-			DrawWeekStrip(ui)
 		}
 
 		if !push {
 			mMsg.SetText("Saved as draft — push it from the entry below when you are ready.")
+			notice := draftSavedNotice(ui)
 			resetForm()
-			ui.ShowDraftSavedInfo()
+			notice()
 			return
 		}
 
@@ -316,7 +315,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		if backend.RowIsBulkCodeReview(saved) {
 			mMsg.SetText("")
 			resetForm()
-			pushRow(ui, saved, ui.NewPopupSequence(), func() { DrawRecent(ui); DrawWeekStrip(ui) }, nil)
+			pushRow(ui, saved, ui.NewPopupSequence(), func() { DrawRecent(ui) }, nil)
 			return
 		}
 		mMsg.SetText("Pushing…")
@@ -408,13 +407,14 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 				return
 			}
 			independent.reset()
-			DrawRecent(ui)
-			DrawWeekStrip(ui)
 			if push {
+				DrawRecent(ui)
 				pushIndependentRows(ui, rows, mMsg.SetText)
 			} else {
 				mMsg.SetText(fmt.Sprintf("Saved %d worklog drafts.", len(rows)))
-				ui.ShowDraftSavedInfo()
+				notice := draftSavedNotice(ui)
+				DrawRecent(ui)
+				notice()
 			}
 			return
 		}
@@ -587,6 +587,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// cards standing in them, so putting it first pushed the list itself off the
 	// screen on a busy week.
 	ui.WeekBox = container.NewVBox()
+	week := weekHeadFor(ui)
 	// The list eases to its new height when the tick adds or drops the pushed
 	// entries, as folding Saved locally does.
 	recentMorph := shell.NewMorph(ui.RecentBox)
@@ -659,6 +660,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	// No side margin of its own: the week lines up with the form panel above.
 	weekInset := container.New(layout.NewCustomPaddedLayout(gap, 0, 0, 0), ui.WeekBox)
 	recentCard = container.NewVBox(savedHeadRoom, shell.PanelDivider(), savedArea, weekInset)
+	week.reflow = reflow(recentCard)
 
 	// The dragging layer sits above the scroll rather than inside it: the card
 	// being carried has to pass over everything, and inside the scroll it would
@@ -675,9 +677,24 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	page = container.NewVBox(ui.LogProgress.View, logCard, recentCard)
 	ui.LogBody = shell.PageInset(page)
 	logScroll = shell.NewPageScroll(ui.LogBody, page, ui.LogBody)
+	calendarTop := func() float32 {
+		return page.Position().Y + recentCard.Position().Y + weekInset.Position().Y + ui.WeekBox.Position().Y
+	}
+	week.gridVisible = func() bool {
+		if len(ui.WeekBox.Objects) < 3 || logScroll.Size().Height == 0 {
+			return true
+		}
+		grid := ui.WeekBox.Objects[2]
+		top := calendarTop() + grid.Position().Y
+		cardsTop := top
+		if day := ui.WeekCols[ui.WeekStart]; day != nil {
+			cardsTop += day.Heading.MinSize().Height + 2*theme.Padding()
+		}
+		return cardsTop < logScroll.Offset.Y+logScroll.Size().Height && top+grid.Size().Height > logScroll.Offset.Y
+	}
 	pinWeekdays = func() {
-		top := page.Position().Y + recentCard.Position().Y + weekInset.Position().Y + ui.WeekBox.Position().Y
-		pinWeekdayHeadings(ui, logScroll.Offset.Y-top)
+		pinWeekdayHeadings(ui, logScroll.Offset.Y-calendarTop())
+		week.showWaitingBubbles(ui)
 	}
 	ui.LogBody.Layout = &calendarPageLayout{body: ui.LogBody.Layout, pin: pinWeekdays}
 	logScroll.OnScrolled = func(fyne.Position) { pinWeekdays() }
@@ -788,6 +805,9 @@ func toggleIgnored(ui *shell.UI) {
 }
 
 func RenderPending(ui *shell.UI) {
+	for _, refresh := range ui.PendingListeners {
+		refresh()
+	}
 	// Log List counts these commits in its pending column, so it is redrawn
 	// whenever the list behind it changes — otherwise that column keeps saying
 	// "reading your commits" after they have arrived.
@@ -1240,11 +1260,22 @@ func OpenGroupEditor(ui *shell.UI, g backend.Group) {
 
 func showWorklogEditor(ui *shell.UI, heading string, form editorForm) func() {
 	stopWatching := form.date.watchDay()
+	if form.picker != nil {
+		if ui.PendingListeners == nil {
+			ui.PendingListeners = map[fyne.CanvasObject]func(){}
+		}
+		form.picker.reflow = func() { form.msg.view.Refresh() }
+		ui.PendingListeners[form.Body] = func() {
+			form.picker.refresh()
+			form.date.showPushOrder()
+		}
+	}
 	var popup *widget.PopUp
 	closeEditor := func() {
 		if popup != nil {
 			shell.ClosePopUp(popup)
 			popup = nil
+			delete(ui.PendingListeners, form.Body)
 			stopWatching()
 		}
 	}
@@ -1268,16 +1299,30 @@ func PopupShell(form editorForm) fyne.CanvasObject {
 // the list updates instantly instead of paying for another fetch. Only the
 // ticked commits go, since the rest are still unlogged.
 func DropLoggedCommits(ui *shell.UI, g backend.Group, logged []backend.Commit) {
-	gone := map[string]bool{}
+	joined := make([]JoinableCommit, 0, len(logged))
 	for _, c := range logged {
-		gone[c.Sha] = true
+		joined = append(joined, JoinableCommit{Group: g, Commit: c})
+	}
+	forgetLoggedCommits(ui, joined)
+	DrawRecent(ui)
+}
+
+func forgetLoggedCommits(ui *shell.UI, logged []JoinableCommit) {
+	type groupKey struct{ date, issue string }
+	gone := map[groupKey]map[string]bool{}
+	for _, j := range logged {
+		key := groupKey{j.Group.Date, j.Group.Issue}
+		if gone[key] == nil {
+			gone[key] = map[string]bool{}
+		}
+		gone[key][j.Commit.Sha] = true
 	}
 	var groups []backend.Group
 	for _, cur := range ui.Pending.Groups {
-		if cur.Date == g.Date && cur.Issue == g.Issue {
+		if shas := gone[groupKey{cur.Date, cur.Issue}]; len(shas) > 0 {
 			var kept []backend.Commit
 			for _, c := range cur.Commits {
-				if !gone[c.Sha] {
+				if !shas[c.Sha] {
 					kept = append(kept, c)
 				}
 			}
@@ -1297,12 +1342,12 @@ func DropLoggedCommits(ui *shell.UI, g backend.Group, logged []backend.Commit) {
 		ui.Pending.Count += len(cur.Commits)
 	}
 	RenderPending(ui)
-	DrawRecent(ui)
 }
 
 // editorForm hands the popup its title bar actions, status line, fields and
 // remarks pane so each can take the room it needs.
 type editorForm struct {
+	picker  *commitPicker
 	date    *WorklogDatePicker
 	Body    fyne.CanvasObject // the fields, sized to fit
 	remarks fyne.CanvasObject // stretches to the foot of the popup
@@ -1352,8 +1397,8 @@ type commitText struct {
 	Remarks  *widget.Entry
 	Separate *widget.Check
 	pane     fyne.CanvasObject
-	// Summarize, when set, writes the separate remarks from a description
-	// over the cap instead of copying it; done gets "" when it could not.
+	// Summarize generates separate remarks from the description. Its callback
+	// receives an empty string when the request fails or is cancelled.
 	Summarize func(text string, done func(string))
 }
 
@@ -1442,15 +1487,18 @@ func commitTextEditor(ui *shell.UI, remarks, body string) *commitText {
 	descCaption := widget.NewLabel("Worklog remarks")
 	descCount := widget.NewLabel("")
 	remCount := widget.NewLabel("")
-	remPane := container.NewBorder(
-		container.NewHBox(widget.NewLabel("Worklog remarks"), remCount),
-		nil, nil, nil)
+	refresh := widget.NewButton("Refresh remarks", nil)
+	separateAI := widget.NewIcon(shell.AIIcon())
+	remHead := container.NewBorder(nil, nil, nil, refresh,
+		container.NewHBox(widget.NewLabel("Worklog remarks"), remCount))
+	remPane := container.NewBorder(remHead, nil, nil, nil)
 	t.Separate = widget.NewCheck("Separate worklog remarks", nil)
-	separateSlot := container.NewStack()
+	separateSlot := container.NewHBox(separateAI)
 	descHead := container.NewHBox(descCaption, descCount, separateSlot)
 	descPane := container.NewBorder(descHead, nil, nil, nil)
 	host := newCommitTextPane(descPane, remPane)
 	initializing := true
+	generating := false
 
 	update := func() {
 		if t.Split() {
@@ -1461,30 +1509,66 @@ func commitTextEditor(ui *shell.UI, remarks, body string) *commitText {
 			descCount.SetText(remarksCount(len(descE.Text)))
 		}
 		remCount.SetText(remarksCount(len(remE.Text)))
+		if generating || strings.TrimSpace(descE.Text) == "" {
+			refresh.Disable()
+		} else {
+			refresh.Enable()
+		}
+		aiOn := ui != nil && strings.TrimSpace(ui.Cfg.TitleCLI) != ""
+		if aiOn && refresh.Icon == nil {
+			shell.AIButton(refresh)
+			remHead.Refresh()
+		} else if !aiOn && refresh.Icon != nil {
+			refresh.SetIcon(nil)
+			remHead.Refresh()
+		}
 		// Offered once the text reaches the cap, and kept on screen while
 		// ticked so it can be unticked after the description is trimmed.
 		// A hidden tick takes no width, so the line has to make room for it.
 		offer := t.Split() || len(descE.Text) >= backend.RemarkCap
-		if offer != t.Separate.Visible() {
+		showSparkle := offer && aiOn
+		if offer != separateSlot.Visible() || showSparkle != separateAI.Visible() {
 			shell.ShowIf(t.Separate, offer)
+			shell.ShowIf(separateAI, showSparkle)
+			shell.ShowIf(separateSlot, offer)
 			descHead.Refresh()
 		}
 		host.setSplit(t.Split(), !initializing)
+	}
+	generate := func(seed bool) {
+		description, previous := descE.Text, remE.Text
+		if generating {
+			return
+		}
+		if t.Summarize == nil || (seed && len(description) <= backend.RemarkCap) {
+			remE.SetText(description)
+			return
+		}
+		generating = true
+		refresh.Disable()
+		t.Summarize(description, func(short string) {
+			generating = false
+			if t.Split() && descE.Text == description && remE.Text == previous {
+				if seed {
+					short = backend.OrDefault(short, description)
+				}
+				if short != "" {
+					remE.SetText(short)
+				}
+			}
+			update()
+		})
+	}
+	refresh.OnTapped = func() {
+		if t.Split() && !refresh.Disabled() {
+			generate(false)
+		}
 	}
 	t.Separate.OnChanged = func(on bool) {
 		// Copy the original text into a new remarks box so the user can edit
 		// it, or, with an AI set, have it cut down to fit.
 		if on && strings.TrimSpace(remE.Text) == "" {
-			if t.Summarize != nil && len(descE.Text) > backend.RemarkCap {
-				t.Summarize(descE.Text, func(short string) {
-					if strings.TrimSpace(remE.Text) == "" {
-						remE.SetText(backend.OrDefault(short, descE.Text))
-					}
-					update()
-				})
-			} else {
-				remE.SetText(descE.Text)
-			}
+			generate(true)
 		}
 		update()
 	}
@@ -1502,6 +1586,9 @@ func commitTextEditor(ui *shell.UI, remarks, body string) *commitText {
 	}
 	update()
 	initializing = false
+	if ui != nil {
+		t.Summarize = aiRemarks(ui)
+	}
 
 	t.pane = host
 	return t
@@ -1722,7 +1809,6 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			minE.Disable()
 		}
 	}
-	text.Summarize = aiRemarks(ui)
 	// Only entries filed under a parent get a separate Worklog title.
 	hasWorklogTitle := !createsOwnIssue || isIndependentBatch
 	titleF := newWorklogTitleField(ui, r["worklog_title"],
@@ -1773,6 +1859,10 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		issue, err := issueFieldRef(issE.Text)
 		if err != nil {
 			msg.SetText(err.Error())
+			return
+		}
+		if original, _ := backend.IssueRefFromAny(r["issue"]); len(added) > 0 && !strings.EqualFold(issue, original) {
+			msg.SetText("Keep the original issue when adding its commits to this entry.")
 			return
 		}
 		issE.SetText(issue)
@@ -1851,10 +1941,8 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		}
 		initialTitle = strings.TrimSpace(descE.Text)
 		// The joined commits are logged now: off the pending list.
-		for _, j := range added {
-			DropLoggedCommits(ui, j.Group, []backend.Commit{j.Commit})
-		}
 		if len(added) > 0 {
+			forgetLoggedCommits(ui, added)
 			ui.RefreshLoggedShas()
 		}
 		added = nil
@@ -1870,7 +1958,7 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 				addWorklogRefs(ui, refresh)
 				return
 			}
-			ui.ShowDraftSavedInfo()
+			ui.ShowDraftSavedInfo(nil)
 			return
 		}
 		if r["issue"] == "" && !createsOwnIssue {
@@ -1918,30 +2006,41 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	} else {
 		header.Add(shell.IssueHyperlink(r["issue"]))
 	}
-	var addField fyne.CanvasObject
+	var picker *commitPicker
 	if !createsOwnIssue {
-		for _, ref := range refs {
-			header.Add(shell.CommitHyperlink(backend.Commit{Repo: ref.Repo, Sha: ref.Sha}))
+		if len(refs) == 1 {
+			header.Add(shell.CommitHyperlink(backend.Commit{Repo: refs[0].Repo, Sha: refs[0].Sha}))
+		} else if len(refs) > 1 {
+			header.Add(savedCommitLinks(ui, refs))
 		}
 	}
 	if !createsOwnIssue && r["type"] == backend.KindCommit {
-		// A commit from the same day on the same issue joins this entry: its
-		// link goes beside the others and its message under the remarks.
-		addField = addCommitField(ui, r["issue"], backend.OrDefault(commitDate, r["date"]),
-			func() []backend.CommitRef {
-				have := backend.RowCommitRefs(r)
-				for _, j := range added {
-					have = append(have, backend.CommitRef{Repo: j.Commit.Repo, Sha: j.Commit.Sha})
-				}
-				return have
-			},
-			func(j JoinableCommit) {
+		have := func() []backend.CommitRef {
+			refs := backend.RowCommitRefs(r)
+			for _, j := range added {
+				refs = append(refs, backend.CommitRef{Repo: j.Commit.Repo, Sha: j.Commit.Sha})
+			}
+			return refs
+		}
+		picker = newCommitPicker(ui, issE, func() string { return backend.OrDefault(commitDate, r["date"]) }, have, false, func(batch []JoinableCommit, bulk bool) {
+			if !bulk {
+				j := batch[0]
 				added = append(added, j)
 				header.Add(shell.CommitHyperlink(j.Commit))
 				header.Refresh()
 				text.appendText(backend.BuildRemarks([]backend.Commit{j.Commit}))
 				msg.SetText(backend.Short(j.Commit.Sha) + " joins this entry when you save.")
-			})
+				return
+			}
+			chores := batch
+			added = append(added, chores...)
+			var choreRefs []backend.CommitRef
+			for _, chore := range chores {
+				choreRefs = append(choreRefs, backend.CommitRef{Repo: chore.Commit.Repo, Sha: chore.Commit.Sha})
+			}
+			header.Add(savedCommitLinks(ui, choreRefs))
+			msg.SetText(fmt.Sprintf("%d chore commit%s will join this entry when you save.", len(chores), shell.Plural(len(chores))))
+		})
 	}
 	if commitDate == "" && len(refs) > 0 && len(ui.Cfg.RepoFolders) > 0 {
 		folders := append([]string(nil), ui.Cfg.RepoFolders...)
@@ -1952,6 +2051,9 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		}, func() {
 			if date != "" {
 				commitDate = date
+				if picker != nil {
+					picker.refresh()
+				}
 				commitDateLabel.SetText(commitLine(date))
 				commitDateLabel.Show()
 				header.Refresh()
@@ -2021,14 +2123,15 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	}
 	actions := newWorklogActions(saveBtn, pushBtn, dateE, rowSent(r))
 	top := append(notes, header)
-	if addField != nil {
-		top = append(top, addField)
+	if picker != nil {
+		top = append(top, picker.box)
 	}
 	top = append(top, fields)
 	if !isIndependent {
 		top = append(top, descriptionField)
 	}
 	return editorForm{
+		picker:  picker,
 		date:    dateE,
 		Body:    container.NewVBox(top...),
 		remarks: remPane,
@@ -2085,7 +2188,6 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 
 	msg := newEditorStatus()
 	text := commitTextEditor(ui, g.Remarks, "")
-	text.Summarize = aiRemarks(ui)
 	remE := text.desc
 	titleF := newWorklogTitleField(ui, "",
 		func() string { return backend.KindCommit },
@@ -2163,6 +2265,10 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 			return
 		}
 		row := made[0]
+		var notice func()
+		if !push {
+			notice = draftSavedNotice(ui)
+		}
 		if onLogged != nil {
 			onLogged(picked)
 		}
@@ -2172,7 +2278,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 			if onFinished != nil {
 				onFinished()
 			}
-			ui.ShowDraftSavedInfo()
+			notice()
 			checkDraftsMerged(ui)
 			return
 		}
@@ -2211,32 +2317,23 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 		dayFillReadout(ui, dateE, minE, ""),
 		titleF.View,
 	)
-	// Other unlogged commits on this issue from the same day: a warning, and a
-	// dropdown to log them in this entry. Each added one is ticked under the
-	// group's own, and its message goes under the remarks, keeping any edits.
-	// Logging takes it off the pending list with the rest (DropLoggedCommits
-	// clears every bubble of this day and issue).
-	top := []fyne.CanvasObject{header, commitList}
-	warning := sameDayWarning(ui, g)
-	if warning != nil {
-		top = append(top, warning)
-	}
-	addField := addCommitField(ui, g.Issue, g.Date,
-		func() []backend.CommitRef { return refsOf(commits) },
-		func(j JoinableCommit) {
-			commits = append(commits, j.Commit)
-			addCommitRow(j.Commit)
-			text.appendText(backend.BuildRemarks([]backend.Commit{j.Commit}))
-			msg.SetText(backend.Short(j.Commit.Sha) + " is logged with this entry.")
-			if warning != nil && len(JoinableCommits(ui.Pending, g.Issue, g.Date, refsOf(commits))) == 0 {
-				warning.Hide()
+	picker := newCommitPicker(ui, issE, func() string { return g.Date }, func() []backend.CommitRef { return refsOf(commits) }, true,
+		func(batch []JoinableCommit, bulk bool) {
+			for _, j := range batch {
+				commits = append(commits, j.Commit)
+				addCommitRow(j.Commit)
+			}
+			if bulk {
+				msg.SetText(fmt.Sprintf("%d chore commit%s will join this entry when you save.", len(batch), shell.Plural(len(batch))))
+			} else {
+				text.appendText(backend.BuildRemarks([]backend.Commit{batch[0].Commit}))
+				msg.SetText(backend.Short(batch[0].Commit.Sha) + " joins this entry when you save.")
 			}
 		})
-	if addField != nil {
-		top = append(top, addField)
-	}
+	top := []fyne.CanvasObject{header, commitList, picker.box}
 	actions := newWorklogActions(saveBtn, pushBtn, dateE, false)
 	return editorForm{
+		picker:  picker,
 		date:    dateE,
 		Body:    container.NewVBox(append(top, fields)...),
 		remarks: text.pane,

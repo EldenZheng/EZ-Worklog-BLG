@@ -19,7 +19,10 @@ import (
 
 // WeekGrid keeps all seven dates on one row. Wrapping card text and actions
 // determines the height after each column has received its actual width.
-type WeekGrid struct{ columns []*shell.DayColumn }
+type WeekGrid struct {
+	columns []*shell.DayColumn
+	height  float32
+}
 
 func (g *WeekGrid) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	if len(objects) == 0 {
@@ -54,11 +57,18 @@ func (g *WeekGrid) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 }
 
 func (g *WeekGrid) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	if g.height > 0 {
+		return fyne.NewSize(0, g.height)
+	}
+	return fyne.NewSize(0, g.naturalHeight(objects))
+}
+
+func (g *WeekGrid) naturalHeight(objects []fyne.CanvasObject) float32 {
 	h := float32(0)
 	for _, o := range objects {
 		h = max(h, o.MinSize().Height)
 	}
-	return fyne.NewSize(0, h)
+	return h
 }
 
 // cardActionsLayout is a day card's bottom row: Push and any tags at the left,

@@ -136,11 +136,11 @@ func TestIssueBubblesFitSideBySideAndRevealFullTitlesOnHover(t *testing.T) {
 	at = a.Driver().AbsolutePositionForObject(peek).Add(fyne.NewPos(8, 8))
 	test.MoveMouse(w.Canvas(), fyne.NewPos(0, 0))
 	test.MoveMouse(w.Canvas(), at)
-	preview, ok := w.Canvas().Overlays().Top().(interface{ DismissForScroll() })
+	preview, ok := w.Canvas().Overlays().Top().(interface{ DismissForScroll(fyne.Position) })
 	if !ok {
 		t.Fatal("title preview cannot yield to the wheel")
 	}
-	preview.DismissForScroll()
+	preview.DismissForScroll(at)
 	test.Scroll(w.Canvas(), at, 0, -40)
 	if w.Content().(*container.Scroll).Offset.Y <= 0 {
 		t.Fatal("first wheel event over a title did not move its list")

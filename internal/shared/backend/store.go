@@ -230,6 +230,9 @@ type Config struct {
 	// TitleCLI is the AI command-line assistant Suggest asks for a Worklog
 	// title ("claude", "codex", "gemini"); blank turns Suggest off.
 	TitleCLI string `json:"title_cli,omitempty"`
+	// EmailGreeting opens the weekly email Log List drafts; blank uses
+	// DefaultEmailGreeting.
+	EmailGreeting string `json:"email_greeting,omitempty"`
 	// The team epics last used to save support slates.
 	WeekendSlateEpic string `json:"weekend_slate_epic,omitempty"`
 	WeekdaySlateEpic string `json:"weekday_slate_epic,omitempty"`
@@ -272,12 +275,13 @@ func (r Row) Minutes() int {
 
 // Store owns the on-disk files and guards them with a mutex.
 type Store struct {
-	imageMu sync.Mutex
-	Dir     string
-	config  string
-	logf    string
-	ignoref string
-	mu      sync.Mutex
+	activity sync.Map // repository name to branchActivity, in memory only
+	imageMu  sync.Mutex
+	Dir      string
+	config   string
+	logf     string
+	ignoref  string
+	mu       sync.Mutex
 }
 
 func NewStore(dir string) *Store {

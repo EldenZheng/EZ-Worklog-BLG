@@ -25,7 +25,7 @@ In worklog remarks, paste a screenshot with **Ctrl+V** on Windows or **Command+V
 | Tab | What it does |
 | --- | --- |
 | **Log Work** | Log commits or use Worklog, Code Review, Bulk Review, Meeting, Independent, Create Weekday Support Slate and Create Weekend Support Slate. Save a draft locally, then push when ready. [Entry types below](#ways-to-log-work). |
-| **Log List** | The week by day and issue: GitHub worklogs, local drafts, planned minutes, weekly progress, pending issues and **Export week** for an email summary. |
+| **Log List** | The week by day and issue: GitHub worklogs, local drafts, planned minutes, weekly progress, pending issues, **Export week** for an email summary and **Draft email**, which writes the week's email with an AI summary. |
 | **Commit List** | Browse pushed commits by week, grouped by day and issue, with links back to GitHub. |
 | **Meeting update** | A Thursday-to-Thursday commit calendar beside the local worklog entries for the same eight days, ready for the weekly update. |
 | **Status** | A month calendar; each day fills towards the daily target, coloured by organisation. |
@@ -155,8 +155,24 @@ These saved projects are separate from the board-source list used by Kanban.
    parents still load. The fetched timestamp tells you how fresh the page is.
 3. Drag project tabs to reorder them. The leftmost project opens on the next
    start. Open the arrow on the selected tab for **Edit project**, **Refresh
-   from GitHub**, **Export CSV** and **Delete project**. Deleting here removes
-   the local saved project.
+   from GitHub**, **Draft email for me**, **Draft email for project**,
+   **Export CSV** and **Delete project**. Deleting here removes the local
+   saved project. **Draft email for me** writes your own update on the
+   project for the week the **Week** panel shows, laid out like the ones
+   already sent: "A short update for this week:", a few first-person
+   points on your work on the project and where it stands, a
+   `[paste the Gantt chart here]` line for the chart's picture, then "Based on
+   the Gantt chart we are on track / a bit behind" with the reason, and what
+   comes next. The AI in Settings' **AI for titles** writes the points and
+   closing lines from the project's issues, your worklogs and commits on them,
+   and how much of your week went elsewhere. The on-track or behind verdict
+   comes from the schedule: sprints that ended with issues still open,
+   milestones past due, or a forecast finish after the last milestone.
+   **Draft email for project** writes the whole project's update instead:
+   everyone's part, who has what in review or in progress, what is blocked and
+   what the team does next, with the week's figures above the chart and the
+   parent issues' links at the end. Both open to edit, **Copy** or **Ask
+   again**, as Log List's weekly email does.
 4. Gold ticks beside **Parent issues** include/exclude each parent's children
    from the figures, drill-downs and issue list. This scope choice and the tab
    order are saved in `projects.json`.
@@ -573,6 +589,22 @@ across periods. **Support bonus** shows the projection when there are saved dail
 support drafts. A partially pushed Worklog counts once. The payable totals use
 the earned support bonus. Its CSV export covers the selected payroll
 period. **Log List > Export week** prepares the separate weekly email summary.
+It saves the week's Worklogs from both boards to one `.tsv` in Downloads,
+written the way GitHub's own **Export view data** writes a board: remarks keep
+their line breaks, dates read "Aug 24, 2026", missing minutes are blank, and
+multiple assignees read "a, b".
+
+### Drafting the weekly email
+
+**Log List > Draft email** writes the shown week's email: the greeting from
+Settings, "For the short summary this week:", the line naming the clients whose
+support issues you worked on, a few points on the rest of the week, the board
+links and the sign-off. The points are written by the AI in **AI for titles**,
+from the week's Worklogs on the board, the drafts saved for the week and the
+week's commits, in the first-person voice of earlier emails. Code reviews of
+client support issues are left out, both from the clients line and from the
+points. The email opens in a popup to edit; **Copy** puts it on the clipboard,
+and **Ask again** asks for another summary. Nothing is sent or saved.
 
 ### Logging a commit
 
@@ -821,7 +853,8 @@ or hosted Worklog server. GitHub remains the source for pushed records.
 | Currency / Display in | Search dropdowns of the codes `open.er-api.com` has rates for. Display in is converted with a rate fetched from it, at most once a day; untick it to hide the conversion. |
 | Look back (days) | How far back the pending-commit scan goes. |
 | Push minutes to | Which issue field a push writes the entry's minutes to: **Worklog Reported(mins)** (default), **Worklog Approved(mins)**, or both. A retry or re-push uses the choice set at that time. |
-| AI for titles | The AI command-line assistant (Claude Code, Codex or Gemini CLI, whichever are installed) that **Suggest** asks for a Worklog title from the remarks. It runs on that CLI's own sign-in; Claude Code on a subscription uses your plan, not API credit. **None** hides Suggest. Claude Code answers with the model you have picked in it. The progress popup says what the AI is doing (waiting, retrying an overloaded model, writing) and for how long; **Cancel** stops it, and a failure says why. |
+| AI for titles | The AI command-line assistant (Claude Code, Codex or Gemini CLI, whichever are installed) that **Suggest** asks for a Worklog title from the remarks. It runs on that CLI's own sign-in; Claude Code on a subscription uses your plan, not API credit. **None** hides Suggest. Every control that asks it wears the gold AI sparkle. Claude Code is run with your hooks and plugins' hooks turned off, so a plugin's start-up instructions do not end up in the answer. Claude Code answers with the model you have picked in it. The progress popup says what the AI is doing (waiting, retrying an overloaded model, writing) and for how long; **Cancel** stops it, and a failure says why. |
+| Email greeting | Opens the weekly email **Log List > Draft email** writes. Blank uses "Dear Mr. Vincent". |
 | Repo folders | Folders containing your local clones. Clones nested up to four folders down are found too (a library cloned inside a project, such as `<project>/micro-fe/projects/<library>`), skipping hidden folders, `node_modules` and build output. When a repository is cloned in several places, a commit's reference is added in the clone the commit was made in. Clone discovery and local Git log scans share at most two workers, or one on machines with one or two logical CPUs, to reduce startup contention. |
 | Clean up after (days) | Forgets ignored commits and commit details on pushed entries after this many days (or the lookback, if longer). The worklog entries stay. Blank keeps everything. |
 | Finished report range (months) | Months per page in Projects' Finished report; clicking its month label opens all weeks. |

@@ -436,6 +436,44 @@ func TestClosingAPopupKeepsTheOneOpenedNext(t *testing.T) {
 	}
 }
 
+func TestCancelSpinnerClosesOverItsEditor(t *testing.T) {
+	a, driver := pressTestApp(t)
+	w := a.NewWindow("editor")
+	defer w.Close()
+	shell.FitScreen(w, widget.NewLabel("behind"))
+	w.Resize(fyne.NewSize(900, 700))
+	finishOpening := func() {
+		driver.anims[len(driver.anims)-1].Tick(1)
+		driver.anims[len(driver.anims)-1].Tick(1)
+	}
+	shell.ShowDialog(dialog.NewCustomWithoutButtons("Editor", widget.NewLabel("Remarks"), w), w)
+	finishOpening()
+	editor := w.Canvas().Overlays().Top()
+	ui := &shell.UI{Win: w}
+	_, stop := ui.CancelSpinner("Asking the AI", func() {})
+	finishOpening()
+	stop()
+	if w.Canvas().Overlays().Top() != editor {
+		t.Fatal("the editor should be interactive as soon as the spinner closes")
+	}
+	objects := test.WidgetRenderer(editor.(fyne.Widget)).Objects()
+	layer, ok := objects[len(objects)-1].(*fyne.Container)
+	if !ok || len(layer.Objects) == 0 {
+		t.Fatal("the closing picture should be in front of the editor")
+	}
+	ghost := layer.Objects[len(layer.Objects)-1].(*canvas.Image)
+	full := ghost.Size().Width
+	closing := driver.anims[len(driver.anims)-1]
+	closing.Tick(.5)
+	if ghost.Size().Width >= full {
+		t.Fatal("the spinner picture should shrink away")
+	}
+	closing.Tick(1)
+	if len(layer.Objects) != 0 {
+		t.Fatal("the closing picture should clear from the editor")
+	}
+}
+
 func TestClosingDuringExpansionUsesTheVisibleSurface(t *testing.T) {
 	a, driver := pressTestApp(t)
 	w := a.NewWindow("interrupted opening")

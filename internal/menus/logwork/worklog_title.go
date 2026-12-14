@@ -40,7 +40,7 @@ func newTitleField(ui *shell.UI, label, title string, kind func() string, issueT
 		f.View = shell.Labeled(label, f.entry)
 		return f
 	}
-	suggest := widget.NewButton("Suggest", func() {
+	suggest := shell.AIButton(widget.NewButton("Suggest", func() {
 		from := text()
 		if strings.TrimSpace(from) == "" {
 			say("Write the remarks first; the title is made from them.")
@@ -53,7 +53,7 @@ func newTitleField(ui *shell.UI, label, title string, kind func() string, issueT
 			}
 			f.entry.SetText(got)
 		})
-	})
+	}))
 	f.View = shell.Labeled(label, container.NewBorder(nil, nil, nil, suggest, f.entry))
 	return f
 }
@@ -258,9 +258,9 @@ func suggestTitlesButton(ui *shell.UI, rows []backend.Row) fyne.CanvasObject {
 	if len(need) == 0 {
 		return nil
 	}
-	return widget.NewButton(fmt.Sprintf("Suggest titles (%d)", len(need)), func() {
+	return shell.AIButton(widget.NewButton(fmt.Sprintf("Suggest titles (%d)", len(need)), func() {
 		suggestTitles(ui, need)
-	})
+	}))
 }
 
 // suggestTitles runs the AI over rows off the UI thread under a progress bar
@@ -332,14 +332,13 @@ func suggestTitles(ui *shell.UI, rows []backend.Row) {
 	})
 }
 
-// aiRemarks is commitText.Summarize for the AI Settings names, or nil when
-// none is set (the description is then copied, as before, and as it is when
-// the AI is cancelled).
+// aiRemarks uses the AI named in Settings, or copies the description when
+// none is set.
 func aiRemarks(ui *shell.UI) func(string, func(string)) {
 	return func(text string, done func(string)) {
 		cli := ui.Cfg.TitleCLI
 		if strings.TrimSpace(cli) == "" {
-			done("")
+			done(text)
 			return
 		}
 		var short string

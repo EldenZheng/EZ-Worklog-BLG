@@ -33,12 +33,21 @@ var TitleCLIs = []TitleCLI{
 	// no tools, and little effort (about a third of the time). No model is
 	// named: it is the one the user has picked in Claude Code. The streamed
 	// output says what it is doing meanwhile (cliStream).
-	{Command: "claude", Label: "Claude Code", args: []string{"-p", "--no-session-persistence",
+	//
+	// Hooks are turned off (claudeSettings), and that flag is kept even on
+	// the plain retry: a plugin's start-up hook puts its own instructions in
+	// front of the prompt, and the answer then follows them. One that offered
+	// to set up a status line wrote that offer into a drafted email.
+	{Command: "claude", Label: "Claude Code", args: []string{"-p", "--settings", claudeSettings, "--no-session-persistence",
 		"--strict-mcp-config", "--tools", "", "--effort", "low",
 		"--output-format", "stream-json", "--verbose", "--include-partial-messages"}},
 	{Command: "codex", Label: "Codex", args: []string{"exec", "--skip-git-repo-check", "-"}},
 	{Command: "gemini", Label: "Gemini CLI", args: nil},
 }
+
+// claudeSettings is what Claude Code is run with on top of the user's own
+// settings: none of their hooks, or their plugins' hooks.
+const claudeSettings = `{"disableAllHooks":true}`
 
 // lookPath is exec.LookPath, held in a variable so tests can stand in for it.
 var lookPath = exec.LookPath

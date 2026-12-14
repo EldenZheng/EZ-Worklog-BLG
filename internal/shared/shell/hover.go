@@ -611,7 +611,9 @@ func (b *HoverButton) MouseOut() {
 // pointer is on it.
 type HoverLink struct {
 	widget.Hyperlink
-	parent func(on bool)
+	parent  func(on bool)
+	tipBody func() fyne.CanvasObject
+	tip     tipState
 }
 
 // NewHoverLink links text to rawURL, or is plain text when the address does
@@ -628,6 +630,18 @@ func NewHoverLink(text, rawURL string) fyne.CanvasObject {
 	return l
 }
 
+// NewHoverLinkWithTip opens on click and lets the pointer enter its hover preview.
+func NewHoverLinkWithTip(text string, body func() fyne.CanvasObject, onTap func()) *HoverLink {
+	l := &HoverLink{tipBody: body}
+	l.Text = text
+	l.OnTapped = func() {
+		l.hideTitle()
+		onTap()
+	}
+	l.ExtendBaseWidget(l)
+	return l
+}
+
 func (l *HoverLink) SetHoverParent(f func(on bool)) { l.parent = f }
 
 func (l *HoverLink) MouseIn(e *desktop.MouseEvent) {
@@ -635,12 +649,24 @@ func (l *HoverLink) MouseIn(e *desktop.MouseEvent) {
 	if l.parent != nil {
 		l.parent(true)
 	}
+	if l.tipBody != nil && l.tip.tip == nil {
+		l.tip.showContent(l, l.tipBody(), false, true)
+	}
 }
 
 func (l *HoverLink) MouseOut() {
+	if l.tip.tip != nil {
+		return
+	}
 	l.Hyperlink.MouseOut()
 	if l.parent != nil {
 		l.parent(false)
+	}
+}
+
+func (l *HoverLink) hideTitle() {
+	if l.tip.hide(l) {
+		l.MouseOut()
 	}
 }
 

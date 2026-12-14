@@ -173,6 +173,10 @@ func (s *tipState) show(owner tipOwner, text string) bool {
 // showBody is show with content of its own in the box. wraps says content
 // wraps to the box (420 wide at most); otherwise the box fits content.
 func (s *tipState) showBody(owner tipOwner, content fyne.CanvasObject, wraps bool) bool {
+	return s.showContent(owner, content, wraps, false)
+}
+
+func (s *tipState) showContent(owner tipOwner, content fyne.CanvasObject, wraps, interactive bool) bool {
 	c := fyne.CurrentApp().Driver().CanvasForObject(owner)
 	if c == nil || s.tip != nil {
 		return false
@@ -183,6 +187,15 @@ func (s *tipState) showBody(owner tipOwner, content fyne.CanvasObject, wraps boo
 	bg.CornerRadius = CellCornerRadius
 	bg.StrokeWidth = 1
 	bg.StrokeColor = widgets.LogoGold
+	at := fyne.CurrentApp().Driver().AbsolutePositionForObject(owner)
+	below := c.Size().Height - at.Y - owner.Size().Height
+	above := at.Y
+	if interactive {
+		scroll := container.NewVScroll(content)
+		scroll.SetMinSize(fyne.NewSize(min(content.MinSize().Width, 400),
+			min(content.MinSize().Height, 260, max(max(above, below)-16, 1))))
+		content = NoScrollShadow(scroll)
+	}
 	box := container.NewStack(bg, container.NewPadded(content))
 	width := max(min(420, c.Size().Width-16), 1)
 	if !wraps {
@@ -190,7 +203,6 @@ func (s *tipState) showBody(owner tipOwner, content fyne.CanvasObject, wraps boo
 	}
 	box.Resize(fyne.NewSize(width, 0))
 	box.Resize(fyne.NewSize(width, box.MinSize().Height))
-	at := fyne.CurrentApp().Driver().AbsolutePositionForObject(owner)
 	x := max(min(at.X, c.Size().Width-width-8), 0)
 	y := at.Y + owner.Size().Height + 4
 	if y+box.Size().Height > c.Size().Height {
@@ -200,6 +212,9 @@ func (s *tipState) showBody(owner tipOwner, content fyne.CanvasObject, wraps boo
 	// Fyne routes all hover events to the top overlay. Its hover catcher keeps
 	// this tooltip up over the trigger and dismisses it as soon as we leave.
 	s.tip = &titleTooltip{body: container.NewWithoutLayout(box), button: owner, at: at}
+	if interactive {
+		s.tip.panel = box
+	}
 	s.tip.ExtendBaseWidget(s.tip)
 	s.canvas = c
 	c.Overlays().Add(s.tip)
@@ -365,14 +380,15 @@ type titleTooltip struct {
 	body   *fyne.Container
 	button tipOwner
 	at     fyne.Position
+	panel  fyne.CanvasObject
 }
 
 func (t *titleTooltip) CreateRenderer() fyne.WidgetRenderer { return widget.NewSimpleRenderer(t.body) }
 func (t *titleTooltip) Cursor() desktop.Cursor              { return desktop.PointerCursor }
 func (t *titleTooltip) MouseIn(e *desktop.MouseEvent)       { t.MouseMoved(e) }
 func (t *titleTooltip) MouseMoved(e *desktop.MouseEvent) {
-	p, s := e.AbsolutePosition, t.button.Size()
-	if p.X < t.at.X || p.Y < t.at.Y || p.X >= t.at.X+s.Width || p.Y >= t.at.Y+s.Height {
+	p := e.AbsolutePosition
+	if !t.overTrigger(p) && !t.overPanel(p, 10) {
 		if c, ok := t.button.(*TipCaption); ok {
 			c.pointerLeft(t, &p)
 			return
@@ -381,15 +397,43 @@ func (t *titleTooltip) MouseMoved(e *desktop.MouseEvent) {
 	}
 }
 func (t *titleTooltip) MouseOut() {
+	if t.panel != nil {
+		return // A hyperlink inside the panel may have taken the pointer.
+	}
 	if c, ok := t.button.(*TipCaption); ok {
 		c.pointerLeft(t, nil)
 		return
 	}
 	t.button.hideTitle()
 }
-func (t *titleTooltip) Tapped(e *fyne.PointEvent) { t.button.Tapped(e) }
+func (t *titleTooltip) overTrigger(p fyne.Position) bool {
+	s := t.button.Size()
+	return p.X >= t.at.X && p.Y >= t.at.Y && p.X < t.at.X+s.Width && p.Y < t.at.Y+s.Height
+}
+
+func (t *titleTooltip) overPanel(p fyne.Position, gap float32) bool {
+	if t.panel == nil {
+		return false
+	}
+	at, size := t.panel.Position(), t.panel.Size()
+	return p.X >= at.X && p.X < at.X+size.Width && p.Y >= at.Y-gap && p.Y < at.Y+size.Height+gap
+}
+
+func (t *titleTooltip) Tapped(e *fyne.PointEvent) {
+	if t.panel == nil {
+		t.button.Tapped(e)
+	} else if t.overTrigger(e.AbsolutePosition) {
+		t.button.Tapped(&fyne.PointEvent{AbsolutePosition: e.AbsolutePosition, Position: e.AbsolutePosition.Subtract(t.at)})
+	} else if !t.overPanel(e.AbsolutePosition, 0) {
+		t.button.hideTitle()
+	}
+}
 func (t *titleTooltip) WorklogPopupOrigin() (fyne.Position, fyne.Size) {
 	return t.at, t.button.Size()
 }
 func (t *titleTooltip) WorklogPopupOriginObject() fyne.CanvasObject { return t.button }
-func (t *titleTooltip) DismissForScroll()                           { t.button.hideTitle() }
+func (t *titleTooltip) DismissForScroll(at fyne.Position) {
+	if !t.overPanel(at, 0) {
+		t.button.hideTitle()
+	}
+}

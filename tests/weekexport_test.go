@@ -70,29 +70,46 @@ func TestWeekByIssueGroupsOnTheParentLongestFirst(t *testing.T) {
 	}
 }
 
-// TSV has no quoting, so a tab or a newline in a cell does not escape — it
-// becomes a new column or a new row. The remarks are full of both.
-func TestWeekTSVKeepsEveryRowOnOneLine(t *testing.T) {
-	out := backend.WeekTSV(sampleWeek())
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("a header and four entries, got %d lines:\n%s", len(lines), out)
+// The file is written as GitHub's own "Export view data" writes a board: no
+// quoting, the remarks' line breaks kept, dates as "Aug 24, 2026", a missing
+// number blank, and no line break after the last row. A tab would start a new
+// column, so it becomes a space.
+func TestWeekTSVIsWrittenAsGitHubExportsABoard(t *testing.T) {
+	week := sampleWeek()
+	week[3].Minutes = 0
+	week[0].Assignees = []string{"team-alex", "team-sam"}
+	out := backend.WeekTSV(week)
+	if strings.HasSuffix(out, "\n") {
+		t.Fatal("GitHub ends the last row without a line break")
 	}
+	lines := strings.Split(out, "\n")
 	if lines[0] != strings.Join(backend.WeekTSVHeader, "\t") {
 		t.Fatalf("header should match the board's download, got %q", lines[0])
 	}
-	for i, ln := range lines {
+	// A header, four entries, and the second line of a two-point remark.
+	if len(lines) != 6 {
+		t.Fatalf("got %d lines:\n%s", len(lines), out)
+	}
+	// Oldest first, the way the board downloads it, dated as GitHub dates.
+	want := "https://github.com/Example-Support/sample-finance/issues/48\tWorklog: 2026-08-24\t" +
+		"https://github.com/Example-Support/sample-finance/issues/70\tAug 24, 2026\t240\t" +
+		"Example-Support/sample-finance\tteam-alex\tDone\tteam-alex\t"
+	if lines[1] != want {
+		t.Fatalf("row\n%q\nwant\n%q", lines[1], want)
+	}
+	// The remark keeps its line break, and its tab becomes a space.
+	if !strings.HasSuffix(lines[2], "\tAug 25, 2026\t300\tExample-Support/sample-finance\tteam-alex, team-sam\tDone\tteam-alex\t-Reverted labels") ||
+		lines[3] != "-Moved getLabel into refreshLabels()" {
+		t.Fatalf("the remark should run over two lines:\n%q\n%q", lines[2], lines[3])
+	}
+	for i, ln := range []string{lines[0], lines[1], lines[2], lines[4], lines[5]} {
 		if n := strings.Count(ln, "\t"); n != len(backend.WeekTSVHeader)-1 {
-			t.Fatalf("line %d has %d tabs, want %d: %q", i, n, len(backend.WeekTSVHeader)-1, ln)
+			t.Fatalf("row %d has %d tabs, want %d: %q", i, n, len(backend.WeekTSVHeader)-1, ln)
 		}
 	}
-	// Oldest first, the way the board downloads it.
-	if !strings.HasPrefix(lines[1], "https://github.com/Example-Support/sample-finance/issues/48\tWorklog: 2026-08-24") {
-		t.Fatalf("rows should run oldest first, got %q", lines[1])
-	}
-	// Repository is read off the URL rather than fetched.
-	if !strings.Contains(lines[1], "\tExample-Support/sample-finance\t") {
-		t.Fatalf("the repo column should come off the issue URL: %q", lines[1])
+	// No minutes is a blank, as on the board.
+	if !strings.Contains(lines[5], "\tAug 27, 2026\t\t") {
+		t.Fatalf("no minutes should be blank: %q", lines[5])
 	}
 }
 

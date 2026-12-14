@@ -371,7 +371,7 @@ func LoadMeetingCommits(ui *shell.UI, force bool) {
 		return
 	}
 	ui.MeetingCommitLoad[weekStart] = true
-	progress, finish := ui.BeginFetch("meeting:"+weekStart, "Discovering repositories and branches")
+	progress, finish := ui.BeginCommitFetch("meeting:" + weekStart)
 	DrawMeeting(ui)
 
 	composer := shell.NewProgressComposer(progress)

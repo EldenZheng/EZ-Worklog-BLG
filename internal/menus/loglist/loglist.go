@@ -56,6 +56,15 @@ func BuildLogListTab(ui *shell.UI) fyne.CanvasObject {
 			shell.Hooks.ExportWeekForEmail(ui, days, byDay, state)
 		}, nil)
 	})
+	// The week's email to the CEO, its summary written by the AI from the
+	// week's worklogs and commits, to edit and copy.
+	draft := shell.AIButton(widget.NewButton("Draft email", func() {
+		ui.NeedSettings("Drafting the week's email", "", []shell.Setting{shell.ProjectBoardsSetting, shell.AISetting}, func() {
+			days := shell.WeekDates(backend.OrDefault(ui.WeekStart, backend.WeekStartOf(shell.Today())))
+			byDay, state := shell.Hooks.WeekWorklogs(ui, days)
+			shell.Hooks.DraftWeekEmail(ui, days, byDay, state)
+		}, nil)
+	}))
 
 	// Same checkbox as Log Work, on the tab the week is read from. Display only,
 	// no entry written, and cleared when the week walks off — the flag is one
@@ -78,7 +87,7 @@ func BuildLogListTab(ui *shell.UI) fyne.CanvasObject {
 	headLeft := container.NewHBox(prev, ui.ListTitle, next, here, ui.ListSupportView.View)
 	ui.ListLegend = container.NewStack()
 	headLeft = container.NewBorder(nil, nil, headLeft, nil, ui.ListLegend)
-	headRight := container.NewHBox(refresh, mail)
+	headRight := container.NewHBox(refresh, mail, draft)
 	head := container.New(widgets.NewSidesLayout(headLeft, headRight, 0), headLeft, headRight)
 
 	ui.ListBox = container.NewStack()

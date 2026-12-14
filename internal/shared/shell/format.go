@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -55,9 +56,21 @@ func Labeled(label string, obj fyne.CanvasObject) fyne.CanvasObject {
 func LabeledHint(label, hint string, obj fyne.CanvasObject) fyne.CanvasObject {
 	head := widget.NewLabelWithStyle(label, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	head.Truncation = fyne.TextTruncateEllipsis
+	return container.NewVBox(head, hintCaption(hint), obj)
+}
+
+// AILabeledHint is LabeledHint for a setting that picks or tunes the AI: the
+// AI sparkle sits just after the label, as on every control that asks it.
+func AILabeledHint(label, hint string, obj fyne.CanvasObject) fyne.CanvasObject {
+	head := widget.NewLabelWithStyle(label, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	mark := container.New(layout.NewCustomPaddedHBoxLayout(0), head, widget.NewIcon(AIIcon()))
+	return container.NewVBox(mark, hintCaption(hint), obj)
+}
+
+func hintCaption(hint string) *widget.Label {
 	sub := widget.NewLabelWithStyle(hint, fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 	sub.Wrapping = fyne.TextWrapWord
-	return container.NewVBox(head, sub, obj)
+	return sub
 }
 
 // BlendColor mixes b into a by fraction f, returning an opaque colour. Used to

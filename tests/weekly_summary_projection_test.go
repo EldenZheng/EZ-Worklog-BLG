@@ -27,6 +27,9 @@ func TestWeeklySupportSummaryFetchesOnlyDistinctSupportRepos(t *testing.T) {
 		items = append(items, backend.WorklogItem{URL: "https://github.com/BigLedger-Support/" + repo + "/issues/1"})
 	}
 	items = append(items, backend.WorklogItem{URL: "https://github.com/BigLedger/other/issues/2"})
+	// A review of a client's issue is not ad hoc work for that client.
+	items = append(items, backend.WorklogItem{Title: "Elden - Code Review: PR #3 rounding",
+		URL: "https://github.com/BigLedger-Support/hanlim-finance/issues/7"})
 	got, err := logwork.SupportWeekSummary(items)
 	if err != nil {
 		t.Fatal(err)

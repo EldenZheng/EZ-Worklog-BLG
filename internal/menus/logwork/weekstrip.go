@@ -66,7 +66,9 @@ func monthWorklogs(ui *shell.UI, month string) ([]backend.WorklogItem, string) {
 			ui.LoadProject(key, from, to, false)
 		}
 	}
-	return nil, "loading"
+	// Keep the last reading while a refresh is in flight so the day bars
+	// can ease straight from their old totals to the new ones.
+	return ui.ShownItems(ui.ProjItems[key]), "loading"
 }
 
 func WeekWorklogs(ui *shell.UI, days []string) (map[string][]backend.WorklogItem, string) {
@@ -121,11 +123,18 @@ func DrawWeekStrip(ui *shell.UI) {
 	if ui.WeekBox == nil {
 		return
 	}
-	for _, col := range ui.WeekCols {
-		stopWeekCardWipes(col.Body)
+	// The Log List follows this same week even while its calendar is off screen.
+	if ui.TabVisible(shell.LogListTabName) {
+		defer shell.Hooks.DrawLogList(ui)
 	}
 	if ui.WeekStart == "" {
 		ui.WeekStart = backend.WeekStartOf(shell.Today())
+	}
+	h := weekHeadFor(ui)
+	var oldHeight float32
+	if h.reflow != nil && len(ui.WeekBox.Objects) >= 3 &&
+		ui.SavedShownWeek == ui.WeekStart && ui.TabVisible(shell.LogWorkTabName) && fyne.CurrentApp().Settings().ShowAnimations() {
+		oldHeight = ui.WeekBox.Objects[2].Size().Height
 	}
 	days := shell.WeekDates(ui.WeekStart)
 	byDay, state := WeekWorklogs(ui, days)
@@ -163,6 +172,12 @@ func DrawWeekStrip(ui *shell.UI) {
 			localByDay[r["date"]] = append(localByDay[r["date"]], r)
 		}
 	}
+	waiting := h.waitingForGrid && ui.SavedShownWeek == ui.WeekStart && fyne.CurrentApp().Settings().ShowAnimations()
+	if (oldHeight > 0 || waiting) && !h.canShowIncoming(ui) && h.hasIncomingBubbles(ui, localByDay) {
+		h.waitingForGrid = true
+		return
+	}
+	h.waitingForGrid = false
 
 	// The placeholder is saved per week: walking shows the arrived-at week's own
 	// setting, so one week's shift is never carried into another.
@@ -170,7 +185,6 @@ func DrawWeekStrip(ui *shell.UI) {
 		ui.WeekStart = start
 		DrawRecent(ui)
 	}
-	h := weekHeadFor(ui)
 	prev, next, here, refresh := h.prev, h.next, h.here, h.refresh
 	prev.OnTapped = func() { walkTo(shell.ShiftWeek(ui.WeekStart, -1)) }
 	next.OnTapped = func() { walkTo(shell.ShiftWeek(ui.WeekStart, 1)) }
@@ -230,6 +244,7 @@ func DrawWeekStrip(ui *shell.UI) {
 	// Any column about to be thrown away stops breathing first: an animation left
 	// running would keep refreshing a rectangle nothing is showing any more.
 	for _, col := range ui.WeekCols {
+		stopWeekCardWipes(col.Body)
 		col.StopPulse()
 	}
 	for _, old := range ui.WeekCols {
@@ -248,6 +263,9 @@ func DrawWeekStrip(ui *shell.UI) {
 	if shown {
 		arrival = ui.Arrival("week", ui.WeekStart)
 	}
+	h.stopBubbleMotion()
+	previous := h.bubbles
+	h.bubbles = make(map[string]*weekBubbles, len(days))
 	delays := shell.ArriveDelays(len(days))
 	var columns []*shell.DayColumn
 	var dayCols []fyne.CanvasObject
@@ -259,7 +277,12 @@ func DrawWeekStrip(ui *shell.UI) {
 			first := max(0, left-weekArriveEach+cardFirst)
 			enter = func(n int) time.Duration { return first + time.Duration(min(n, 12))*cardArriveStep }
 		}
-		col := weekColumn(ui, ds, byDay[ds], localByDay[ds], order, enter)
+		var oldBubbles *weekBubbles
+		if shown && arrival == nil && oldHeight > 0 {
+			oldBubbles = previous[ds]
+		}
+		col, bubbles := weekColumn(ui, ds, byDay[ds], localByDay[ds], order, enter, oldBubbles)
+		h.bubbles[ds] = bubbles
 		ui.WeekCols[ds] = col
 		columns = append(columns, col)
 		dayCols = append(dayCols, col)
@@ -280,11 +303,8 @@ func DrawWeekStrip(ui *shell.UI) {
 
 	ui.WeekBox.Objects = objs
 	ui.WeekBox.Refresh()
-
-	// The boards and the week read by issue live on Log List now. They follow the
-	// same week as this strip, so walking the arrows here moves both.
-	if ui.TabVisible(shell.LogListTabName) {
-		shell.Hooks.DrawLogList(ui)
+	if shown && arrival == nil && oldHeight > 0 {
+		h.animateBubbles(grid, oldHeight)
 	}
 }
 
@@ -385,6 +405,12 @@ func (l *calendarPageLayout) Layout(objects []fyne.CanvasObject, size fyne.Size)
 // and every draw puts the same ones back, with what they do set for that draw.
 type weekHead struct {
 	prev, next, here, refresh *widget.Button
+	reflow                    func(bool)
+	gridVisible               func() bool
+	bubbles                   map[string]*weekBubbles
+	bubbleMotion              *fyne.Animation
+	waitingForGrid            bool
+	draftNotices              int
 }
 
 var weekHeads = map[*shell.UI]*weekHead{}
@@ -560,12 +586,13 @@ const (
 
 // WeekColumn is one day of the week strip.
 func WeekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []backend.Row) *shell.DayColumn {
-	return weekColumn(ui, ds, items, local, nil, nil)
+	col, _ := weekColumn(ui, ds, items, local, nil, nil, nil)
+	return col
 }
 
 // weekColumn is WeekColumn whose cards, when enter is set, each wipe in after
 // enter(their place in the day). Cards wear their place in order.
-func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []backend.Row, order PushOrder, enter func(n int) time.Duration) *shell.DayColumn {
+func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []backend.Row, order PushOrder, enter func(n int) time.Duration, previous *weekBubbles) (*shell.DayColumn, *weekBubbles) {
 	t, _ := time.Parse("2006-01-02", ds)
 	byOrg := shell.MinutesByOrg(items)
 	mins := 0
@@ -661,7 +688,7 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	// pushed with — every one of them, however long that makes the column. The
 	// list above is for the entries that belong to some other week.
 	dup := duplicateRows(drafts)
-	var body []fyne.CanvasObject
+	cards := make([]weekBubble, 0, len(drafts))
 	for _, r := range drafts {
 		refresh := func() { DrawRecent(ui) }
 		var card fyne.CanvasObject
@@ -678,12 +705,9 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 			tile.OnTap = func() { openRowEditor(ui, r, refresh) }
 			card = tile
 		}
-		if enter != nil {
-			body = append(body, shell.NewWipeFor(card, enter(len(body)), cardArriveSpan))
-			continue
-		}
-		body = append(body, card)
+		cards = append(cards, weekBubble{id: r["id"], card: card})
 	}
+	bubbles := newWeekBubbles(cards, previous, enter)
 
 	// The frame is kept to hand so a drop target can be lit without rebuilding
 	// the column under the pointer that is aiming at it.
@@ -701,8 +725,9 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	clip := canvas.NewRectangle(color.Transparent)
 	clip.Hide()
 	colLayout := &dayColumnLayout{}
-	contents := container.New(weekdayHeadingLayout{body: layout.NewVBoxLayout(), cols: colLayout},
-		append(body, cover, clip, edge, heading)...)
+	contents := container.New(weekdayHeadingLayout{body: layout.NewCustomPaddedVBoxLayout(0), cols: colLayout},
+		bubbles.box, cover, clip, edge, heading)
+	bubbles.column = contents
 	col := newDayColumn(ui, ds, container.New(colLayout, floor, frame,
 		container.NewPadded(contents)), frame)
 	colLayout.col = col
@@ -719,7 +744,7 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	col.BaseFill = baseFill
 	frame.FillColor = col.BaseFill
 	frame.StrokeColor, frame.StrokeWidth = dayEdge(ds, mins+waiting+planned)
-	return col
+	return col, bubbles
 }
 
 // DayScoreLine is one day's minutes against the target: what it holds, what
@@ -869,7 +894,7 @@ func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pus
 	if backend.RowIsBulkCodeReview(r) {
 		fallback = ""
 	}
-	whereLine := savedReferenceLine(r, fallback)
+	whereLine := savedReferenceLine(ui, r, fallback)
 	// Reserve the same metadata line for bare issues, reviews and ref-less drafts.
 	whereLine = container.NewStack(shell.VGap(widget.NewLabel("").MinSize().Height), whereLine)
 
@@ -1052,6 +1077,14 @@ func dayCards(obj fyne.CanvasObject) []*DragTile {
 		return dayCards(o.Content)
 	case *fyne.Container:
 		var cards []*DragTile
+		if bubbles, ok := o.Layout.(*weekBubbles); ok {
+			for _, bubble := range bubbles.cards {
+				if !bubble.leaving {
+					cards = append(cards, dayCards(bubble.card)...)
+				}
+			}
+			return cards
+		}
 		for _, child := range o.Objects {
 			cards = append(cards, dayCards(child)...)
 		}

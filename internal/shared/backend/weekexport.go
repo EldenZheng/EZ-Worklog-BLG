@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The week export is the one thing on the Log work tab aimed at somebody else
@@ -154,7 +155,18 @@ var WeekTSVHeader = []string{
 	"Repository", "Assignees", "Status", "Worklog Owner (blg-xxxx)", "Worklog (Remarks)",
 }
 
-// WeekTSV renders the week as the board would download it, oldest first.
+// WeekTSV renders the week the way GitHub's own "Export view data" writes a
+// board, oldest first, so the file reads like the ones GitHub downloads:
+//
+//   - values go in as they are, with no quoting: the remarks keep their line
+//     breaks, so a remark of several points runs over several lines and its
+//     list still reads as a list;
+//   - dates read "Aug 24, 2026";
+//   - a number the worklog does not have is left blank, not 0;
+//   - lines end in "\n", and the last row has none after it.
+//
+// The one change from GitHub: a tab inside a value becomes a space, since in
+// a file with no quoting it would start a new column.
 func WeekTSV(items []WorklogItem) string {
 	rows := append([]WorklogItem(nil), items...)
 	sort.SliceStable(rows, func(i, j int) bool {
@@ -164,36 +176,49 @@ func WeekTSV(items []WorklogItem) string {
 		return rows[i].Minutes > rows[j].Minutes
 	})
 
-	var b strings.Builder
-	b.WriteString(strings.Join(WeekTSVHeader, "\t"))
-	b.WriteByte('\n')
+	lines := []string{strings.Join(WeekTSVHeader, "\t")}
 	for _, it := range rows {
-		b.WriteString(strings.Join([]string{
+		lines = append(lines, strings.Join([]string{
 			tsvCell(it.ParentURL),
 			tsvCell(it.Title),
 			tsvCell(it.URL),
-			tsvCell(it.Date),
-			strconv.Itoa(it.Minutes),
+			boardDate(it.Date),
+			boardNumber(it.Minutes),
 			tsvCell(it.Repo()),
-			tsvCell(strings.Join(it.Assignees, ",")),
+			tsvCell(strings.Join(it.Assignees, ", ")),
 			tsvCell(it.Status),
 			tsvCell(it.Owner),
 			tsvCell(it.Remarks),
 		}, "\t"))
-		b.WriteByte('\n')
 	}
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
-// tsvCell flattens a value onto one line. TSV has no quoting to fall back on,
-// so a tab or a newline inside a cell does not escape — it silently becomes a
-// new column or a new row, and the remarks are full of both.
+// tsvCell is a value as GitHub's export writes it: line breaks kept, as
+// "\n", and a tab made a space.
 func tsvCell(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
-	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\t", " ")
 	return strings.TrimSpace(s)
+}
+
+// boardDate writes a 2006-01-02 date as GitHub's export does: "Jan 2, 2006".
+// Anything else is written as it stands.
+func boardDate(date string) string {
+	t, err := time.Parse("2006-01-02", strings.TrimSpace(date))
+	if err != nil {
+		return tsvCell(date)
+	}
+	return t.Format("Jan 2, 2006")
+}
+
+// boardNumber leaves a number the worklog has none of blank, as GitHub does.
+func boardNumber(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
 }
 
 // WeekMailText is what goes on the clipboard: the links to click and the

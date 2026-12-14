@@ -24,10 +24,10 @@ import (
 // popup_opening.go).
 //
 // Closing works on a picture of the popup: the popup is hidden at once, and the
-// picture shrinks in a layer FitScreen keeps over the window's content. Hiding
-// at once matters: Fyne hides a popup by dropping it and everything opened
-// above it, so a popup kept on screen to animate would take with it whatever
-// opened next, such as the editor a list popup opens.
+// picture shrinks over the window's content or the popup underneath it.
+// Hiding at once matters: Fyne hides a popup by dropping it and everything
+// opened above it, so a popup kept on screen to animate would take with it
+// whatever opened next, such as the editor a list popup opens.
 //
 // Open popups with ShowDialog (or ShowStockDialog, ShowInformation, ShowError),
 // close them with CloseDialog or ClosePopUp, and call AnimateOpening straight
@@ -378,6 +378,11 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 	hide()
 	if picture == nil || popup.Visible() {
 		return nil // nothing to show, or it did not close after all
+	}
+	// A nested popup must shrink above the editor that opened it. Keep the
+	// picture on that overlay so the editor stays the active input surface.
+	if parent, ok := c.Overlays().Top().(interface{ WorklogClosingLayer() *fyne.Container }); ok {
+		layer = parent.WorklogClosingLayer()
 	}
 	ghost := newPopupPicture(picture)
 	shadow := newPopupShadow(popup, shot)

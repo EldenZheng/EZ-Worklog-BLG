@@ -44,10 +44,10 @@ var wheel struct {
 }
 
 func (w *window) processMouseScrolled(xoff float64, yoff float64) {
-	// Hover previews must not capture the wheel. Remove them before hit testing
-	// so this very event reaches the real scroller under the pointer.
-	if preview, ok := w.canvas.Overlays().Top().(interface{ DismissForScroll() }); ok {
-		preview.DismissForScroll()
+	// A hover preview yields the wheel to the page unless the pointer is
+	// inside its own scrollable panel.
+	if preview, ok := w.canvas.Overlays().Top().(interface{ DismissForScroll(fyne.Position) }); ok {
+		preview.DismissForScroll(w.mousePos)
 	}
 	if math.Abs(xoff) >= scrollAccelerateCutoff {
 		xoff *= scrollAccelerateRate

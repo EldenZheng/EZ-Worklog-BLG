@@ -77,6 +77,81 @@ func TestElapsed(t *testing.T) {
 	}
 }
 
+func TestSeparateRemarksSharesTheLeadingAISparkle(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	w := a.NewWindow("remarks")
+	defer w.Close()
+	ui := &shell.UI{Win: w}
+	long := strings.Repeat("x", backend.RemarkCap)
+	pane := commitTextEditor(ui, long, "")
+	w.SetContent(pane.pane)
+	w.Resize(fyne.NewSize(800, 400))
+
+	var sparkle *widget.Icon
+	walk(pane.pane, func(o fyne.CanvasObject) {
+		if icon, ok := o.(*widget.Icon); ok && icon.Resource == shell.AIIcon() {
+			sparkle = icon
+		}
+	})
+	if sparkle == nil || sparkle.Visible() || !pane.Separate.Visible() {
+		t.Fatal("expected a split checkbox without a sparkle while AI is off")
+	}
+	ui.Cfg.TitleCLI = "claude"
+	pane.desc.SetText(long + "x")
+	if !sparkle.Visible() {
+		t.Fatal("sparkle should appear on an already visible split checkbox when AI is on")
+	}
+	position := a.Driver().AbsolutePositionForObject
+	if position(sparkle).X+sparkle.Size().Width > position(pane.Separate).X {
+		t.Fatal("the sparkle should sit to the left of the split checkbox")
+	}
+	pane.desc.SetText("short remarks")
+	if sparkle.Visible() || pane.Separate.Visible() {
+		t.Fatal("the sparkle and checkbox should both hide below the remarks limit")
+	}
+}
+
+func TestRefreshRemarksRegeneratesFromTheCurrentDescription(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	pane := commitTextEditor(nil, "- prior remarks", "Original description")
+	var refresh *widget.Button
+	walk(pane.pane, func(o fyne.CanvasObject) {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Refresh remarks" {
+			refresh = b
+		}
+	})
+	if refresh == nil {
+		t.Fatal("split remarks have no refresh button")
+	}
+	var complete func(string)
+	pane.Summarize = func(text string, done func(string)) {
+		if text != "Edited description" {
+			t.Fatalf("generated from %q instead of the edited description", text)
+		}
+		complete = done
+	}
+	pane.desc.SetText("Edited description")
+	test.Tap(refresh)
+	if complete == nil || !refresh.Disabled() || pane.Remarks.Text != "- prior remarks" {
+		t.Fatal("refresh should preserve the current remarks while it runs")
+	}
+	complete("")
+	if pane.Remarks.Text != "- prior remarks" || refresh.Disabled() {
+		t.Fatal("a failed or cancelled refresh should leave remarks ready to retry")
+	}
+	test.Tap(refresh)
+	complete("- New summary")
+	if remarks, description := pane.Values(); remarks != "- New summary" || description != "Edited description" {
+		t.Fatalf("refresh saved remarks %q and description %q", remarks, description)
+	}
+	pane.Separate.SetChecked(false)
+	if pane.pane.(*CommitTextPane).Remarks.Visible() {
+		t.Fatal("the refresh action should leave with the separate remarks pane")
+	}
+}
+
 // Cancel takes the popup down at once and ends the request; the work coming
 // back afterwards changes nothing.
 func TestCancelGivesUpOnTheAI(t *testing.T) {

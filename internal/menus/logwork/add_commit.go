@@ -1,6 +1,8 @@
 package logwork
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -49,6 +51,40 @@ func JoinableCommits(p backend.PendingResult, issue, day string, have []backend.
 
 func commitID(repo, sha string) string {
 	return strings.ToLower(strings.TrimSpace(repo)) + "@" + backend.Short(strings.ToLower(strings.TrimSpace(sha)))
+}
+
+// joinableChores finds chores in the draft's repositories from its commit day.
+// The pending list hides chores by default. Explicitly ignored ones stay out.
+func joinableChores(p backend.PendingResult, issue, day string, have []backend.CommitRef, ignored map[string]bool) []JoinableCommit {
+	issue, _ = backend.IssueRefFromAny(issue)
+	if issue == "" || day == "" || ignored == nil {
+		return nil
+	}
+	repos, seen := map[string]bool{}, map[string]bool{}
+	for _, ref := range have {
+		repos[strings.ToLower(ref.Repo)] = true
+		seen[commitID(ref.Repo, ref.Sha)] = true
+	}
+	var out []JoinableCommit
+	for _, group := range p.Groups {
+		if group.Date != day {
+			continue
+		}
+		for _, commit := range group.Commits {
+			key := commitID(commit.Repo, commit.Sha)
+			if commit.Repo == "" || !repos[strings.ToLower(commit.Repo)] || seen[key] || ignored[commit.Sha] || !backend.IsChoreCommit(commit) {
+				continue
+			}
+			// An upgrade step can mention another issue (for example when it
+			// changes a submodule pointer). The numbered branch owns that step.
+			target := backend.OrDefault(backend.ParseBranchIssue(commit.Branch, ""), group.Issue)
+			if strings.EqualFold(target, issue) {
+				seen[key] = true
+				out = append(out, JoinableCommit{Group: group, Commit: commit})
+			}
+		}
+	}
+	return out
 }
 
 // JoinCommitsPatch is what saving r with added commits writes: the commits
@@ -101,68 +137,95 @@ func (t *commitText) appendText(text string) {
 	}
 }
 
-// addCommitField is the "Add a commit from the same day" dropdown, or nil when
-// no unlogged commit on the issue was made that day. have says which commits
-// the form holds now; each pick is handed to picked and leaves the list.
-func addCommitField(ui *shell.UI, issue, day string, have func() []backend.CommitRef, picked func(JoinableCommit)) fyne.CanvasObject {
-	if !ui.PendingLoaded {
-		return nil
-	}
-	cands := JoinableCommits(ui.Pending, issue, day, have())
-	if len(cands) == 0 {
-		return nil
-	}
-	byLabel := map[string]JoinableCommit{}
-	var labels []string
-	for _, j := range cands {
-		subject := shell.Truncate(strings.TrimSpace(backend.CommitSubject(j.Commit)), 70)
-		label := backend.Short(j.Commit.Sha) + "  " + subject
-		if _, dup := byLabel[label]; dup {
-			continue
-		}
-		byLabel[label] = j
-		labels = append(labels, label)
-	}
-	var field fyne.CanvasObject
-	var sel *shell.GoldSelect
-	sel = shell.NewGoldSelect(labels, func(choice string) {
-		j, ok := byLabel[choice]
-		if !ok {
-			return // the field clearing itself after a pick
-		}
-		delete(byLabel, choice)
-		picked(j)
-		var left []string
-		for _, l := range sel.Options {
-			if l != choice {
-				left = append(left, l)
-			}
-		}
-		sel.Options = left
-		sel.ClearSelected()
-		if len(left) == 0 {
-			field.Hide()
-		}
-	})
-	sel.StayOpen = false
-	sel.Searchable = len(labels) > 8
-	sel.PlaceHolder = "Pick a commit to log with this one"
-	field = shell.Labeled("Add a commit from the same day", sel)
-	return field
+// commitPicker stays mounted while the issue, commit date and pending list
+// change. Only its contents are refreshed, preserving the rest of the editor.
+type commitPicker struct {
+	reflow  func()
+	box     *fyne.Container
+	refresh func()
 }
 
-// sameDayWarning tells a commit's log form that other commits on its issue from
-// the same day are not logged yet: they can be added to this entry, and logged
-// apart, the entry for the earliest commit must be pushed first. nil when there
-// are none.
-func sameDayWarning(ui *shell.UI, g backend.Group) fyne.CanvasObject {
-	if !ui.PendingLoaded {
-		return nil
+func newCommitPicker(ui *shell.UI, issue *widget.Entry, day func() string, have func() []backend.CommitRef,
+	warn bool, picked func([]JoinableCommit, bool)) *commitPicker {
+	box := container.NewVBox()
+	picker := &commitPicker{box: box}
+	var choices map[string]JoinableCommit
+	var chores []JoinableCommit
+	var bulk string
+	sel := shell.NewGoldSelect(nil, nil)
+	sel.StayOpen = false
+	sel.PlaceHolder = "Pick a commit to log with this one"
+	field := shell.Labeled("Add a commit from the same day", sel)
+	sel.OnChanged = func(choice string) {
+		if choice == "" {
+			return
+		}
+		if choice == bulk {
+			picked(chores, true)
+		} else if j, ok := choices[choice]; ok {
+			picked([]JoinableCommit{j}, false)
+		}
+		sel.ClearSelected()
+		picker.refresh()
 	}
-	others := JoinableCommits(ui.Pending, g.Issue, g.Date, refsOf(g.Commits))
-	if len(others) == 0 {
-		return nil
+	picker.refresh = func() {
+		ref, _ := issueFieldRef(issue.Text)
+		held := have()
+		var others []JoinableCommit
+		chores = nil
+		if ui.PendingLoaded && ref != "" {
+			others = JoinableCommits(ui.Pending, ref, day(), held)
+			if ignored, err := ui.Store.IgnoredShas(); err == nil {
+				chores = joinableChores(ui.Pending, ref, day(), held, ignored)
+			}
+		}
+		choices = map[string]JoinableCommit{}
+		var labels []string
+		bulk = ""
+		if len(chores) > 0 {
+			bulk = fmt.Sprintf("Combine all chore commits (%d)", len(chores))
+			labels = append(labels, bulk)
+		}
+		for _, j := range others {
+			label := backend.Short(j.Commit.Sha) + "  " + shell.Truncate(strings.TrimSpace(backend.CommitSubject(j.Commit)), 70)
+			if _, dup := choices[label]; !dup {
+				choices[label] = j
+				labels = append(labels, label)
+			}
+		}
+		if slices.Equal(sel.Options, labels) && box.Visible() == (len(labels) > 0) {
+			return
+		}
+		sel.CloseChoices()
+		sel.Options = labels
+		sel.Searchable = len(labels) > 8
+		box.Objects = nil
+		if len(labels) == 0 {
+			box.Hide()
+		} else {
+			if warn && len(others) > 0 {
+				box.Add(sameDayWarning(others))
+			}
+			box.Add(field)
+			box.Show()
+		}
+		box.Refresh()
+		if picker.reflow != nil {
+			picker.reflow()
+		}
 	}
+	changed := issue.OnChanged
+	issue.OnChanged = func(value string) {
+		if changed != nil {
+			changed(value)
+		}
+		picker.refresh()
+	}
+	picker.refresh()
+	return picker
+}
+
+func sameDayWarning(others []JoinableCommit) fyne.CanvasObject {
 	var shas []string
 	for _, j := range others {
 		shas = append(shas, backend.Short(j.Commit.Sha))

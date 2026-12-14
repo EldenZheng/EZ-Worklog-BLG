@@ -224,27 +224,157 @@ func TestGroupEditorLogsSameDayCommitsAsOneEntry(t *testing.T) {
 	}
 }
 
-// A card with several commits lists them on one line, "a, b".
-func TestSavedCardListsItsCommitsInline(t *testing.T) {
+func TestSavedCardMultipleHashLinks(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()
-	tile := logwork.RowTile(ui, backend.Row{
+	tile := logwork.DayRowCard(ui, backend.Row{
 		"id": "1", "date": shell.Today(), "minutes": "90", "type": backend.KindCommit,
-		"issue": "exampleorg/repo#12", "refs": "exampleorg/applet@1b2dbd2,exampleorg/applet@84eab50",
+		"issue": "exampleorg/repo#12", "refs": "exampleorg/applet@1b2dbd2,exampleorg/library@84eab50",
 	}, func() {})
-	var links []*shell.HoverLink
+	var trigger *shell.HoverLink
 	walk(tile, func(o fyne.CanvasObject) {
-		if l, ok := o.(*shell.HoverLink); ok && (strings.HasPrefix(l.Text, "1b2dbd2") || strings.HasPrefix(l.Text, "84eab50")) {
-			links = append(links, l)
+		if l, ok := o.(*shell.HoverLink); ok && l.Text == "Multiple Hash" {
+			trigger = l
 		}
 	})
-	if len(links) != 2 || links[0].Text != "1b2dbd2," || links[1].Text != "84eab50" {
-		t.Fatalf("commits should read as a list: %v", links)
+	if trigger == nil {
+		t.Fatal("day card is missing its Multiple Hash link")
 	}
-	w := test.NewWindow(tile)
-	defer w.Close()
-	w.Resize(fyne.NewSize(600, 200))
-	if links[0].Position().Y != links[1].Position().Y {
-		t.Fatal("with room for both, they share one line")
+	ui.Win.SetContent(tile)
+	ui.Win.Resize(fyne.NewSize(600, 400))
+	window := ui.Win.Canvas()
+	point := func(o fyne.CanvasObject) fyne.Position {
+		return fyne.CurrentApp().Driver().AbsolutePositionForObject(o).Add(fyne.NewPos(12, 12))
+	}
+	test.MoveMouse(window, point(trigger))
+	preview := window.Overlays().Top()
+	defer shell.DismissSummaryTooltip()
+	linksIn := func(o fyne.CanvasObject) map[string]*shell.HoverLink {
+		links := map[string]*shell.HoverLink{}
+		if o != nil {
+			walkRendered(o, func(c fyne.CanvasObject) {
+				if l, ok := c.(*shell.HoverLink); ok {
+					links[l.Text] = l
+				}
+			})
+		}
+		return links
+	}
+	links := linksIn(preview)
+	for hash, repo := range map[string]string{"1b2dbd2": "applet", "84eab50": "library"} {
+		if l := links[hash]; l == nil || l.URL.String() != "https://github.com/exampleorg/"+repo+"/commit/"+hash {
+			t.Fatalf("missing GitHub link for %s: %v", hash, l)
+		}
+	}
+	opened := false
+	links["84eab50"].OnTapped = func() { opened = true }
+	linkPoint := point(links["84eab50"])
+	test.MoveMouse(window, linkPoint)
+	test.TapCanvas(window, linkPoint)
+	if !opened || window.Overlays().Top() != preview {
+		t.Fatal("moving from the trigger to a tooltip hash should let its link be clicked")
+	}
+	test.TapCanvas(window, point(trigger))
+	if popup := window.Overlays().Top(); popup == preview || len(linksIn(popup)) != 2 {
+		t.Fatal("clicking Multiple Hash should open a persistent list of both links")
+	}
+}
+
+func TestSavedDraftAddsChoresFromItsOwnIssueBranch(t *testing.T) {
+	ui := editorUI(t)
+	defer fyne.CurrentApp().Quit()
+	const day, tracker = "2026-12-11", "exampleorg/tracker"
+	const applet, library = "exampleorg/applet", "exampleorg/library"
+	const sales, shared = tracker + "#6710", tracker + "#6691"
+	drafts, err := ui.Store.AppendRows([]backend.Row{
+		{"date": "2026-12-12", "commit_date": day, "minutes": "240", "type": backend.KindCommit, "issue": sales,
+			"refs": applet + "@1111111", "remarks": "- Upgrade the applet"},
+		{"date": day, "commit_date": day, "minutes": "120", "type": backend.KindCommit, "issue": shared,
+			"refs": library + "@2222222", "remarks": "- Upgrade shared utilities"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignored := "fffffff"
+	if err := ui.Store.SetIgnored(ignored, true); err != nil {
+		t.Fatal(err)
+	}
+	commits := []backend.Commit{
+		{Sha: "aaaaaaa", Repo: applet, Date: day, Issue: sales, Message: "chore(ng21): builders"},
+		{Sha: "bbbbbbb", Repo: applet, Date: day, Issue: shared, Branch: tracker + "/issues/6710", Message: "chore: update the shared submodule"},
+		{Sha: "ccccccc", Repo: library, Date: day, Issue: shared, Message: "chore(ng21): validators"},
+		{Sha: ignored, Repo: library, Date: day, Issue: shared, Message: "chore: manually ignored"},
+		{Sha: "ddddddd", Repo: library, Date: "2026-12-10", Issue: shared, Message: "chore: older change"},
+	}
+	ui.Pending = backend.PendingResult{Groups: backend.GroupPending(commits, nil, map[string]bool{ignored: true})}
+	ui.PendingLoaded = true
+	for i, label := range []string{"Combine all chore commits (2)", "Combine all chore commits (1)"} {
+		form := logwork.RowEditor(ui, drafts[i], func() {}, func() {}).All()
+		sel := goldSelectIn(form)
+		if sel == nil || len(sel.Options) != 1 || sel.Options[0] != label {
+			t.Fatalf("expected %s, got %+v", label, sel)
+		}
+		sel.SetSelected(label)
+		tapButton(t, form, "Save")
+	}
+	rows, err := ui.Store.ReadRows()
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected two saved rows, got %v, %v", rows, err)
+	}
+	if got := rows[0]["refs"]; got != applet+"@1111111,"+applet+"@aaaaaaa,"+applet+"@bbbbbbb" &&
+		got != applet+"@1111111,"+applet+"@bbbbbbb,"+applet+"@aaaaaaa" {
+		t.Errorf("sales invoice should include its own chores: %v", got)
+	}
+	if got := rows[1]["refs"]; got != library+"@2222222,"+library+"@ccccccc" {
+		t.Errorf("shared utilities should include its own chore: %v", got)
+	}
+	if rows[0]["minutes"] != "240" || rows[1]["minutes"] != "120" || rows[0]["remarks"] != "- Upgrade the applet" || rows[1]["remarks"] != "- Upgrade shared utilities" {
+		t.Errorf("adding chores changed the saved worklog text or duration: %v", rows)
+	}
+	if len(ui.Pending.Groups) != 2 {
+		t.Fatalf("only the explicitly ignored chore and other day's chore should remain: %+v", ui.Pending.Groups)
+	}
+}
+
+func TestOpenEditorFollowsPendingChores(t *testing.T) {
+	ui := editorUI(t)
+	defer fyne.CurrentApp().Quit()
+	ui.Win.Resize(fyne.NewSize(1100, 760))
+	day := shell.Today()
+	const issue = "exampleorg/tracker#123"
+	makeCommit := func(sha, msg string) backend.Commit {
+		return backend.Commit{Repo: "exampleorg/app", Sha: sha, Message: msg, Date: day, Issue: issue}
+	}
+	first := makeCommit("aaaaaaa", "Build fixes")
+	logwork.OpenGroupEditor(ui, backend.GroupPending([]backend.Commit{first}, nil, nil)[0])
+	back := waitForButton(t, ui.Win, "Back")
+	popup := overlayField(ui.Win.Canvas().Overlays().Top(), "Content").(*widget.PopUp)
+	rem := multiLineEntry(popup.Content)
+	rem.SetText("Edited while fetching")
+	if goldSelectIn(popup.Content) != nil {
+		t.Fatal("unexpected picker before fetch")
+	}
+	ui.PendingLoaded = true
+	ui.Pending.Groups = backend.GroupPending([]backend.Commit{first, makeCommit("bbbbbbb", "chore: update"), makeCommit("ccccccc", "chore: cleanup"), makeCommit("ddddddd", "| Area | Change |")}, nil, nil)
+	logwork.RenderPending(ui)
+	sel := goldSelectIn(popup.Content)
+	if sel == nil || len(sel.Options) != 2 || sel.Options[0] != "Combine all chore commits (2)" {
+		t.Fatalf("picker after fetch: %+v", sel)
+	}
+	sel.SetSelected(sel.Options[0])
+	if rem.Text != "Edited while fetching" || len(sel.Options) != 1 {
+		t.Fatal("bulk pick lost edits or remaining choice")
+	}
+	test.Tap(sel)
+	if sel.Scroll == nil || sel.Scroll.Content != sel.Rows {
+		t.Fatal("a table header must not add sprint spacing to the commit dropdown")
+	}
+	sel.Choose(0)
+	if goldSelectIn(popup.Content) != nil || rem.Text != "Edited while fetching\n- | Area | Change |" {
+		t.Fatalf("picker should collapse after last choice, remarks %q", rem.Text)
+	}
+	test.Tap(back)
+	if len(ui.PendingListeners) != 0 {
+		t.Fatal("closed editor still listening")
 	}
 }

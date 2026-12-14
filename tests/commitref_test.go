@@ -58,17 +58,55 @@ func TestSavedBubblesLinkTheIssueAndItsCommits(t *testing.T) {
 		logwork.RowTile(ui, row, func() {}), logwork.DayRowCard(ui, row, func() {}),
 	} {
 		links := map[string]string{}
+		var more *shell.HoverLink
 		walk(bubble, func(o fyne.CanvasObject) {
 			switch l := o.(type) {
 			case *shell.HoverLink:
-				// Several commits read as a list: "a8d4121, bbbc222".
-				links[strings.TrimSuffix(l.Text, ",")] = l.URL.String()
+				if l.Text == "Multiple Hash" {
+					more = l
+				} else if l.URL != nil {
+					links[l.Text] = l.URL.String()
+				}
 			case *shell.HoverTag:
 				if l.Text == "tasks#48" {
 					t.Error("the issue should be a plain link, not a bubble")
 				}
 			}
 		})
+		if more == nil || len(links) != 1 {
+			t.Fatalf("expected the issue link and one hash control: %v", links)
+		}
+		ui.Win.SetContent(bubble)
+		ui.Win.Resize(fyne.NewSize(600, 400))
+		window := ui.Win.Canvas()
+		at := app.Driver().AbsolutePositionForObject(more).Add(fyne.NewPos(12, 12))
+		test.MoveMouse(window, at)
+		preview := window.Overlays().Top()
+		if preview == nil {
+			t.Fatal("missing commit preview")
+		}
+		legacy := false
+		var hashLink *shell.HoverLink
+		walkRendered(preview, func(o fyne.CanvasObject) {
+			switch item := o.(type) {
+			case *shell.HoverLink:
+				links[item.Text] = item.URL.String()
+				if item.Text == "a8d4121" {
+					hashLink = item
+				}
+			case *widget.Label:
+				legacy = legacy || item.Text == "ccc3333"
+			}
+		})
+		if hashLink == nil {
+			t.Fatal("commit hyperlink is missing from the tooltip")
+		}
+		app.opened = ""
+		test.TapCanvas(window, app.Driver().AbsolutePositionForObject(hashLink).Add(fyne.NewPos(12, 12)))
+		if app.opened != "https://github.com/dev/applet/commit/"+sha {
+			t.Errorf("hash click opened %q", app.opened)
+		}
+		shell.DismissSummaryTooltip()
 		for text, url := range map[string]string{
 			"tasks#48": "https://github.com/tracker/tasks/issues/48",
 			"a8d4121":  "https://github.com/dev/applet/commit/" + sha,
@@ -78,7 +116,7 @@ func TestSavedBubblesLinkTheIssueAndItsCommits(t *testing.T) {
 				t.Errorf("%q links to %q, want %q", text, links[text], url)
 			}
 		}
-		if !contains(labels(bubble), "ccc3333") || links["ccc3333"] != "" {
+		if !legacy || links["ccc3333"] != "" {
 			t.Error("a legacy SHA with no recorded repo should be plain text")
 		}
 	}

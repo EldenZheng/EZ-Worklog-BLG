@@ -118,10 +118,10 @@ func (ui *UI) ReplayArrival(slot string) {
 	delete(ui.arrivals, slot)
 }
 
-// ReplayWorkArrivals replays the menus that read the shared worklog data after
-// a filter change or a successful deletion. The redraw still uses cached data.
+// ReplayWorkArrivals replays shared worklog views after a filter change or
+// deletion. The Saved locally calendar updates in place.
 func (ui *UI) ReplayWorkArrivals() {
-	for _, slot := range []string{"status", "statusday", "report", "week", "recent", "pending", "ignored", "loglist", "commits", "meeting"} {
+	for _, slot := range []string{"status", "statusday", "report", "recent", "pending", "ignored", "loglist", "commits", "meeting"} {
 		ui.ReplayArrival(slot)
 	}
 }
