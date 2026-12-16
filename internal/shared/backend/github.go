@@ -1238,11 +1238,16 @@ func (s *Store) FetchPending(cfg Config, progress ...func(FetchProgress)) (Pendi
 		return PendingResult{}, err
 	}
 
+	// Entries whose commits were rebased since follow them. If that cannot be
+	// saved, the list still leaves the copies out and the next fetch retries.
+	moves := s.rebasedCommits(commits, start, len(errs) == 0)
+	_ = s.followRebases(moves)
+
 	// Housekeeping only: a failure here must not cost the list. A file that cannot
 	// be read is reported by the reads just below.
 	_, _ = s.PruneIgnored(cfg.CleanupDays, days, now.Format("2006-01-02"))
 	_, _ = s.PruneCommitRefs(cfg.CleanupDays, days, now.Format("2006-01-02"))
-	groups, err := s.unloggedCommitGroups(commits)
+	groups, err := s.unloggedCommitGroups(commits, moves)
 	if err != nil {
 		return PendingResult{}, err
 	}
@@ -1279,7 +1284,7 @@ func (s *Store) unloggedCommitsIn(cfg Config, from, to string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	groups, err := s.unloggedCommitGroups(commits)
+	groups, err := s.unloggedCommitGroups(commits, s.rebasedCommits(commits, start, len(scanErrors) == 0))
 	if err != nil {
 		return 0, err
 	}
@@ -1357,7 +1362,9 @@ func (s *Store) PendingOn(cfg Config, day string, commits bool) (PendingWork, er
 	return p, err
 }
 
-func (s *Store) unloggedCommitGroups(commits []Commit) ([]Group, error) {
+// unloggedCommitGroups is the pending list for commits. moves is the saved
+// commits a rebase replaced (rebasedCommits), whose copies are not new work.
+func (s *Store) unloggedCommitGroups(commits []Commit, moves []commitMove) ([]Group, error) {
 	done, err := s.LoggedShas()
 	if err != nil {
 		return nil, err
@@ -1366,6 +1373,7 @@ func (s *Store) unloggedCommitGroups(commits []Commit) ([]Group, error) {
 	if err != nil {
 		return nil, err
 	}
+	settleRebases(commits, moves, done, skip)
 	return GroupPending(commits, done, skip), nil
 }
 
@@ -1445,7 +1453,9 @@ func (s *Store) gatherAuthorCommits(cfg Config, start, endExclusive time.Time, p
 	localDone := make(chan struct{})
 	go func() {
 		defer close(localDone)
-		local = LocalCommits(cfg, since, until)
+		clones := cloneList(cfg.RepoFolders)
+		s.clones.Store(&clones)
+		local = localCommitsIn(clones, cfg, since, until)
 	}()
 
 	sem := make(chan struct{}, 8)

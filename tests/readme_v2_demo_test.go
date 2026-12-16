@@ -196,9 +196,6 @@ func recordV2Worklog(t *testing.T) {
 		case strings.Contains(q, "associatedPullRequests(first:"):
 			return `{"data":{"repository":{}}}`, nil // local commits are not on GitHub yet
 		case strings.HasPrefix(q, "pr list"):
-			if strings.Contains(q, "--json number") {
-				return "0", nil
-			}
 			return "", nil
 		case strings.Contains(q, "/branches/"):
 			return "false", nil

@@ -28,8 +28,21 @@ func (c CommitRef) Key() string { return commitKey(c) }
 // (RFC 3339), in every clone of a configured repo, nested ones included. A clone that cannot be read
 // is skipped: this list only adds to what GitHub reports.
 func LocalCommits(cfg Config, since, until string) []Commit {
+	return localCommitsIn(cloneList(cfg.RepoFolders), cfg, since, until)
+}
+
+// lastClones is the clones the last fetch found. Finding them walks the repo
+// folders, so what follows a fetch reads this instead of walking them again.
+func (s *Store) lastClones() []repoClone {
+	if clones := s.clones.Load(); clones != nil {
+		return *clones
+	}
+	return nil
+}
+
+func localCommitsIn(clones []repoClone, cfg Config, since, until string) []Commit {
 	var todo []repoClone
-	for _, c := range cloneList(cfg.RepoFolders) {
+	for _, c := range clones {
 		if MatchesConfig(c.repo, cfg.Repos) {
 			todo = append(todo, c)
 		}

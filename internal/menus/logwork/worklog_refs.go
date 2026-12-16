@@ -339,7 +339,7 @@ func confirmRewrites(ui *shell.UI, popup *shell.PopupSequence, batches []backend
 func refStateLine(r backend.Row) string {
 	switch r["ref_state"] {
 	case backend.RefIncomplete:
-		return "Worklog reference not on the commits yet: " + backend.OrDefault(r["ref_note"], "try Add refs.")
+		return "Worklog reference not on the commits yet: " + backend.OrDefault(backend.RefNote(r), "try Add refs.")
 	case backend.RefLocalSync:
 		return "Reference on GitHub; local branch not synced: " + r["ref_note"]
 	case backend.RefComplete:

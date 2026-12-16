@@ -174,35 +174,6 @@ func DrawRecent(ui *shell.UI) {
 		shown = kept
 	}
 
-	head := fmt.Sprintf("%d waiting to push", pendingCount)
-	if showAll {
-		head = fmt.Sprintf("%s so far — %d still waiting to push",
-			shell.MonthName(shell.ThisMonth()), pendingCount)
-	}
-	if onStrip > 0 {
-		head += fmt.Sprintf("   ·   %d on the week below", onStrip)
-	}
-	if hiddenPartial > 0 {
-		head += fmt.Sprintf("   ·   %d partially pushed hidden", hiddenPartial)
-	}
-	if otherDays > 0 {
-		head += fmt.Sprintf("   ·   %d from other days hidden", otherDays)
-	}
-	if reviews > 0 {
-		head += fmt.Sprintf("   ·   %d code review(s) hidden", reviews)
-	}
-	if bulk > 0 {
-		head += fmt.Sprintf("   ·   %d bulk review(s) hidden", bulk)
-	}
-	if !showDrafts {
-		head = "Drafts hidden by the filter"
-	}
-
-	var headRow fyne.CanvasObject = widget.NewLabelWithStyle(head, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	if suggest := suggestTitlesButton(ui, rows); suggest != nil {
-		headRow = container.NewHBox(headRow, suggest)
-	}
-	objs := []fyne.CanvasObject{headRow}
 	// Nothing is drawn while GitHub is still fetching the week's worklogs or
 	// the pending commits and their issue titles, which name these entries:
 	// the list arrives once, when they have landed.
@@ -224,6 +195,12 @@ func DrawRecent(ui *shell.UI) {
 		DrawLogLegend(ui)
 		return
 	}
+	summary := &weekHeadFor(ui).summary
+	headRow := summary.row(showAll, showDrafts, savedCounts{pendingCount, onStrip, hiddenPartial, otherDays, reviews, bulk})
+	if suggest := suggestTitlesButton(ui, rows); suggest != nil {
+		headRow = container.NewHBox(headRow, suggest)
+	}
+	objs := []fyne.CanvasObject{headRow}
 	switch {
 	case len(shown) > 0 || showAll:
 		entries := entryTable(ui, shown, order, func() { DrawRecent(ui) })
@@ -467,8 +444,6 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 	fallback := ""
 	if r["issue"] == "" {
 		switch {
-		case r["type"] == backend.KindMeeting:
-			fallback = "meeting — " + backend.MeetingTitle(ui.Cfg, r["date"])
 		case backend.RowIsBulkCodeReview(r):
 			fallback = "bulk review — " + backend.BulkReviewLabel(ui.Cfg, r)
 		case r["type"] == backend.KindCodeReview:
@@ -496,7 +471,12 @@ func rowTile(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOr
 		full := fyne.MeasureText(summaryText, theme.CaptionTextSize(), fyne.TextStyle{}).Width + minutesTagGap()
 		summary = container.New(&RefTagLayout{Full: full}, summary, tag)
 	}
-	footLines := container.NewVBox(savedReferenceLine(ui, r, fallback), summary, caption(state))
+	footLines := container.NewVBox()
+	if line := savedReferenceLine(ui, r, fallback); line != nil {
+		footLines.Add(line)
+	}
+	footLines.Add(summary)
+	footLines.Add(caption(state))
 	if line := refStateLine(r); line != "" && !backend.RefsLocked(r) {
 		footLines.Add(caption(line))
 	}
@@ -582,6 +562,14 @@ func minutesTagGap() float32 { return 2.5 * theme.Padding() }
 
 // savedReferenceLine is shared by the saved list and the week's day cards.
 func savedReferenceLine(ui *shell.UI, r backend.Row, fallback string) fyne.CanvasObject {
+	// A meeting has its own title and needs no issue reference. Keep its
+	// recording reminder even when the issue was already created on a push.
+	if r["type"] == backend.KindMeeting {
+		if backend.MissingMeetingRecording(r) {
+			return container.NewHBox(shell.MissingMeetingRecordingTag())
+		}
+		return nil
+	}
 	label, issueURL := backend.OrDefault(r["issue"], fallback), ""
 	issue, _ := backend.IssueRefFromAny(r["issue"])
 	if owner, repo, num, err := backend.SplitIssue(issue); err == nil {
@@ -617,10 +605,6 @@ func savedReferenceLine(ui *shell.UI, r backend.Row, fallback string) fyne.Canva
 			}
 		}
 		beside = savedCommitLinks(ui, refs)
-	}
-	// A single review's Code review tag stands beside its minutes (minutesTag).
-	if backend.MissingMeetingRecording(r) {
-		beside = shell.MissingMeetingRecordingTag()
 	}
 	if beside == nil {
 		return where

@@ -70,7 +70,7 @@ func newRewriteFixture(t *testing.T) *rewriteFixture {
 		joined := strings.Join(args, " ")
 		switch {
 		case strings.HasPrefix(joined, "pr list"):
-			return "0", nil
+			return "", nil
 		case strings.Contains(joined, "/branches/"):
 			return "false", nil
 		}
@@ -295,5 +295,94 @@ func TestWorklogRefsReplaceTheParentRefsLine(t *testing.T) {
 	// Without knowing the parent, the old Refs line still joins the one line.
 	if got := backend.AddWorklogRefs("Refs o/intranet/issues/5011:\nfix\n", []string{worklog}); got != "Refs o/intranet/issues/7147, o/intranet/issues/5011:\nfix\n" {
 		t.Errorf("no parent = %q", got)
+	}
+}
+
+// mergedPull answers the merged pull request lookup with one pull request,
+// number 7, whose last commit is head, and records the branch lookups.
+func mergedPull(head string, lookups *[]string) {
+	backend.Gh = func(args []string, _ ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(joined, "pr list") && strings.Contains(joined, "--state merged"):
+			return "7 " + head + "\n", nil
+		case strings.Contains(joined, "/branches/"):
+			*lookups = append(*lookups, args[1])
+			return "false", nil
+		}
+		return "", backend.GhErr("offline")
+	}
+}
+
+// A branch used again after its pull request merged: the new commits are in
+// no merged pull request, so they still get their reference. Its name has a #,
+// which must not cut the branch lookup short.
+func TestWorklogRefsOnABranchReusedAfterItsPullRequestMerged(t *testing.T) {
+	f := newRewriteFixture(t)
+	const branch = "rw-org/app#5185"
+	gitT(t, f.clone, "branch", branch, "main")
+	gitT(t, f.clone, "update-ref", "refs/heads/"+branch,
+		gitT(t, f.clone, "commit-tree", f.a+"^{tree}", "-p", f.mainTip, "-m", "New work"))
+	sha := gitT(t, f.clone, "rev-parse", "refs/heads/"+branch)
+	gitT(t, f.clone, "push", "--quiet", "origin", "refs/heads/"+branch)
+	var lookups []string
+	mergedPull(f.mainTip, &lookups)
+	store, cfg, made := f.store(t, sha)
+
+	// The note an earlier version left does not lock the entry.
+	old := backend.Row{}
+	for k, v := range made[0] {
+		old[k] = v
+	}
+	old["ref_state"] = backend.RefIncomplete
+	old["ref_note"] = branch + "'s pull request is already merged, so its commits cannot be changed."
+	if backend.RefsLocked(old) || !backend.NeedsWorklogRefs(old) || backend.RefNote(old) != "" {
+		t.Fatal("an entry locked by the branch's name alone must be offered Add refs again")
+	}
+
+	batches := backend.PlanWorklogRefs(cfg, []backend.Row{old})
+	if len(batches) != 1 || batches[0].Problem != "" || batches[0].Branch != branch || len(batches[0].Commits) != 1 {
+		t.Fatalf("the new commit should be rewritten: %+v", batches)
+	}
+	if len(lookups) != 1 || lookups[0] != "repos/rw-org/app/branches/rw-org/app%235185" {
+		t.Fatalf("branch lookup = %v", lookups)
+	}
+	done, err := store.RunWorklogRefs(batches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg := gitT(t, f.remote, "log", "-1", "--format=%B", "refs/heads/"+branch); !strings.HasPrefix(msg, "Refs rw-org/app/issues/6001:\n") {
+		t.Fatalf("GitHub's commit should name the Worklog:\n%s", msg)
+	}
+	rows, _ := store.ReadRows()
+	if rows[0]["ref_state"] != backend.RefComplete || rows[0]["refs"] != "rw-org/app@"+backend.Short(done.Commits[0].New) {
+		t.Fatalf("the entry should be complete on the new commit: %v", rows[0])
+	}
+}
+
+// A commit that did go into the merged pull request is locked; one made on the
+// branch afterwards is not. The pull request's last commit is fetched when the
+// clone does not have it.
+func TestWorklogRefsLockOnlyTheCommitsInTheMergedPullRequest(t *testing.T) {
+	f := newRewriteFixture(t)
+	head := gitT(t, f.remote, "-c", "user.name=x", "-c", "user.email=x@example.com",
+		"commit-tree", f.a+"^{tree}", "-p", f.a, "-m", "Last commit of the pull request")
+	gitT(t, f.remote, "update-ref", "refs/pull/7/head", head)
+	var lookups []string
+	mergedPull(head, &lookups)
+	_, cfg, made := f.store(t, f.a, f.b)
+	batches := backend.PlanWorklogRefs(cfg, made)
+	if len(batches) != 2 {
+		t.Fatalf("want A locked and B planned: %+v", batches)
+	}
+	if b := batches[0]; !strings.Contains(b.Problem, "pull request #7") || len(b.RowIDs) != 1 || b.RowIDs[0] != made[0]["id"] {
+		t.Fatalf("A is in the merged pull request: %+v", b)
+	}
+	locked := backend.Row{"date": "2026-11-24", "ref_state": backend.RefIncomplete, "ref_note": batches[0].Problem}
+	if !backend.RefsLocked(locked) {
+		t.Fatalf("a merged commit's note must lock its entry: %q", batches[0].Problem)
+	}
+	if b := batches[1]; b.Problem != "" || len(b.RowIDs) != 1 || b.RowIDs[0] != made[1]["id"] || b.Commits[0].Old != f.b {
+		t.Fatalf("B came after the pull request and is rewritten alone: %+v", b)
 	}
 }

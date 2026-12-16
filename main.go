@@ -116,6 +116,7 @@ func main() {
 			// Both week tabs carry the support checkbox: drop finished weeks
 			// before it is read, then show the current calendar.
 			sprintcalendar.PruneSupportWeeks(ui)
+			ui.ReplayArrival("week")
 			logwork.DrawWeekStrip(ui)
 			if ui.PendingLoaded {
 				ui.ReplayArrival("pending")

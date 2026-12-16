@@ -289,8 +289,12 @@ func DrawWeekStrip(ui *shell.UI) {
 	}
 	if shown {
 		dayCols = arrival.RevealFor(weekArriveEach, dayCols, delays, func(i int, share float32) {
+			if ui.WeekCols[days[i]] != columns[i] {
+				return // a newer draw owns the meters and figures
+			}
 			t, _ := time.Parse("2006-01-02", days[i])
 			ui.MeterShare("strip/"+t.Format("Mon"), share)
+			h.bubbles[days[i]].numbers.step(share)
 		})
 	}
 	grid := container.New(&WeekGrid{columns: columns}, dayCols...)
@@ -410,7 +414,7 @@ type weekHead struct {
 	bubbles                   map[string]*weekBubbles
 	bubbleMotion              *fyne.Animation
 	waitingForGrid            bool
-	draftNotices              int
+	summary                   savedSummary
 }
 
 var weekHeads = map[*shell.UI]*weekHead{}
@@ -578,7 +582,7 @@ func ExportWeekForEmail(ui *shell.UI, days []string, byDay map[string][]backend.
 // each taking cardArriveSpan, longer than a Kanban card's, so they settle
 // softly.
 const (
-	weekArriveEach = 640 * time.Millisecond
+	weekArriveEach = shell.WeekCalendarMotionTime
 	cardFirst      = 200 * time.Millisecond
 	cardArriveStep = 70 * time.Millisecond
 	cardArriveSpan = 520 * time.Millisecond
@@ -638,48 +642,52 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 	// Time planned on the Sprint Calendar, in its purple, beside the day's name
 	// as on the calendar: on the heading's line, so a day with a plan starts its
 	// cards level with one without.
-	if planned > 0 {
+	var planCaption, planRow *fyne.Container
+	planMinutes := planned
+	if planMinutes == 0 && previous != nil {
+		planMinutes = previous.numbers.shown.planned
+	}
+	if planMinutes > 0 {
 		// What the day still owes from its logged and drafted time alone, the
 		// plans left out: said in the tooltip, not on the day.
 		free := max(0, backend.Target-mins-waiting)
-		plan := shell.WeekCaption(fmt.Sprintf("%dm planned", planned))
+		plan := shell.WeekCaption(fmt.Sprintf("%dm planned", planMinutes))
 		plan.Color = shell.PlannerPlanColor
 		// Under the pointer it lists the planned blocks; a click opens the
 		// Sprint Calendar on this day's week.
 		day := ds
-		trigger := shell.NewTipCaption(container.New(&fitTextLayout{full: plan.Text, reserveWidth: true}, plan), "", func() { ui.ShowPlannerDate(day) })
-		if shell.Hooks.PlannedLines != nil {
-			if lines := shell.Hooks.PlannedLines(ui, ds, items, local); len(lines) > 0 {
-				trigger.Body = shell.PlannedTipWithFree(free, lines)
+		planCaption = container.New(&fitTextLayout{full: plan.Text, reserveWidth: true}, plan)
+		var right fyne.CanvasObject = planCaption
+		if planned > 0 {
+			trigger := shell.NewTipCaption(planCaption, "", func() { ui.ShowPlannerDate(day) })
+			if shell.Hooks.PlannedLines != nil {
+				if lines := shell.Hooks.PlannedLines(ui, ds, items, local); len(lines) > 0 {
+					trigger.Body = shell.PlannedTipWithFree(free, lines)
+				}
 			}
+			right = trigger
 		}
-		head = container.New(widgets.NewSidesLayout(head, trigger, 0), head, trigger)
+		planRow = container.New(widgets.NewSidesLayout(head, right, 0), head, right)
+		head = planRow
 	}
 	// Left of the line is what the day actually holds and what is queued for it,
 	// plans included; right of it is what those come to together — the number the
 	// day would score if everything standing on it were done and pushed.
-	banked := "nothing logged"
-	if mins > 0 {
-		banked = DayScoreLine(mins)
-	}
-	caption := container.New(&boundedDayCaptions{base: shell.SplitCaption{}}, shell.WeekCaption(banked), shell.WeekCaption(""))
-	if queuedMins := waiting + planned; queuedMins > 0 {
-		queued := fmt.Sprintf("+%d min", queuedMins)
-		if placeholder > 0 {
-			queued += " (inc. support)"
+	numbers := newWeekNumbers(dayMinutes{logged: mins, total: mins + waiting + planned, planned: planned},
+		placeholder > 0, planCaption, previous)
+	if planned == 0 && planRow != nil {
+		numbers.removePlan = func() {
+			planRow.Objects = planRow.Objects[:1]
+			planRow.Layout = layout.NewStackLayout()
+			planRow.Refresh()
 		}
-		score, added := shell.WeekCaption(banked), shell.WeekCaption(queued)
-		score.Hide()
-		added.Hide()
-		caption = container.New(&boundedDayCaptions{base: &dayCaptionLayout{}}, shell.WeekCaption(banked+" · "+queued),
-			shell.WeekCaption(DayScoreLine(mins+queuedMins)), score, added)
 	}
 	baseFill := shell.DayFill(mins, waiting+planned)
 	headingFill := canvas.NewRectangle(weekdayHeadingFill(baseFill, mins >= backend.Target))
 	headingFill.CornerRadius = shell.CellCornerRadius
 	progress := ui.ProgressBarParts("strip/"+t.Format("Mon"), ds, shell.PlannedBarParts(ui.Cfg, byOrg, draftByOrg, planned), 8)
 	pad := theme.Padding()
-	headingContent := container.New(&dayHeadingLayout{}, head, progress, caption)
+	headingContent := container.New(&dayHeadingLayout{}, head, progress, numbers.caption)
 	headingInset := container.New(layout.NewCustomPaddedLayout(0, 0, pad, pad), headingContent)
 	heading := shell.NewTappable(container.NewStack(headingFill, headingInset), nil)
 	heading.Look = desktop.DefaultCursor
@@ -693,9 +701,19 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 		refresh := func() { DrawRecent(ui) }
 		var card fyne.CanvasObject
 		if backend.RowIsSupportSlate(r) {
-			card = supportDayCard(ui, r, refresh)
+			var minutes *fyne.Container
+			card, minutes = supportDayCard(ui, r, refresh)
+			if minutes != nil {
+				numbers.addCard(r["id"], r.Minutes(), func(text string) {
+					paintFitCaption(minutes, text)
+				}, previous)
+			}
 		} else {
-			area := dayRowCard(ui, r, refresh, dup[r["id"]], order.Row(r))
+			area, minutes := dayRowCard(ui, r, refresh, dup[r["id"]], order.Row(r))
+			numbers.addCard(r["id"], r.Minutes(), func(text string) {
+				minutes.Text = text
+				minutes.Refresh()
+			}, previous)
 			area.SetHoverParent(func(bool) {
 				if ui.DragRow == nil {
 					MarkDropTargets(ui)
@@ -708,6 +726,15 @@ func weekColumn(ui *shell.UI, ds string, items []backend.WorklogItem, local []ba
 		cards = append(cards, weekBubble{id: r["id"], card: card})
 	}
 	bubbles := newWeekBubbles(cards, previous, enter)
+	bubbles.numbers = numbers
+	for _, bubble := range bubbles.cards {
+		if bubble.leaving {
+			if old := previous.numbers.cards[bubble.id]; old != nil {
+				numbers.addCard(bubble.id, 0, old.paint, previous)
+				numbers.cards[bubble.id].leaving = true
+			}
+		}
+	}
 
 	// The frame is kept to hand so a drop target can be lit without rebuilding
 	// the column under the pointer that is aiming at it.
@@ -765,14 +792,16 @@ func DayScoreLine(mins int) string {
 // the two read as the same card wherever it happens to be standing.
 func DayRowCard(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
 	if backend.RowIsSupportSlate(r) {
-		return supportDayCard(ui, r, refresh)
+		card, _ := supportDayCard(ui, r, refresh)
+		return card
 	}
-	return dayRowCard(ui, r, refresh, false, 0)
+	card, _ := dayRowCard(ui, r, refresh, false, 0)
+	return card
 }
 
 // The calendar fixes each support template to its own day and keeps the same
 // surface as the drafts for other weeks in the list above.
-func supportDayCard(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObject {
+func supportDayCard(ui *shell.UI, r backend.Row, refresh func()) (fyne.CanvasObject, *fyne.Container) {
 	push, edit, del := rowActions(ui, r, refresh)
 	var pushView fyne.CanvasObject = shell.VGap(0)
 	if push != nil {
@@ -795,17 +824,20 @@ func supportDayCard(ui *shell.UI, r backend.Row, refresh func()) fyne.CanvasObje
 	}
 	label := widget.NewLabel(preview)
 	label.Truncation = fyne.TextTruncateEllipsis
-	return supportDraftTile(r, title, func(deleteView fyne.CanvasObject) fyne.CanvasObject {
+	var minutes *fyne.Container
+	card := supportDraftTile(r, title, func(deleteView fyne.CanvasObject) fyne.CanvasObject {
 		body := container.NewVBox(label)
 		switch {
 		case shell.RowPartlySaved(r):
 			body.Add(fitCaption("Partially pushed", color.White))
 		case r.Minutes() > 0:
-			body.Add(fitCaption(fmt.Sprintf("%d min", r.Minutes()), color.White))
+			minutes = fitCaption(fmt.Sprintf("%d min", r.Minutes()), color.White)
+			body.Add(minutes)
 		}
 		body.Add(insetSupportActions(container.New(&cardActionsLayout{}, pushView, deleteView)))
 		return body
 	}, edit.OnTapped, del.OnTapped)
+	return card, minutes
 }
 
 func supportCustomerPreview(r backend.Row) string {
@@ -870,7 +902,7 @@ func supportDraftTile(r backend.Row, title string, body func(fyne.CanvasObject) 
 // dayRowCard is DayRowCard, tagged when another entry on the same day goes to
 // the same issue (or is another bulk review), and numbered with its place in
 // its issue's push order when pushOrder is not 0.
-func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOrder int) *shell.HoverArea {
+func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pushOrder int) (*shell.HoverArea, *canvas.Text) {
 	accent := shell.RowAccentColor(ui.Cfg, r)
 	title := widget.NewLabelWithStyle(weekRowTitle(ui, r),
 		fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
@@ -894,9 +926,11 @@ func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pus
 	if backend.RowIsBulkCodeReview(r) {
 		fallback = ""
 	}
-	whereLine := savedReferenceLine(ui, r, fallback)
-	// Reserve the same metadata line for bare issues, reviews and ref-less drafts.
-	whereLine = container.NewStack(shell.VGap(widget.NewLabel("").MinSize().Height), whereLine)
+	// Keep actions aligned even on meetings without a recording reminder.
+	whereLine := container.NewStack(shell.VGap(widget.NewLabel("").MinSize().Height))
+	if line := savedReferenceLine(ui, r, fallback); line != nil {
+		whereLine.Add(line)
+	}
 
 	// A click on the card opens it in the editor (see DragTile.OnTap), so it
 	// carries no Edit; its Delete icon shows only while the card is lit,
@@ -920,7 +954,7 @@ func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pus
 	area := shell.HoverBubble(accent, body)
 	del.SetHoverParent(area.Bubble().ChildHover) // the card stays lit while on its Delete
 	area.Bubble().OnLight = fade.FadeTo
-	return area
+	return area, minsText
 }
 
 // RefTagLayout stands a tag right after a reference. The objects are the

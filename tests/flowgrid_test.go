@@ -263,13 +263,17 @@ func TestSavedTileTagsLegacyAndMergedEntries(t *testing.T) {
 		"issue_url": "https://github.com/o/r/issues/6001"}
 	legacy := backend.Row{"legacy": "1"}
 	merged := backend.Row{"ref_state": backend.RefIncomplete,
+		"ref_note": "Commit abc1234 is in pull request #7, already merged, so it cannot be changed."}
+	// Earlier versions locked a whole branch by its name; such an entry is not
+	// called merged on that alone.
+	byName := backend.Row{"ref_state": backend.RefIncomplete,
 		"ref_note": "feat's pull request is already merged, so its commits cannot be changed."}
 	// A draft whose commits GitHub reports merged is tagged before its push.
 	mergedDraft := backend.Row{"merged_refs": "o/r@abc1234", "pushed_at": "", "issue_url": ""}
 	for _, c := range []struct {
 		extra      backend.Row
 		want, gone string
-	}{{legacy, "Legacy", "Already merged"}, {merged, "Already merged", "Legacy"}, {mergedDraft, "Already merged", "Legacy"}, {backend.Row{}, "", "Legacy"}} {
+	}{{legacy, "Legacy", "Already merged"}, {merged, "Already merged", "Legacy"}, {mergedDraft, "Already merged", "Legacy"}, {byName, "", "Already merged"}, {backend.Row{}, "", "Legacy"}} {
 		row := backend.Row{}
 		for k, v := range base {
 			row[k] = v

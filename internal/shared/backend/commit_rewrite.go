@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -250,14 +251,29 @@ const (
 )
 
 // refsLockedNote ends the note of an entry whose commits can never be changed:
-// already on the default branch, or their pull request merged.
+// already on the default branch, or in a merged pull request.
 const refsLockedNote = "cannot be changed."
+
+// branchMergedNote ends the note earlier versions left on every entry of a
+// branch when any pull request from a branch of that name had merged. A branch
+// used again after its pull request merged holds commits that are in none, so
+// the note says nothing about the entry's own commits and Add refs is offered.
+const branchMergedNote = "'s pull request is already merged, so its commits " + refsLockedNote
+
+// RefNote is why r's commits do not name its Worklog yet, or "" when there is
+// no reason to show.
+func RefNote(r Row) string {
+	if strings.HasSuffix(r["ref_note"], branchMergedNote) {
+		return ""
+	}
+	return r["ref_note"]
+}
 
 // RefsLocked reports whether r's commits can never get its Worklog's
 // reference because they are already merged: found by the rewrite after the
 // push, or before it when every commit is in merged_refs (merged_commits.go).
 func RefsLocked(r Row) bool {
-	if r["ref_state"] == RefIncomplete && strings.HasSuffix(r["ref_note"], refsLockedNote) {
+	if r["ref_state"] == RefIncomplete && strings.HasSuffix(RefNote(r), refsLockedNote) {
 		return true
 	}
 	return SOPApplies(r["date"]) && !RowIsLegacy(r) && r["ref_state"] != RefComplete && AllRefsMerged(r)
@@ -449,11 +465,34 @@ func planRepo(dir, repo string, targets []refTarget) []RewriteBatch {
 		pushedBranch[on[0]] = pushedBranch[on[0]] || onGitHub
 	}
 	sort.Strings(branches)
+	// Merged commits go first: an entry that also has a commit still to be
+	// given its reference then ends on that commit's outcome, not locked.
+	var locked []RewriteBatch
 	for _, branch := range branches {
+		mergedIn := map[string]string{}
+		if pushedBranch[branch] {
+			var fulls []string
+			for _, f := range byBranch[branch] {
+				fulls = append(fulls, f.full)
+			}
+			var err error
+			if mergedIn, err = mergedPulls(dir, repo, branch, fulls); err != nil {
+				var ts []refTarget
+				for _, f := range byBranch[branch] {
+					ts = append(ts, f.t)
+				}
+				batches = append(batches, stop(ts, branch, "Could not check whether the commits on "+branch+" are merged: "+err.Error()))
+				continue
+			}
+		}
 		var ts []refTarget
 		refs := map[string][]string{}
 		parents := map[string][]string{}
 		for _, f := range byBranch[branch] {
+			if pr := mergedIn[f.full]; pr != "" {
+				locked = append(locked, stop([]refTarget{f.t}, branch, fmt.Sprintf("Commit %s is in pull request #%s, already merged, so it %s", f.t.sha, pr, refsLockedNote)))
+				continue
+			}
 			ts = append(ts, f.t)
 			if f.t.parent != "" && !containsFold(parents[f.full], f.t.parent) {
 				parents[f.full] = append(parents[f.full], f.t.parent)
@@ -461,6 +500,9 @@ func planRepo(dir, repo string, targets []refTarget) []RewriteBatch {
 			if !containsFold(refs[f.full], f.t.worklog) {
 				refs[f.full] = append(refs[f.full], f.t.worklog)
 			}
+		}
+		if len(ts) == 0 {
+			continue
 		}
 		// A commit that already names its Worklog (typed in by hand, or
 		// rewritten before) gains nothing.
@@ -501,7 +543,43 @@ func planRepo(dir, repo string, targets []refTarget) []RewriteBatch {
 		b.RowIDs = rowIDsOf(ts)
 		batches = append(batches, b)
 	}
-	return batches
+	return append(locked, batches...)
+}
+
+// mergedPulls maps each of fulls that went into a merged pull request from
+// branch to that pull request's number. A merged pull request from a branch of
+// the same name is not enough: the branch may have been used again since, and
+// its new commits can still be changed. The commit has to be in what was
+// merged, so it is looked for in the history of the pull request's last commit.
+func mergedPulls(dir, repo, branch string, fulls []string) (map[string]string, error) {
+	out, err := Gh([]string{"pr", "list", "--repo", repo, "--head", branch, "--state", "merged",
+		"--json", "number,headRefOid", "--jq", `.[] | "\(.number) \(.headRefOid)"`})
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		number, head, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			return nil, fmt.Errorf("unexpected answer from GitHub: %s", line)
+		}
+		// GitHub keeps a pull request's commits after its branch moves on or
+		// is deleted; the clone may never have had them.
+		if _, err := git(dir, "cat-file", "-e", head+"^{commit}"); err != nil {
+			if _, err := git(dir, "fetch", "--quiet", "origin", "refs/pull/"+number+"/head"); err != nil {
+				return nil, fmt.Errorf("could not fetch pull request #%s: %w", number, err)
+			}
+		}
+		for _, full := range fulls {
+			if _, err := git(dir, "merge-base", "--is-ancestor", full, head); err == nil {
+				merged[full] = number
+			}
+		}
+	}
+	return merged, nil
 }
 
 func containsFold(list []string, s string) bool {
@@ -529,12 +607,8 @@ func defaultBranch(dir string) string {
 // the tip. refs maps each target's full ID to the Worklogs it gains.
 func planBranch(dir, repo, branch string, refs map[string][]string) (RewriteBatch, string) {
 	b := RewriteBatch{Repo: repo, Dir: dir, Branch: branch}
-	if out, err := Gh([]string{"pr", "list", "--repo", repo, "--head", branch, "--state", "merged", "--json", "number", "--jq", "length"}); err != nil {
-		return b, "Could not check whether " + branch + "'s pull request is merged: " + err.Error()
-	} else if strings.TrimSpace(out) != "0" && strings.TrimSpace(out) != "" {
-		return b, branch + "'s pull request is already merged, so its commits " + refsLockedNote
-	}
-	if out, err := Gh([]string{"api", "repos/" + repo + "/branches/" + branch, "--jq", ".protected"}); err != nil {
+	// Escaped: a # in the name (owner/repo#12) would end the address there.
+	if out, err := Gh([]string{"api", "repos/" + repo + "/branches/" + pathRef(branch), "--jq", ".protected"}); err != nil {
 		return b, "Could not check whether " + branch + " is protected: " + err.Error()
 	} else if strings.TrimSpace(out) == "true" {
 		return b, branch + " is a protected branch."
@@ -1117,11 +1191,10 @@ func (s *Store) dropRewrite(id string) error {
 }
 
 // remapRewrite points every saved entry and ignored commit at the rewritten
-// commits. Saved IDs are short, so each is matched by prefix. Run twice, it
-// finds nothing left to change.
+// commits. Saved IDs are short, so each is matched by prefix.
 func (s *Store) remapRewrite(b RewriteBatch) error {
-	newOf := func(sha string) string {
-		if sha == "" {
+	return s.remapCommits(func(repo, sha string) string {
+		if sha == "" || (repo != "" && !strings.EqualFold(repo, b.Repo)) {
 			return ""
 		}
 		for _, c := range b.Commits {
@@ -1130,7 +1203,13 @@ func (s *Store) remapRewrite(b RewriteBatch) error {
 			}
 		}
 		return ""
-	}
+	})
+}
+
+// remapCommits points every saved entry and ignored commit at what newOf says
+// its commit is now, or leaves it when that is empty. repo is empty when the
+// record does not name one. Run twice, it finds nothing left to change.
+func (s *Store) remapCommits(newOf func(repo, sha string) string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.readRowsLocked()
@@ -1146,10 +1225,13 @@ func (s *Store) remapRewrite(b RewriteBatch) error {
 		touched := false
 		parts := make([]string, 0, len(refs))
 		for _, c := range refs {
-			if (c.Repo == "" || strings.EqualFold(c.Repo, b.Repo)) && newOf(c.Sha) != "" {
-				c.Sha, touched = newOf(c.Sha), true
+			if n := newOf(c.Repo, c.Sha); n != "" {
+				c.Sha, touched = n, true
 			}
-			parts = append(parts, FormatCommitRef(c.Repo, c.Sha))
+			// Two versions of one commit on an entry become the one they are.
+			if ref := FormatCommitRef(c.Repo, c.Sha); !slices.Contains(parts, ref) {
+				parts = append(parts, ref)
+			}
 		}
 		if touched {
 			r["refs"] = strings.Join(parts, ",")
@@ -1171,7 +1253,9 @@ func (s *Store) remapRewrite(b RewriteBatch) error {
 	}
 	moved := false
 	for sha, on := range ignored {
-		if n := newOf(sha); n != "" {
+		bare := strings.TrimPrefix(sha, KeptKey(""))
+		if n := newOf("", bare); n != "" {
+			n = strings.TrimSuffix(sha, bare) + n
 			delete(ignored, sha)
 			ignored[n] = on
 			if d, ok := dates[sha]; ok {

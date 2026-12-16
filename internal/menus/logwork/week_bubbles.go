@@ -30,6 +30,7 @@ type weekBubbles struct {
 	stack       fyne.Layout
 	box, column *fyne.Container
 	cards       []weekBubble
+	numbers     *weekNumbers
 }
 
 func (b *weekBubbles) Layout(objects []fyne.CanvasObject, size fyne.Size) {
@@ -121,10 +122,10 @@ func (h *weekHead) hasIncomingBubbles(ui *shell.UI, byDay map[string][]backend.R
 	return false
 }
 
-// The save notice and the form can both cover the calendar. Let its old
-// layout stand until the new bubbles and meter changes can be seen together.
+// Start the bubble and meter together on save, even under the confirmation.
+// Only defer them when the calendar is actually out of view.
 func (h *weekHead) canShowIncoming(ui *shell.UI) bool {
-	return h.draftNotices == 0 && ui.TabVisible(shell.LogWorkTabName) && (h.gridVisible == nil || h.gridVisible())
+	return ui.TabVisible(shell.LogWorkTabName) && (h.gridVisible == nil || h.gridVisible())
 }
 
 func (h *weekHead) showWaitingBubbles(ui *shell.UI) {
@@ -134,22 +135,15 @@ func (h *weekHead) showWaitingBubbles(ui *shell.UI) {
 	}
 }
 
-// Hold any new calendar bubbles from the save until its acknowledgment closes.
-// Call the returned function after updating the form and any pending commits.
-func draftSavedNotice(ui *shell.UI) func() {
-	h := weekHeadFor(ui)
-	h.draftNotices++
-	return func() {
-		ui.ShowDraftSavedInfo(func() {
-			h.draftNotices--
-			h.showWaitingBubbles(ui)
-		})
-	}
-}
-
 func (h *weekHead) animateBubbles(grid *fyne.Container, fromHeight float32) {
 	var moving []*weekBubbles
+	var counting []*weekNumbers
+	var changingHeadings bool
 	for _, stack := range h.bubbles {
+		if stack.numbers.changed() {
+			counting = append(counting, stack.numbers)
+			changingHeadings = changingHeadings || stack.numbers.queueFrom != stack.numbers.queueTo || stack.numbers.removePlan != nil
+		}
 		for _, bubble := range stack.cards {
 			if bubble.reveal != nil {
 				moving = append(moving, stack)
@@ -159,7 +153,8 @@ func (h *weekHead) animateBubbles(grid *fyne.Container, fromHeight float32) {
 	}
 	week := grid.Layout.(*WeekGrid)
 	heightDelta := fromHeight - week.naturalHeight(grid.Objects)
-	if len(moving) == 0 && heightDelta == 0 {
+	resizing := changingHeadings || len(moving) > 0 || heightDelta != 0
+	if !resizing && len(counting) == 0 {
 		return
 	}
 	var motion *fyne.Animation
@@ -168,12 +163,23 @@ func (h *weekHead) animateBubbles(grid *fyne.Container, fromHeight float32) {
 			return
 		}
 		final := progress >= 1
+		for _, numbers := range counting {
+			numbers.step(progress)
+		}
+		if final {
+			h.bubbleMotion = nil
+		}
+		if !resizing {
+			return
+		}
 		for _, stack := range moving {
 			stack.step(progress)
 		}
+		if changingHeadings {
+			week.alignHeadings(h.bubbles)
+		}
 		if final {
 			week.height = 0
-			h.bubbleMotion = nil
 		} else {
 			week.height = week.naturalHeight(grid.Objects) + heightDelta*(1-progress)
 		}

@@ -624,6 +624,11 @@ colours as the Status tab.
 
 <img src="docs/screenshots/09-date-calendar.png" alt="The date field's calendar dropdown, each day filled by how much of the 8h target is logged">
 
+Rebasing or amending a commit after saving it is fine. Git gives the commit a
+new ID but keeps its author time, so the next fetch points the draft (or the
+ignored commit) at the new one instead of listing it again. A cherry-pick, whose
+original is still on its branch, stays listed.
+
 ### Moving a draft to another day
 
 Entries you save without pushing sit under **Saved locally, not pushed yet**,

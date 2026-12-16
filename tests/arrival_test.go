@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -218,6 +219,109 @@ func TestWeekArrivesOnlyWhenItChanges(t *testing.T) {
 	}
 }
 
+func TestSavedCalendarFiguresFollowTheArrivingMeterAndChangesInMinutes(t *testing.T) {
+	ui := weekUI(t)
+	defer fyne.CurrentApp().Quit()
+	withProject(ui, "2026-08")
+	key := shell.StatusCacheKey("2026-08")
+	day := ui.WeekStart
+	setLogged := func(minutes int) {
+		ui.ProjItems[key] = []backend.WorklogItem{{Date: day, Minutes: minutes}}
+		logwork.DrawWeekStrip(ui)
+	}
+	checkScore := func(minutes int) {
+		t.Helper()
+		got := labels(ui.WeekCols[day].Heading)
+		if !contains(got, logwork.DayScoreLine(minutes)) {
+			t.Fatalf("want the displayed score for %d min, got %v", minutes, got)
+		}
+	}
+	driver := collectMotion(t)
+	setLogged(240)
+	meter := ui.Meters["strip/Mon"]
+	arrival := driver.anims[len(driver.anims)-1]
+	if got := arrival.Duration - shell.ArriveDelays(7)[6]; got != 600*time.Millisecond {
+		t.Fatalf("each day's numbers should take 600ms, got %v", got)
+	}
+	arrival.Tick(.12)
+	minutes := int(math.Round(float64(meter.Parts[0].Weight * backend.Target)))
+	if minutes <= 0 || minutes >= 240 {
+		t.Fatalf("expected a partial reading, got %d", minutes)
+	}
+	checkScore(minutes)
+	arrival.Tick(1)
+	checkScore(240)
+
+	// No card or geometry changes. A second refresh should start at the
+	// displayed reading, and the old animation must no longer change it.
+	setLogged(360)
+	growing := driver.anims[len(driver.anims)-1]
+	checkScore(240)
+	growing.Tick(.5)
+	checkScore(300)
+	setLogged(180)
+	shrinking := driver.anims[len(driver.anims)-1]
+	growing.Tick(1)
+	checkScore(300)
+	shrinking.Tick(.5)
+	checkScore(240)
+	shrinking.Tick(1)
+	checkScore(180)
+	// A late callback from the initial week must leave the new figures alone.
+	arrival.Tick(.1)
+	checkScore(180)
+}
+
+func TestSavedSummaryCountsWhenOpenedAndUpdated(t *testing.T) {
+	ui := weekUI(t)
+	defer fyne.CurrentApp().Quit()
+	add := func() {
+		t.Helper()
+		row := backend.Row{"date": ui.WeekStart, "minutes": "30", "remarks": "Draft work"}
+		if _, err := ui.Store.AppendRows([]backend.Row{row, row}); err != nil {
+			t.Fatal(err)
+		}
+		logwork.DrawRecent(ui)
+	}
+	add()
+	var heading *shell.Tappable
+	walk(ui.Win.Content(), func(o fyne.CanvasObject) {
+		if tap, ok := o.(*shell.Tappable); ok && contains(labels(tap.Content), "Saved locally") {
+			heading = tap
+		}
+	})
+	if heading == nil {
+		t.Fatal("missing Saved locally heading")
+	}
+	driver := collectMotion(t)
+	test.Tap(heading)
+	step := func(share float32, want string) {
+		t.Helper()
+		for _, motion := range driver.anims {
+			if motion.Duration == shell.WeekCalendarMotionTime {
+				motion.Tick(share)
+			}
+		}
+		got := labels(ui.RecentBox)
+		if want == "" {
+			if !contains(got, "Drafts hidden by the filter") || contains(got, "waiting to push") {
+				t.Fatalf("expected the hidden message after the countdown, got %v", got)
+			}
+		} else if !contains(got, want+" waiting to push") || !contains(got, want+" on the week below") {
+			t.Fatalf("expected both counts to read %s, got %v", want, got)
+		}
+	}
+	step(.5, "1")
+	step(1, "2")
+	add()
+	step(.5, "3")
+	step(1, "4")
+	ui.ToggleOrg(shell.DraftsKey)
+	step(.5, "2")
+	step(.99, "0")
+	step(1, "")
+}
+
 func TestFilteringSavedCalendarFoldsBubblesAndResizesTheDayFrames(t *testing.T) {
 	ui := weekUI(t)
 	defer fyne.CurrentApp().Quit()
@@ -266,6 +370,14 @@ func TestFilteringSavedCalendarFoldsBubblesAndResizesTheDayFrames(t *testing.T) 
 		t.Fatalf("hiding started at share %v and height %v, want 1 and %v", share, height, start)
 	}
 	closing.Tick(.5)
+	if !contains(labels(column().Heading), logwork.DayScoreLine(60)) || !contains(labels(column().Heading), "+60 min") {
+		t.Fatalf("the projected score should count down with the bubbles: %v", labels(column().Heading))
+	}
+	for _, card := range dragTilesIn(column()) {
+		if !contains(labels(card), "15 min") {
+			t.Fatalf("the minutes on a leaving bubble should count down: %v", labels(card))
+		}
+	}
 	mid := grid().Size().Height
 	midFrame := column().Frame.Size().Height
 	if foldShare() != .5 || mid >= start || midFrame >= startFrame {
@@ -275,6 +387,9 @@ func TestFilteringSavedCalendarFoldsBubblesAndResizesTheDayFrames(t *testing.T) 
 	ui.ToggleOrg(shell.DraftsKey)
 	reversing := latest()
 	closing.Tick(1)
+	if !contains(labels(column().Heading), logwork.DayScoreLine(60)) {
+		t.Fatal("reversing the fold should resume from the displayed minutes")
+	}
 	if share, height := foldShare(), grid().Size().Height; reversing == closing || share != .5 || height != mid {
 		t.Fatalf("unhiding mid-fold started at share %v and height %v, want .5 and %v", share, height, mid)
 	}
@@ -284,7 +399,15 @@ func TestFilteringSavedCalendarFoldsBubblesAndResizesTheDayFrames(t *testing.T) 
 	}
 
 	ui.ToggleOrg(shell.DraftsKey)
-	latest().Tick(1)
+	hide := latest()
+	hide.Tick(.99)
+	if !contains(labels(column().Heading), "+1 min") {
+		t.Fatalf("the last minute was dropped before the bar emptied: %v", labels(column().Heading))
+	}
+	hide.Tick(1)
+	if got := labels(column().Heading); !contains(got, "nothing logged") || contains(got, "+0 min") {
+		t.Fatalf("a finished countdown left a stale reading: %v", got)
+	}
 	end := grid().Size().Height
 	if end >= mid || len(dragTilesIn(column())) != 0 {
 		t.Fatal("the hidden bubbles should be removed and the calendar should settle at its lower height")
@@ -301,6 +424,108 @@ func TestFilteringSavedCalendarFoldsBubblesAndResizesTheDayFrames(t *testing.T) 
 	opening.Tick(1)
 	if grid().Size().Height != start || column().Frame.Size().Height != startFrame {
 		t.Fatal("the calendar and day frames should settle at their original height")
+	}
+}
+
+func TestSavedCalendarSlidesOnlyTheExtraReadings(t *testing.T) {
+	t.Run("inline", func(t *testing.T) { checkSavedCaptionSlide(t, 2800) })
+	t.Run("wrapped", func(t *testing.T) { checkSavedCaptionSlide(t, 1100) })
+}
+
+func checkSavedCaptionSlide(t *testing.T, width float32) {
+	ui := weekUI(t)
+	defer fyne.CurrentApp().Quit()
+	ui.Win.Resize(fyne.NewSize(width, 800))
+	if _, err := ui.Store.AppendRows([]backend.Row{{"date": ui.WeekStart, "minutes": "120", "remarks": "Draft work"}}); err != nil {
+		t.Fatal(err)
+	}
+	logwork.DrawRecent(ui)
+	caption := func() *fyne.Container {
+		head := ui.WeekCols[ui.WeekStart].HeadingContent.(*fyne.Container)
+		return head.Objects[2].(*fyne.Container)
+	}
+	ink := inkOf(t, caption(), "nothing logged")
+	full := caption().Size().Height
+	driver := collectMotion(t)
+	toggle := func() *fyne.Animation {
+		ui.ToggleOrg(shell.DraftsKey)
+		return driver.anims[len(driver.anims)-1]
+	}
+	check := func(share float32) {
+		t.Helper()
+		var fixed, sliding int
+		walk(caption(), func(o fyne.CanvasObject) {
+			text, ok := o.(*canvas.Text)
+			if !ok || !text.Visible() {
+				return
+			}
+			if !sameColor(text.Color, ink) {
+				t.Fatalf("%q changed colour at share %g", text.Text, share)
+			}
+			if text.Text == "nothing logged" {
+				fixed++
+				if text.Position() != (fyne.Position{}) {
+					t.Fatalf("the unchanged label moved to %v", text.Position())
+				}
+			} else if text.Position().Y == -(1-share)*text.Size().Height {
+				sliding++
+			}
+		})
+		if fixed != 1 || sliding != 2 {
+			t.Fatalf("expected one steady label and two sliding readings at share %g, got %d and %d", share, fixed, sliding)
+		}
+	}
+	closing := toggle()
+	closing.Tick(.5)
+	check(.5)
+	mid := caption().Size().Height
+	line := caption().Objects[0].Size().Height
+	if width == 2800 && (mid != line || full != line) {
+		t.Fatalf("inline readings should stay on one line, got %g and %g", mid, full)
+	}
+	if width == 1100 && (mid >= full || mid <= line) {
+		t.Fatalf("wrapped caption should fold with its readings, got %g of %g", mid, full)
+	}
+	opening := toggle()
+	check(.5)
+	opening.Tick(.5)
+	check(.75)
+	opening.Tick(1)
+	if caption().Size().Height != full || !sameColor(inkOf(t, caption(), "nothing logged"), ink) {
+		t.Fatal("reversing the slide should restore the original caption")
+	}
+}
+
+func TestPlannedMinutesStayUntilTheirCountdownEnds(t *testing.T) {
+	ui := weekUI(t)
+	defer fyne.CurrentApp().Quit()
+	day := ui.WeekStart
+	withProject(ui, "2026-08")
+	ui.ProjItems[shell.StatusCacheKey("2026-08")] = []backend.WorklogItem{{Date: day, Minutes: 120}}
+	plan := map[string]int{day: 90}
+	stubPlanned(t, plan)
+	logwork.DrawWeekStrip(ui)
+	driver := collectMotion(t)
+	delete(plan, day)
+	logwork.DrawWeekStrip(ui)
+	head := ui.WeekCols[day].Heading
+	motion := driver.anims[len(driver.anims)-1]
+	if motion.Duration != 600*time.Millisecond {
+		t.Fatalf("planned minutes use %v", motion.Duration)
+	}
+	motion.Tick(.5)
+	got := labels(head)
+	if !contains(got, "45m planned") || !contains(got, "+45 min") ||
+		!contains(got, logwork.DayScoreLine(120)) || !contains(got, logwork.DayScoreLine(165)) {
+		t.Fatalf("missing halfway readings: %v", got)
+	}
+	_, _, _, opacity := inkOf(t, head, "45m planned").RGBA()
+	if opacity == 0 || opacity == 65535 {
+		t.Fatalf("the outgoing plan should be fading, got alpha %d", opacity)
+	}
+	motion.Tick(1)
+	if got := labels(head); contains(got, "planned") || contains(got, "+0 min") || !contains(got, logwork.DayScoreLine(120)) {
+		t.Fatalf("the plan should be gone and the logged score unchanged: %v", got)
 	}
 }
 

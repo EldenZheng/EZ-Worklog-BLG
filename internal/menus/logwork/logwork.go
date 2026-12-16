@@ -296,9 +296,8 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 
 		if !push {
 			mMsg.SetText("Saved as draft — push it from the entry below when you are ready.")
-			notice := draftSavedNotice(ui)
 			resetForm()
-			notice()
+			ui.ShowDraftSavedInfo()
 			return
 		}
 
@@ -412,9 +411,8 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 				pushIndependentRows(ui, rows, mMsg.SetText)
 			} else {
 				mMsg.SetText(fmt.Sprintf("Saved %d worklog drafts.", len(rows)))
-				notice := draftSavedNotice(ui)
 				DrawRecent(ui)
-				notice()
+				ui.ShowDraftSavedInfo()
 			}
 			return
 		}
@@ -653,7 +651,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	weekendSlate.Reflow = weekdaySlate.Reflow
 	pendingReflow = formReflow
 	savedReflow = func(final bool) { reflow(recentCard)(final) }
-	savedHead, savedArea := shell.CollapsibleTitle("Saved locally", savedList, false, nil, savedReflow)
+	savedHead, savedArea := shell.CollapsibleTitle("Saved locally", savedList, false, week.summary.toggle, savedReflow)
 	// Room above and below the title, so it reads as a heading between the
 	// form's panel and its divider rather than squeezed between them.
 	savedHeadRoom := container.New(layout.NewCustomPaddedLayout(gap, gap, 0, 0), savedHead)
@@ -1492,8 +1490,8 @@ func commitTextEditor(ui *shell.UI, remarks, body string) *commitText {
 	remHead := container.NewBorder(nil, nil, nil, refresh,
 		container.NewHBox(widget.NewLabel("Worklog remarks"), remCount))
 	remPane := container.NewBorder(remHead, nil, nil, nil)
-	t.Separate = widget.NewCheck("Separate worklog remarks", nil)
-	separateSlot := container.NewHBox(separateAI)
+	t.Separate = widget.NewCheck("", nil)
+	separateSlot := container.NewStack()
 	descHead := container.NewHBox(descCaption, descCount, separateSlot)
 	descPane := container.NewBorder(descHead, nil, nil, nil)
 	host := newCommitTextPane(descPane, remPane)
@@ -1572,7 +1570,11 @@ func commitTextEditor(ui *shell.UI, remarks, body string) *commitText {
 		}
 		update()
 	}
+	// The gold tick spans the row so the sparkle and words share its hover
+	// and click target. Leave the native check's square clear on the left.
 	separateSlot.Add(shell.GoldTickChoice(t.Separate))
+	separateSlot.Add(container.New(layout.NewCustomPaddedLayout(0, 0, t.Separate.MinSize().Width-theme.InnerPadding(), 0),
+		container.NewHBox(separateAI, widget.NewLabel("Separate worklog remarks"))))
 	descE.OnChanged = func(string) { update() }
 	remE.OnChanged = func(string) { update() }
 	descPane.Add(markdownField(descE, nil))
@@ -1958,7 +1960,7 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 				addWorklogRefs(ui, refresh)
 				return
 			}
-			ui.ShowDraftSavedInfo(nil)
+			ui.ShowDraftSavedInfo()
 			return
 		}
 		if r["issue"] == "" && !createsOwnIssue {
@@ -2265,10 +2267,6 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 			return
 		}
 		row := made[0]
-		var notice func()
-		if !push {
-			notice = draftSavedNotice(ui)
-		}
 		if onLogged != nil {
 			onLogged(picked)
 		}
@@ -2278,7 +2276,7 @@ func GroupEditor(ui *shell.UI, g backend.Group, onLogged func([]backend.Commit),
 			if onFinished != nil {
 				onFinished()
 			}
-			notice()
+			ui.ShowDraftSavedInfo()
 			checkDraftsMerged(ui)
 			return
 		}

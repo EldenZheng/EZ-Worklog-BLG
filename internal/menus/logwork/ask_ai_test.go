@@ -77,7 +77,7 @@ func TestElapsed(t *testing.T) {
 	}
 }
 
-func TestSeparateRemarksSharesTheLeadingAISparkle(t *testing.T) {
+func TestSeparateRemarksSparkleBetweenCheckboxAndLabel(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()
 	w := a.NewWindow("remarks")
@@ -89,12 +89,16 @@ func TestSeparateRemarksSharesTheLeadingAISparkle(t *testing.T) {
 	w.Resize(fyne.NewSize(800, 400))
 
 	var sparkle *widget.Icon
+	var label *widget.Label
 	walk(pane.pane, func(o fyne.CanvasObject) {
 		if icon, ok := o.(*widget.Icon); ok && icon.Resource == shell.AIIcon() {
 			sparkle = icon
 		}
+		if l, ok := o.(*widget.Label); ok && l.Text == "Separate worklog remarks" {
+			label = l
+		}
 	})
-	if sparkle == nil || sparkle.Visible() || !pane.Separate.Visible() {
+	if label == nil || sparkle == nil || sparkle.Visible() || !pane.Separate.Visible() {
 		t.Fatal("expected a split checkbox without a sparkle while AI is off")
 	}
 	ui.Cfg.TitleCLI = "claude"
@@ -103,8 +107,17 @@ func TestSeparateRemarksSharesTheLeadingAISparkle(t *testing.T) {
 		t.Fatal("sparkle should appear on an already visible split checkbox when AI is on")
 	}
 	position := a.Driver().AbsolutePositionForObject
-	if position(sparkle).X+sparkle.Size().Width > position(pane.Separate).X {
-		t.Fatal("the sparkle should sit to the left of the split checkbox")
+	if position(sparkle).X <= position(pane.Separate).X || position(sparkle).X+sparkle.Size().Width > position(label).X {
+		t.Fatal("the sparkle should sit between the checkbox and its label")
+	}
+	pane.Summarize = nil
+	test.TapCanvas(w.Canvas(), position(label).AddXY(10, label.Size().Height/2))
+	if !pane.Split() {
+		t.Fatal("the label should still toggle the split checkbox")
+	}
+	test.TapCanvas(w.Canvas(), position(sparkle).AddXY(sparkle.Size().Width/2, sparkle.Size().Height/2))
+	if pane.Split() {
+		t.Fatal("the sparkle should toggle the same checkbox")
 	}
 	pane.desc.SetText("short remarks")
 	if sparkle.Visible() || pane.Separate.Visible() {

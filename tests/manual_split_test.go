@@ -115,13 +115,24 @@ func TestManualFormSplitsLongRemarks(t *testing.T) {
 	}
 }
 
-// Under the cap a manual entry stays one text, and Bulk Review, which has no
-// remarks box, never picks up what was left in it.
+func TestManualDraftAnimatesWhileTheSaveNoticeIsOpen(t *testing.T) {
+	checkManualDraftMotion(t, true)
+}
+
 func TestManualDraftAnimatesWhenTheSavedCalendarComesIntoView(t *testing.T) {
+	checkManualDraftMotion(t, false)
+}
+
+func checkManualDraftMotion(t *testing.T, visible bool) {
+	t.Helper()
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()
 	ui.IssueInfo = map[string]backend.IssueInfo{"exampleorg/repo#7": {Title: "Known issue"}}
-	ui.Win.Resize(fyne.NewSize(1100, 280))
+	if visible {
+		ui.Win.Resize(fyne.NewSize(2400, 1500))
+	} else {
+		ui.Win.Resize(fyne.NewSize(1100, 280))
+	}
 	tab := ui.Win.Content()
 	manualKindPicker(t, tab).SetSelected("Worklog")
 	entryByPlaceholder(tab, logwork.IssuePlaceholder).SetText("exampleorg/repo#7")
@@ -138,9 +149,6 @@ func TestManualDraftAnimatesWhenTheSavedCalendarComesIntoView(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("the form did not save its draft: %v", err)
 	}
-	if len(dragTilesIn(ui.WeekCols[day])) != 0 || meter.Animation != nil {
-		t.Fatal("the draft and meter should wait while the save notice is open")
-	}
 	var ok *widget.Button
 	walkPopup(ui.Win.Canvas().Overlays().Top(), func(o fyne.CanvasObject) {
 		if b, isButton := o.(*widget.Button); isButton && b.Text == "OK" {
@@ -150,21 +158,22 @@ func TestManualDraftAnimatesWhenTheSavedCalendarComesIntoView(t *testing.T) {
 	if ok == nil {
 		t.Fatal("missing draft saved confirmation")
 	}
-	ok.OnTapped()
-	if len(dragTilesIn(ui.WeekCols[day])) != 0 || meter.Animation != nil {
-		t.Fatal("the draft and meter should wait until the calendar is visible")
-	}
-
-	var page *container.Scroll
-	walk(tab, func(o fyne.CanvasObject) {
-		if scroll, ok := o.(*container.Scroll); ok && page == nil {
-			page = scroll
+	if !visible {
+		ok.OnTapped()
+		if len(dragTilesIn(ui.WeekCols[day])) != 0 || meter.Animation != nil {
+			t.Fatal("the draft and meter should wait until the calendar is visible")
 		}
-	})
-	if page == nil {
-		t.Fatal("missing Log Work scroll")
+		var page *container.Scroll
+		walk(tab, func(o fyne.CanvasObject) {
+			if scroll, ok := o.(*container.Scroll); ok && page == nil {
+				page = scroll
+			}
+		})
+		if page == nil {
+			t.Fatal("missing Log Work scroll")
+		}
+		page.ScrollToBottom()
 	}
-	page.ScrollToBottom()
 	barMotion := meter.Animation
 	if barMotion == nil || barMotion.Duration != 600*time.Millisecond || meter.Parts[0].Weight != 0 {
 		t.Fatal("the bar should begin a 600 ms fill from its previous reading")
@@ -178,27 +187,36 @@ func TestManualDraftAnimatesWhenTheSavedCalendarComesIntoView(t *testing.T) {
 	if bubble == nil || bubble.Share() != 0 {
 		t.Fatal("the newly saved bubble should start folded")
 	}
-	var incoming *fyne.Animation
-	for _, anim := range driver.anims {
-		if anim != barMotion && anim.Duration == 600*time.Millisecond {
-			incoming = anim
+	advance := func(share float32) {
+		for _, anim := range driver.anims {
+			if anim.Duration == shell.WeekCalendarMotionTime {
+				anim.Tick(share)
+			}
 		}
 	}
-	if incoming == nil {
-		t.Fatal("missing 600 ms bubble animation")
-	}
-	barMotion.Tick(.5)
-	incoming.Tick(.5)
+	advance(.5)
 	if bubble.Share() != .5 || meter.Parts[0].Weight <= 0 || meter.Parts[0].Weight >= 30.0/backend.Target {
 		t.Fatal("both the bubble and its meter should be in motion at the midpoint")
 	}
-	barMotion.Tick(1)
-	incoming.Tick(1)
-	if len(dragTilesIn(ui.WeekCols[day])) != 1 || meter.Parts[0].Weight != 30.0/backend.Target {
+	col := ui.WeekCols[day]
+	if !contains(labels(col.Heading), "+15 min") || !contains(labels(bubble), "15 min") || col.Waiting != 30 {
+		t.Fatalf("the heading and bubble should count up without changing the saved minutes: %v", labels(col))
+	}
+	if visible && !contains(labels(col.Heading), logwork.DayScoreLine(15)) {
+		t.Fatalf("percentage and time remaining should match the animated minutes: %v", labels(col.Heading))
+	}
+	advance(1)
+	if visible {
+		ok.OnTapped()
+	}
+	if len(dragTilesIn(ui.WeekCols[day])) != 1 || meter.Parts[0].Weight != 30.0/backend.Target ||
+		!contains(labels(ui.WeekCols[day].Heading), "+30 min") || meter.Animation != nil {
 		t.Fatal("the new draft and its minutes should settle in the calendar")
 	}
 }
 
+// Under the cap a manual entry stays one text, and Bulk Review, which has no
+// remarks box, never picks up what was left in it.
 func TestManualFormWithoutSplitStoresNoBody(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()

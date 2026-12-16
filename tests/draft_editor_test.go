@@ -17,10 +17,12 @@ import (
 func draftSplitCheck(form fyne.CanvasObject) *widget.Check {
 	var check *widget.Check
 	walk(form, func(o fyne.CanvasObject) {
-		if feedback, ok := o.(*widgets.ChoiceFeedback); ok {
-			if c, ok := feedback.Content.(*widget.Check); ok && c.Text == "Separate worklog remarks" {
-				check = c
-			}
+		if pane, ok := o.(*logwork.CommitTextPane); ok {
+			walk(pane.Description, func(child fyne.CanvasObject) {
+				if feedback, ok := child.(*widgets.ChoiceFeedback); ok {
+					check, _ = feedback.Content.(*widget.Check)
+				}
+			})
 		}
 	})
 	return check

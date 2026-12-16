@@ -320,19 +320,11 @@ func Relayout(column *fyne.Container) {
 	}
 }
 
-func (ui *UI) ShowDraftSavedInfo(onClosed func()) {
-	if ui.Win == nil {
-		if onClosed != nil {
-			onClosed()
-		}
-		return
+func (ui *UI) ShowDraftSavedInfo() {
+	if ui.Win != nil {
+		ShowInformation("Draft saved locally",
+			"This worklog is saved on this computer and has not been pushed to GitHub yet.", ui.Win)
 	}
-	d := dialog.NewInformation("Draft saved locally",
-		"This worklog is saved on this computer and has not been pushed to GitHub yet.", ui.Win)
-	if onClosed != nil {
-		d.SetOnClosed(onClosed)
-	}
-	ShowStockDialog(d, ui.Win, "OK")
 }
 
 // OrgShown reports whether an organisation's work belongs in the current view.

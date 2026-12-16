@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -275,7 +276,8 @@ func (r Row) Minutes() int {
 
 // Store owns the on-disk files and guards them with a mutex.
 type Store struct {
-	activity sync.Map // repository name to branchActivity, in memory only
+	activity sync.Map                    // repository name to branchActivity, in memory only
+	clones   atomic.Pointer[[]repoClone] // see lastClones, in memory only
 	imageMu  sync.Mutex
 	Dir      string
 	config   string
@@ -835,6 +837,10 @@ func (s *Store) LoggedShas() (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loggedShas(rows), nil
+}
+
+func loggedShas(rows []Row) map[string]bool {
 	set := map[string]bool{}
 	for _, r := range rows {
 		// The sha alone: this is matched against the shas coming back from
@@ -845,5 +851,5 @@ func (s *Store) LoggedShas() (map[string]bool, error) {
 			}
 		}
 	}
-	return set, nil
+	return set
 }

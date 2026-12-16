@@ -45,6 +45,21 @@ func TestMissingMeetingRecordingUsesMaroonBadgeAndAllowsBlankLink(t *testing.T) 
 	}
 }
 
+func TestSavedMeetingBubblesOmitIssueReferences(t *testing.T) {
+	ui := editorUI(t)
+	defer fyne.CurrentApp().Quit()
+	for _, issue := range []string{"", "exampleorg/meetings#42"} {
+		r := backend.Row{"type": backend.KindMeeting, "meeting_title": "Planning", "date": shell.Today(), "minutes": "30", "issue": issue}
+		for _, card := range []fyne.CanvasObject{logwork.RowTile(ui, r, nil), logwork.DayRowCard(ui, r, nil)} {
+			got := labels(card)
+			if !contains(got, "Planning") || !contains(got, "Missing Meeting Recording") ||
+				contains(got, "no issue ref") || contains(got, "meeting —") || contains(got, "meetings#42") {
+				t.Fatalf("unexpected meeting bubble: %v", got)
+			}
+		}
+	}
+}
+
 func TestMeetingRecordingSitsBelowRemarksAndWarnsOnlyOnSavedBubble(t *testing.T) {
 	ui := editorUI(t)
 	defer fyne.CurrentApp().Quit()
