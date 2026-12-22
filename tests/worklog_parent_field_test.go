@@ -39,7 +39,7 @@ func TestMeetingFormNamesItsParent(t *testing.T) {
 	if title.Text != "Sprint planning \u2022 week 2" {
 		t.Fatalf("pasted title kept what does not show: %q", title.Text)
 	}
-	note := labelStarting(form, "New parent Task: ")
+	note := labelStarting(form, "New parent: ")
 	if !strings.Contains(note, "Meeting: ") || !strings.Contains(note, "Sprint planning") {
 		t.Fatalf("the line under the field should name the new Task, got %q", note)
 	}
@@ -81,7 +81,7 @@ func TestMeetingFormNamesItsParent(t *testing.T) {
 		t.Fatal("the editor should reopen with the parent named")
 	}
 	again.SetText("")
-	if labelStarting(editor, "New parent Task: ") == "" {
+	if labelStarting(editor, "New parent: ") == "" {
 		t.Fatal("cleared, the editor should say the Task a push makes")
 	}
 	tapButton(t, editor, "Save")

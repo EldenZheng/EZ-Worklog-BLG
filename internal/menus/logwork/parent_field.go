@@ -13,7 +13,7 @@ import (
 )
 
 // parentField is the issue a meeting's or bulk review's Worklog goes under:
-// one the user names, or none for a Task of its own. The line below says which,
+// one the user names, or none for a parent of its own. The line below says which,
 // with the title a new Task would get.
 type parentField struct {
 	ui    *shell.UI
@@ -57,7 +57,7 @@ func (f *parentField) refresh() {
 	case r["date"] != "" && !backend.SOPApplies(r["date"]):
 		say = "No parent is added for this date."
 	default:
-		say = "New parent Task: " + backend.WorklogParentTitle(f.ui.Cfg, r)
+		say = "New parent: " + backend.WorklogParentTitle(f.ui.Cfg, r)
 	}
 	if say != f.note.Text {
 		f.note.SetText(say)

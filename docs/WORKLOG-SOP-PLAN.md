@@ -24,7 +24,9 @@ share that budget so they do not each launch another set of Git processes.
 - Each piece of work is filed as a **Worklog sub-issue** under the issue it
   belongs to. Independent can create the parent task and file related Worklogs
   under it in one batch. A Meeting or Bulk Review creates its own Worklog, then
-  a parent Task for it (`worklog_parent.go`); a parent set on GitHub is kept.
+  a parent for it (`worklog_parent.go`): a Task for a bulk review, and for a
+  meeting one typed Meeting / Training, labelled meeting and on the Worklog's
+  board. A parent set on GitHub is kept.
 - Minutes go in the issue field **Worklog Reported(mins)**.
 - Up to **15 hours / 900 minutes** may be logged per day. Full logged minutes
   remain visible; payable time is capped at **480 minutes / 8 hours per day**,

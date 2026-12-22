@@ -9,7 +9,8 @@ import (
 
 // A meeting or a bulk review creates its own Worklog issue. The SOP counts a
 // Worklog only as a sub-issue of the issue worked on, so each is filed under a
-// parent Task of its own, the way an Independent batch is.
+// parent of its own, the way an Independent batch is: a Task for a review, the
+// meeting itself for a meeting.
 
 // issueTitleCap is the longest issue title GitHub accepts.
 const issueTitleCap = 256
@@ -117,8 +118,13 @@ func AddWorklogParent(cfg Config, r Row, res PushResult) PushResult {
 	return res
 }
 
+// The Worklog's boards are read too: a meeting's parent joins it there.
 const worklogParentQuery = `query($owner:String!,$repo:String!,$num:Int!){
- repository(owner:$owner,name:$repo){issue(number:$num){id parent{url title body}}}
+ repository(owner:$owner,name:$repo){issue(number:$num){id parent{url title body}
+  projectItems(first:20){nodes{id project{id number title
+   fields(first:60){nodes{
+    ... on ProjectV2FieldCommon{id name dataType}
+    ... on ProjectV2SingleSelectField{options{id name}}}}}}}}}
 }`
 
 // ensureWorklogParent returns the link of the parent r's Worklog is under, and
@@ -143,8 +149,9 @@ func ensureWorklogParent(cfg Config, r Row) (parentURL, note string, err error) 
 		Data struct {
 			Repository struct {
 				Issue *struct {
-					ID     string
-					Parent *struct{ URL, Title, Body string }
+					ID           string
+					Parent       *struct{ URL, Title, Body string }
+					ProjectItems struct{ Nodes []projectItem }
 				}
 			}
 		}
@@ -199,7 +206,7 @@ func ensureWorklogParent(cfg Config, r Row) (parentURL, note string, err error) 
 		return "", "", err
 	}
 	if parent == nil {
-		url, ref, typeErr := createTypedIssue(owner+"/"+repo, title, worklogParentBody(r), "Task")
+		url, ref, typeErr := createTypedIssue(owner+"/"+repo, title, worklogParentBody(r), worklogParentType(owner, r), worklogParentLabels(owner, repo, r)...)
 		if ref == "" {
 			return "", "", typeErr
 		}
@@ -215,13 +222,87 @@ func ensureWorklogParent(cfg Config, r Row) (parentURL, note string, err error) 
 	if err := attach(parent.ID); err != nil {
 		return "", "", err
 	}
-	note = "Filed under the parent Task " + parent.URL + "." + note
-	// The meeting or review is over by the time it is logged, so its Task is
+	note = "Filed under its parent " + parent.URL + "." + note
+	// The meeting or review is over by the time it is logged, so its parent is
 	// closed as the Worklog is. One left open is untidy, not a failed push.
 	if !strings.EqualFold(parent.State, "closed") {
 		if _, err := Gh([]string{"issue", "close", parent.URL, "--reason", "completed"}); err != nil {
 			note += " It could not be closed: " + err.Error()
 		}
 	}
+	if r["type"] == KindMeeting {
+		note += putParentOnBoard(issue.ProjectItems.Nodes, parent.ID)
+	}
 	return parent.URL, note, nil
+}
+
+// A meeting's parent is the meeting as it would be filed by hand: typed
+// Meeting / Training and labelled meeting, where the organisation and the
+// repository have them, and on the Worklog's board.
+const (
+	meetingParentType  = "Meeting / Training"
+	meetingParentLabel = "meeting"
+)
+
+// worklogParentType is the issue type a new parent gets: the meeting type for
+// a meeting, where the organisation has it, and otherwise Task.
+func worklogParentType(owner string, r Row) string {
+	if r["type"] == KindMeeting {
+		if _, err := issueTypeID(owner, meetingParentType); err == nil {
+			return meetingParentType
+		}
+	}
+	return "Task"
+}
+
+// worklogParentLabels are the labels a new parent gets, of those its
+// repository has. A label GitHub does not know would stop the issue being
+// created.
+func worklogParentLabels(owner, repo string, r Row) []string {
+	if r["type"] != KindMeeting {
+		return nil
+	}
+	out, err := Gh([]string{"api", "graphql", "-f",
+		"query=query($owner:String!,$repo:String!,$label:String!){repository(owner:$owner,name:$repo){label(name:$label){name}}}",
+		"-f", "owner=" + owner, "-f", "repo=" + repo, "-f", "label=" + meetingParentLabel})
+	if err != nil {
+		return nil
+	}
+	var resp struct {
+		Data struct {
+			Repository struct{ Label *struct{ Name string } }
+		}
+	}
+	if json.Unmarshal([]byte(out), &resp) != nil || resp.Data.Repository.Label == nil || resp.Data.Repository.Label.Name == "" {
+		return nil
+	}
+	return []string{resp.Data.Repository.Label.Name}
+}
+
+// putParentOnBoard adds a parent to the board its Worklog is on, as Done, and
+// says what could not be done. One left off the board is untidy, not a failed
+// push.
+func putParentOnBoard(boards []projectItem, parentID string) string {
+	board := pickProject(boards)
+	if board == nil {
+		return ""
+	}
+	out, err := Gh([]string{"api", "graphql", "-f",
+		"query=mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
+		"-F", "p=" + board.Project.ID, "-F", "c=" + parentID})
+	if err != nil {
+		return " It could not be added to " + board.Project.Title + ": " + err.Error()
+	}
+	var resp struct {
+		Data struct {
+			Add struct{ Item struct{ ID string } } `json:"addProjectV2ItemById"`
+		}
+	}
+	if json.Unmarshal([]byte(out), &resp) != nil || resp.Data.Add.Item.ID == "" {
+		return " It could not be added to " + board.Project.Title + "."
+	}
+	if _, err := SetStatusDone(board.Project.ID, resp.Data.Add.Item.ID, board.Project.Fields.Nodes); err != nil {
+		return " It could not be marked Done on " + board.Project.Title + ": " + err.Error()
+	}
+	return ""
 }

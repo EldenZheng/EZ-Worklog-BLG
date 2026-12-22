@@ -23,7 +23,9 @@ func parentTestRow(org, kind string) Row {
 }
 
 // parentGitHub stands in for GitHub: a Worklog #1 whose parent and whose
-// author's earlier issues are given as JSON. It returns the writes made.
+// author's earlier issues are given as JSON. It returns the writes made. The
+// organisation has a meeting type and label unless its name says "plain", and
+// the Worklog is on a board when its name says "board".
 func parentGitHub(t *testing.T, org, parent, earlier string, fail string) *[]string {
 	t.Helper()
 	old := Gh
@@ -40,7 +42,16 @@ func parentGitHub(t *testing.T, org, parent, earlier string, fail string) *[]str
 		}
 		switch {
 		case strings.Contains(q, "parent{url title body}"):
-			return `{"data":{"repository":{"issue":{"id":"worklog","parent":` + parent + `}}}}`, nil
+			boards := `[]`
+			if strings.Contains(org, "board") {
+				boards = `[{"id":"worklog-item","project":{"id":"board","title":"Operations","fields":{"nodes":[{"id":"status","name":"Status","options":[{"id":"done","name":"Done"}]}]}}}]`
+			}
+			return `{"data":{"repository":{"issue":{"id":"worklog","parent":` + parent + `,"projectItems":{"nodes":` + boards + `}}}}}`, nil
+		case strings.Contains(q, "label(name:$label)"):
+			if strings.Contains(org, "plain") {
+				return `{"data":{"repository":{"label":null}}}`, nil
+			}
+			return `{"data":{"repository":{"label":{"name":"meeting"}}}}`, nil
 		case strings.HasPrefix(q, "api user"):
 			return "alex", nil
 		case strings.Contains(q, "filterBy:{createdBy:"):
@@ -49,12 +60,29 @@ func parentGitHub(t *testing.T, org, parent, earlier string, fail string) *[]str
 			if !strings.Contains(q, entryMarker("parent-abc123")) {
 				t.Fatal("the parent has no retry marker")
 			}
-			_, err := write("create: " + args[slices.Index(args, "--title")+1])
+			name := "create: " + args[slices.Index(args, "--title")+1]
+			if i := slices.Index(args, "--label"); i >= 0 {
+				name += " [" + args[i+1] + "]"
+			}
+			_, err := write(name)
 			return "https://github.com/" + org + "/repo/issues/2", err
 		case strings.HasPrefix(q, "issue view "):
 			return `{"id":"task"}`, nil
 		case strings.Contains(q, "issueTypes(first:"):
-			return `{"data":{"organization":{"issueTypes":{"nodes":[{"id":"task-type","name":"Task"}]}}}}`, nil
+			meeting := `,{"id":"meeting-type","name":"Meeting / Training"}`
+			if strings.Contains(org, "plain") {
+				meeting = ""
+			}
+			return `{"data":{"organization":{"issueTypes":{"nodes":[{"id":"task-type","name":"Task"}` + meeting + `]}}}}`, nil
+		case strings.Contains(q, "addProjectV2ItemById"):
+			if _, err := write("board: " + pushFieldArg(args, "p") + " < " + pushFieldArg(args, "c")); err != nil {
+				return "", err
+			}
+			return `{"data":{"addProjectV2ItemById":{"item":{"id":"parent-item"}}}}`, nil
+		case strings.HasPrefix(q, "project item-edit "):
+			return write("status: " + pushFieldArg(args, "--id") + " " + pushFieldArg(args, "--single-select-option-id"))
+		case strings.Contains(q, "fieldValueByName"):
+			return `{"data":{"node":{"fieldValueByName":{"name":"Done"}}}}`, nil
 		case strings.Contains(q, "updateIssueIssueType"):
 			return write("type: " + pushFieldArg(args, "t"))
 		case strings.Contains(q, "addSubIssue"):
@@ -80,7 +108,7 @@ func TestStandaloneWorklogsAreFiledUnderAParentTask(t *testing.T) {
 		want                        []string
 	}{
 		{"meeting", KindMeeting, "null", "", nil,
-			[]string{"create: Alex: Meeting: 2026-12-16 - ERP Phase 2", "type: task-type", attach, closed}},
+			[]string{"create: Alex: Meeting: 2026-12-16 - ERP Phase 2 [meeting]", "type: meeting-type", attach, closed}},
 		{"bulk review", KindBulkReview, "null", "", nil, []string{"create: " + reviews, "type: task-type", attach, closed}},
 		{"typed parent title", KindBulkReview, "null", "", Row{"parent_title": "Mobile layouts"},
 			[]string{"create: Alex: 2026-12-16 Code Reviews: Mobile layouts", "type: task-type", attach, closed}},
@@ -110,6 +138,32 @@ func TestStandaloneWorklogsAreFiledUnderAParentTask(t *testing.T) {
 				t.Fatalf("problems %v, writes %q; want %q", res.Problems, *writes, c.want)
 			}
 		})
+	}
+}
+
+// A meeting's parent is filed as the meeting: its type and label where the
+// organisation has them, and on the Worklog's board as Done. A review's parent
+// stays a plain Task.
+func TestAMeetingParentIsFiledAsTheMeeting(t *testing.T) {
+	const create, attach, closed = "create: Alex: Meeting: 2026-12-16 - ERP Phase 2", "attach: task > worklog", "close: 2"
+	for _, c := range []struct {
+		org, kind string
+		want      []string
+	}{
+		{"parent-board-tests", KindMeeting, []string{create + " [meeting]", "type: meeting-type", attach, closed, "board: board < task", "status: parent-item done"}},
+		{"parent-plain-tests", KindMeeting, []string{create, "type: task-type", attach, closed}},
+		{"parent-review-board-tests", KindBulkReview, []string{"create: Alex: 2026-12-16 Code Reviews: asset-register, akaun-platform-applet-store", "type: task-type", attach, closed}},
+	} {
+		writes := parentGitHub(t, c.org, "null", "", "")
+		if res := AddWorklogParent(Config{}, parentTestRow(c.org, c.kind), PushResult{}); !res.Complete() || !slices.Equal(*writes, c.want) {
+			t.Fatalf("%s: problems %v, writes %q; want %q", c.org, res.Problems, *writes, c.want)
+		}
+	}
+	// One that cannot join the board is still filed.
+	writes := parentGitHub(t, "parent-board-fail-tests", "null", "", "board: board < task")
+	res := AddWorklogParent(Config{}, parentTestRow("parent-board-fail-tests", KindMeeting), PushResult{})
+	if !res.Complete() || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "could not be added to Operations") || !slices.Contains(*writes, attach) {
+		t.Fatalf("result = %+v, writes %q", res, *writes)
 	}
 }
 
@@ -150,7 +204,7 @@ func TestOnlySOPStandaloneWorklogsGetAParent(t *testing.T) {
 }
 
 func TestAFailedParentKeepsTheEntryRetryable(t *testing.T) {
-	for i, fail := range []string{"create: Alex: Meeting: 2026-12-16 - ERP Phase 2", "attach: task > worklog"} {
+	for i, fail := range []string{"create: Alex: Meeting: 2026-12-16 - ERP Phase 2 [meeting]", "attach: task > worklog"} {
 		org := fmt.Sprintf("parent-fail-tests-%d", i)
 		parentGitHub(t, org, "null", "", fail)
 		if res := AddWorklogParent(Config{}, parentTestRow(org, KindMeeting), PushResult{}); res.Complete() {

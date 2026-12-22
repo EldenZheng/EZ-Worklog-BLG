@@ -691,10 +691,14 @@ Zoom) or opens its calendar event or notes is called out under the field and
 counts as missing.
 
 **Parent issue (optional)**, on Meeting and Bulk Code Review, is the issue the
-Worklog goes under. Leave it blank and the push makes the parent Task the SOP asks
+Worklog goes under. Leave it blank and the push makes the parent the SOP asks
 for, named as the line under the field says (for a meeting,
-`<you>: Meeting: <date> - <title>`). Paste an issue link to file it there instead;
-a Worklog already pushed moves to it on the next push. After a push, the saved
+`<you>: Meeting: <date> - <title>`). Each entry gets its own: a meeting logged
+later makes another and leaves this one alone. A meeting's parent is typed
+**Meeting / Training**, labelled `meeting` and put on the Worklog's board as Done,
+where the organisation, repository and board have them; a bulk review's is a
+Task. Paste an issue link to file the Worklog there instead; that issue is not
+changed, and a Worklog already pushed moves to it on the next push. After a push, the saved
 card links the parent as **Parent #123**. The optional recording field sits below
 the worklog remarks. Older daily meeting entries
 keep their original issue when edited or re-pushed. The local Sprint Calendar

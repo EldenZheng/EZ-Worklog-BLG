@@ -274,12 +274,13 @@ func findDailyReviewIssue(cfg Config, repo, date string) (string, error) {
 	return "", nil
 }
 
-// createTypedIssue opens an issue, assigns it to you and gives it an issue type.
+// createTypedIssue opens an issue with the labels given, assigns it to you and
+// gives it an issue type.
 //
 // The type goes through GraphQL because `gh issue create` has no --type, and it
 // is applied after the fact: a type that cannot be set is worth a note, not a
 // lost issue, since the issue itself is the thing that could not be undone.
-func createTypedIssue(repo, title, body, issueType string) (string, string, error) {
+func createTypedIssue(repo, title, body, issueType string, labels ...string) (string, string, error) {
 	owner, _, ok := strings.Cut(repo, "/")
 	if !ok {
 		return "", "", GhErr("Repo should look like owner/repo, got %q.", repo)
@@ -288,6 +289,9 @@ func createTypedIssue(repo, title, body, issueType string) (string, string, erro
 	// An empty --body is still a body; leaving the flag off entirely would make
 	// gh open an editor, which in this process means hanging forever.
 	args = append(args, "--body", body)
+	for _, label := range labels {
+		args = append(args, "--label", label)
+	}
 	out, err := Gh(args)
 	if err != nil {
 		return "", "", err
