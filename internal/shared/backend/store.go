@@ -82,6 +82,10 @@ const (
 // parent_repo and parent_title are only filled for an "independent" entry: the
 // repository and base title for the issue created on the first push.
 //
+// parent_issue is the issue (owner/repo#123) the user picked for a meeting's or
+// bulk review's Worklog to go under; parent_ref is the one the last push left
+// it under, picked or created.
+//
 // issue_body is the Worklog's description when it was split off from the
 // worklog remarks. Empty means the two are one text, which is every row
 // written before the split existed and every row that never outgrew remarkCap.
@@ -90,7 +94,7 @@ var FieldOrder = []string{
 	"owner", "remarks", "mode", "issue_url", "item_id", "pushed_at", "logged_at",
 	"parent_repo", "parent_title", "issue_body", "issue_title", "meeting_title", "meeting_recording", "display_title",
 	"legacy", "ref_state", "ref_note", "merged_refs", "commit_date", "worklog_title", "commit_time",
-	"independent_ad_hoc", "independent_batch", "independent_number",
+	"independent_ad_hoc", "independent_batch", "independent_number", "parent_issue", "parent_ref",
 }
 
 // FillCommitTimes writes commit_time, the author time of an entry's earliest
@@ -237,6 +241,31 @@ type Config struct {
 	// The team epics last used to save support slates.
 	WeekendSlateEpic string `json:"weekend_slate_epic,omitempty"`
 	WeekdaySlateEpic string `json:"weekday_slate_epic,omitempty"`
+	// The EZ Chats menu's agents run every command without asking and can be
+	// reached by remote control. Both are saved as "off" switches, so they are
+	// on until the user turns them off.
+	AgentLimited   bool `json:"agent_limited,omitempty"`
+	AgentRemoteOff bool `json:"agent_remote_off,omitempty"`
+	// AgentsAtOnce is how many chats work at the same time; zero means
+	// DefaultAgentsAtOnce.
+	AgentsAtOnce int `json:"agents_at_once,omitempty"`
+	// PromptTemplates and SavedPaths are the buttons over a chat's message
+	// box. Null templates means the defaults; an empty list means none.
+	PromptTemplates []PromptTemplate `json:"prompt_templates"`
+	SavedPaths      []SavedPath      `json:"saved_paths,omitempty"`
+	// AgentCommands are other agents, opened in a terminal.
+	AgentCommands []AgentCommand `json:"agent_commands,omitempty"`
+	// EnhancementOff takes EZ Worklog Enhancement off the bar.
+	EnhancementOff bool `json:"enhancement_off,omitempty"`
+	// HiddenMenus are the other menus taken off the bar, by name; StartMenu is
+	// the one the app opens on, blank for Log Work.
+	HiddenMenus []string `json:"hidden_menus,omitempty"`
+	StartMenu   string   `json:"start_menu,omitempty"`
+	// ChatFont is the font the chats' messages are set in (ChatFonts), ""
+	// for the first installed, ChatFontApp for the app's own.
+	ChatFont string `json:"chat_font,omitempty"`
+	// ChatFiguresOff hides the limits and figures beside a chat.
+	ChatFiguresOff bool `json:"chat_figures_off,omitempty"`
 }
 
 // MaxReportMonths is the longest page Settings takes for the finished report.

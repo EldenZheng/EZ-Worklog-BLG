@@ -25,6 +25,8 @@ package shell
 //	AIButton              gold, AI sparkle        asking the AI in Settings: Suggest,
 //	                      before the label          Refresh remarks, Draft email, Ask
 //	                                                again; AIIcon on menu rows and ticks
+//	ChatIcon              gold speech bubble      opening or starting the chat about an
+//	                      (UI.ChatIcon)             issue, on any card of one
 //	QuietButton           no fill                 icon buttons and Back
 //
 // Pick by what happens when it is pressed, not by how important it looks: a

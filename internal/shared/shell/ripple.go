@@ -31,6 +31,12 @@ const (
 	steadyFrame = time.Second / 60
 )
 
+// Steady is an animation over d, eased out, that a heavy redraw holds up
+// rather than cuts short.
+func Steady(d time.Duration, step func(p float32)) *fyne.Animation {
+	return steadyAnimation(d, easeOutQuart, step)
+}
+
 // steadyAnimation runs step from 0 to 1 over d of frames drawn (see above),
 // with ease applied. It gives up waiting after four times d.
 func steadyAnimation(d time.Duration, ease fyne.AnimationCurve, step func(p float32)) *fyne.Animation {

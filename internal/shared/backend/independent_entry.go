@@ -21,11 +21,7 @@ func IndependentIssueTitle(cfg Config, r Row) string {
 }
 
 func IndependentParentTitle(cfg Config, date, title string) string {
-	base := fmt.Sprintf("%s Ad Hoc: %s", date, strings.TrimSpace(title))
-	if name := DisplayName(cfg); name != "" {
-		return name + ": " + base
-	}
-	return base
+	return parentTaskTitle(cfg, date+" Ad Hoc: "+strings.TrimSpace(title))
 }
 
 func IndependentWorklogTitle(cfg Config, r Row) string {

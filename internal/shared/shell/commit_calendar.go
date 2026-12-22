@@ -150,7 +150,7 @@ func (ui *UI) commitIssueBubble(issue string, commits []backend.Commit,
 	// A long owner/repo#number must not set the column's width: one wide
 	// reference would push the whole week past the edge of the window.
 	ref := truncateText(issueHyperlinkWithLabel(issue, issueLabel(issue)))
-	head := container.NewVBox(titleLabel, ref)
+	head := container.NewVBox(titleLabel, ui.WithChatIcon(ref, title, issue))
 
 	rows := []fyne.CanvasObject{head}
 	for _, c := range commits {

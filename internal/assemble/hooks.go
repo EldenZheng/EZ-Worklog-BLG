@@ -9,6 +9,7 @@ import (
 	"worklog/internal/menus/notifications"
 	"worklog/internal/menus/projects"
 	"worklog/internal/menus/report"
+	"worklog/internal/menus/sessions"
 	"worklog/internal/menus/sprintcalendar"
 	"worklog/internal/menus/status"
 	"worklog/internal/shared/shell"
@@ -53,6 +54,11 @@ func WireHooks() {
 	shell.Hooks.PlannedMinutes = sprintcalendar.PlannedMinutes
 	shell.Hooks.PlannedLines = sprintcalendar.PlannedLines
 	shell.Hooks.RenderPending = logwork.RenderPending
+	shell.Hooks.FillWorklog = logwork.FillWorklog
+	shell.Hooks.StartSession = sessions.StartForIssue
+	shell.Hooks.OpenChat = sessions.OpenForIssue
+	shell.Hooks.HasChat = sessions.HasChat
+	shell.Hooks.AgentSettingsChanged = sessions.SettingsChanged
 	shell.Hooks.SetSupport = sprintcalendar.SetSupport
 	shell.Hooks.SupportOn = sprintcalendar.SupportOn
 	shell.Hooks.WeekBoardsPanel = logwork.WeekBoardsPanel

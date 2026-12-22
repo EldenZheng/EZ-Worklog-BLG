@@ -495,7 +495,7 @@ func pendingIssuesPanel(ui *shell.UI, arrive *shell.Arrival) fyne.CanvasObject {
 	for _, p := range pend {
 		commits += p.Commits
 		mins += p.Minutes
-		card := shell.IssueSummaryCardForRows(ui.Cfg, p.Issue, p.Title, PendingAmount(p), p.Rows, false, func() {
+		card := ui.IssueSummaryCard(p.Issue, p.Title, PendingAmount(p), p.Rows, false, func() {
 			shell.Hooks.OpenPendingIssue(ui, p.Rows, p.Groups)
 		})
 		cards = append(cards, card)

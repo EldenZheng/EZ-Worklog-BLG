@@ -84,11 +84,13 @@ func TestWorklogTitlesByKind(t *testing.T) {
 		t.Errorf("bulk = %q", got)
 	}
 	for title, want := range map[string]bool{
-		"Elden - Bulk (6) Code Reviews: 2026-11-23":  true,
-		"elden - bulk (12) code reviews: 2026-11-23": true,
-		"Elden Code Review: 2026-11-23":              true,
-		"Elden - Bulk (6) Code Reviews: 2026-11-22":  false,
-		"Alex - Bulk (6) Code Reviews: 2026-11-23":   false,
+		"Elden - Bulk (6) Code Reviews: 2026-11-23":                 true,
+		"Elden - Bulk (6) Code Reviews: 2026-11-23 - RMA fix, i18n": true,
+		"Elden - Bulk (6) Code Reviews: 2026-11-22 - 2026-11-23":    false,
+		"elden - bulk (12) code reviews: 2026-11-23":                true,
+		"Elden Code Review: 2026-11-23":                             true,
+		"Elden - Bulk (6) Code Reviews: 2026-11-22":                 false,
+		"Alex - Bulk (6) Code Reviews: 2026-11-23":                  false,
 	} {
 		if got := isDailyReviewTitle(cfg, "2026-11-23", title); got != want {
 			t.Errorf("isDailyReviewTitle(%q) = %v", title, got)

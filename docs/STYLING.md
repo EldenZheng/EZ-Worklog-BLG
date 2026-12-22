@@ -31,6 +31,14 @@ References:
   floating heading second.
 - [Floating header and content inset](../internal/shared/shell/floating_header.go):
   `FloatingHeaderLayout` and `ColumnInset.Top` / `Bottom`.
+- [EZ Chats](../internal/menus/sessions/chat.go): `chatLayout` floats a
+  capsule at both ends of one scroll, with its own click-absorbing `capsule`.
+  Its messages sit in a `selection`, which selects text across them; a label
+  inside must not be `Selectable`, nor a block scroll sideways, or it takes the
+  drag for itself. The page is two rounded rectangles, the list and the chat.
+  What belongs to the chat (its [figures](../internal/menus/sessions/figures.go))
+  stands inside the second one behind a thin line, not in a third rectangle, and
+  is left out when it would squeeze the chat.
 - [Settings footer](../internal/menus/settings/sidebar.go): the matching layout
   for the Updates bubble at the bottom of the storage scroll.
 
@@ -65,11 +73,41 @@ Choose buttons by their action. All roles live in
 | Delete, clear or discard | `DestructiveButton`; `RemovalButtons` for a pair |
 | Local save, cancel, close, fetch or refresh | Plain gold button |
 | Ask the AI (Suggest, Refresh remarks, Draft email) | `AIButton`; `AIIcon` on menu rows and ticks; `AILabeledHint` on the AI setting |
+| Open or start the chat about an issue | `ui.ChatIcon`, or `ui.WithChatIcon` for a line with it at the right |
 | Icon-only action or Back | `QuietButton` |
 
 Use `DialogButtons` with the way out first and action last. Do not assign
 importance colours inside a menu or use stock Fyne confirmation dialogs.
 Keep storage refresh's glyph gold even though its button has no fill.
+
+Every card of an issue carries the chat icon where its other small marks are. A
+card in a popup sets `ChatIcon.Leaving` to close the popup first. A card too low
+for it (a calendar block of 30 minutes or less) goes without.
+
+EZ Chats stands in the middle of the top bar, with EZ Worklog Enhancement beside
+it where the app has its source. It is the only tab with an outline when not
+selected: a soft gold, so it stands out without looking selected. On a narrow
+window they move beside their neighbours.
+
+Lines in both chat menus are Kanban's neutral grey (`ColorNameInputBorder`), not
+the theme's muted gold: the list has a line under every row and heading, and gold
+ones took over the page. Use `divider()` there, and `shell.EdgedTagText` for a
+capsule with coloured words and a grey edge. Headings and icons stay gold.
+
+Everything that moves in the chat menus takes 600 ms (`motionTime` in
+`sessions`). The picked chat turns gold the way Kanban's side list does, the gold
+spreading from the click and the words darkening under it: build such a list's
+rows with `shell.PickRows`, which keeps each row's motion by its key across
+redraws, over `shell.PickTime`. Another chat slides in over the one before
+(`shell.Morph` with `Steady`), its messages fade up from behind a `shell.Cover`,
+and a new message fades in (`shell.FadeIn`) while the thread glides to its end
+(`shell.Steady`). The figures column fades out and in rather than vanishing.
+Close and rebuild slides out beside EZ Worklog Enhancement through
+`ui.Tabs.SetBeside`, a `shell.BusyButton` (`shell.NewBusyConfirmButton`) that
+says Rebuilding… while it works; `ShowTab` folds a hidden menu's tab away.
+
+A bar of something that runs out is gold, the warning colour from 75% and the
+error colour from 90%.
 
 Organisation colours identify organisations. Storage categories have their own
 stable, distinct palette: do not cycle the organisation palette across a longer
@@ -202,6 +240,33 @@ Escape and clicking the field again dismiss it with the usual closing motion.
   grip shows a ghost and a gold line where the card will land, under a
   `shell.GrabCover` that keeps the grab hand. An arrow that cannot move the
   card is dimmed and takes no hover.
+- Keep the frames of a slide or fold free of heavy work. Inside a page that
+  moves, update with `shell.Reflow` (layout only, well under a millisecond)
+  rather than `Refresh`, which re-lays and repaints the whole subtree (about
+  20 ms for a long chat, a dropped frame each time). Work that rebuilds a view
+  (a chat's transcript coming in as EZ Chats slides to it) waits for the
+  motion to end: `whenStill` in `sessions` queues it until the slide's final
+  frame.
+- Text that grows while it is shown (an agent's streamed answer) is followed by
+  easing towards the end each frame (`glide` in `sessions`), never by jumping
+  to it, and stops following when the user scrolls up.
+- A menu taken off the bar (Settings > Menus) folds away sideways with
+  `shell.Fold` (`holdTab`), and folds back out while it is open from elsewhere.
+  Tab looks clip to that fold, as to the scrolling row.
+- Chat messages are set for reading: `read` in `sessions` gives each message
+  its own `readingTheme`: text and captions a point larger, more space between
+  lines, and the font Settings > EZ Chats picks (Segoe UI unless it names
+  another). They use the chat's full width. Fyne puts line spacing only between
+  paragraphs; the `WorklogWrapSpacing` theme method (`worklog_wrap_spacing.go`
+  in `_fynepatch`) adds it between a paragraph's wrapped rows too. Fyne draws
+  an override's font but measures text in the app's, so lines broke in the
+  wrong places; the `WorklogTextFont` theme method (`worklog_text_font.go`)
+  makes a RichText set and measure its text in that font. Measure such text
+  with its `FontSource` (`RenderedTextSize`), never `fyne.MeasureText`. An
+  override wraps its theme, so these methods are reached through
+  `WorklogInner` (`_fynepatch/container`). A theme override reaches only what
+  it holds when it is built or refreshed, so wrap each message, not the list
+  that grows.
 - Only show hover feedback on controls that have an action.
 
 ## Checking a change

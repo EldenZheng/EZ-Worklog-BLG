@@ -26,12 +26,12 @@ type DailyReviewPush struct {
 }
 
 type dailyReviewState struct {
-	URL, Body, ItemID string
-	Worklog           WorklogItem
+	URL, Title, Body, ItemID string
+	Worklog                  WorklogItem
 }
 
 const dailyReviewQuery = `query($owner:String!,$repo:String!,$num:Int!){
- repository(owner:$owner,name:$repo){issue(number:$num){url body
+ repository(owner:$owner,name:$repo){issue(number:$num){url title body
   projectItems(first:20){nodes{id
    project{id number fields(first:60){nodes{
     ... on ProjectV2FieldCommon{id name dataType}
@@ -61,7 +61,8 @@ func readDailyReview(ref string) (dailyReviewState, error) {
 		Data struct {
 			Repository struct {
 				Issue *struct {
-					URL, Body    string
+					URL, Title   string
+					Body         string
 					ProjectItems struct {
 						Nodes []struct {
 							projectItem
@@ -79,7 +80,7 @@ func readDailyReview(ref string) (dailyReviewState, error) {
 	if issue == nil {
 		return dailyReviewState{}, GhErr("Could not read existing code review %s.", ref)
 	}
-	state := dailyReviewState{URL: issue.URL, Body: issue.Body}
+	state := dailyReviewState{URL: issue.URL, Title: issue.Title, Body: issue.Body}
 	var items []projectItem
 	for _, item := range issue.ProjectItems.Nodes {
 		items = append(items, item.projectItem)
@@ -189,6 +190,26 @@ func PrepareDailyReviewPush(row Row) (*DailyReviewPush, error) {
 		row:          row, before: state}, nil
 }
 
+// title is the day's title with what was reviewed after the date, so no two
+// days read alike: the parent title typed on the sheet, or else what the issue
+// already says, or else the applets reviewed. A list of applets the app wrote
+// before is written again, as PRs may have joined it.
+func (plan *DailyReviewPush) title(cfg Config) string {
+	date := plan.row["date"]
+	what := strings.TrimSpace(plan.row["parent_title"])
+	if what == "" {
+		_, what, _ = strings.Cut(plan.before.Title, ": "+date+bulkTitleSeparator)
+		if what == "" || what == reviewedApplets(plan.before.Body) {
+			what = reviewedApplets(plan.Body)
+		}
+	}
+	title := BulkCodeReviewTitle(cfg, date, plan.Count)
+	if what != "" {
+		title += bulkTitleSeparator + what
+	}
+	return clipIssueTitle(title)
+}
+
 // PushDailyReview rechecks the approved snapshot before updating both copies
 // of the PR list and the board total. It never adds minutes to a stored total.
 func PushDailyReview(cfg Config, plan *DailyReviewPush, progress ...func(FetchProgress)) (PushResult, error) {
@@ -210,7 +231,7 @@ func PushDailyReview(cfg Config, plan *DailyReviewPush, progress ...func(FetchPr
 	body := loggedForBody(plan.Body, r["date"])
 	// The title carries the day's PR count, so it follows the combined list.
 	if _, err := Gh([]string{"issue", "edit", plan.URL, "--body", body,
-		"--title", BulkCodeReviewTitle(cfg, r["date"], plan.Count)}); err != nil {
+		"--title", plan.title(cfg)}); err != nil {
 		return PushResult{}, err
 	}
 	return PushEntry(cfg, r["issue"], r["date"], r["owner"], plan.Minutes,

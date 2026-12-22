@@ -378,7 +378,7 @@ func discordReminderSection(ui *shell.UI, toast *shell.Toast, drag *fyne.Contain
 	// Save keeps its words while it works, so it holds its size and place;
 	// the bar along its foot shows the work.
 	const saveLabel = "Save notifications"
-	save := newBusyButton(saveLabel)
+	save := shell.NewBusyButton(saveLabel)
 	save.OnTapped = func() {
 		selected, timeErr := reminderTime(hour.Text, minute.Text)
 		if timeErr != nil {
@@ -402,13 +402,13 @@ func discordReminderSection(ui *shell.UI, toast *shell.Toast, drag *fyne.Contain
 			say("Paste the webhook URL from Discord.")
 			return
 		}
-		save.busy(true, saveLabel)
+		save.Busy(true, saveLabel)
 		var saveErr error
 		ui.Async(func() error {
 			saveErr = saveDiscordReminder(ui.Store.Dir, next)
 			return nil
 		}, func() {
-			save.busy(false, "")
+			save.Busy(false, "")
 			if saveErr != nil {
 				say(saveErr.Error())
 				return

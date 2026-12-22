@@ -1,12 +1,10 @@
 package logwork
 
 import (
-	"context"
 	"errors"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"fyne.io/fyne/v2"
@@ -44,14 +42,7 @@ func (e *RemarkEntry) TypedShortcut(shortcut fyne.Shortcut) {
 	e.pasteImage(data)
 }
 
-var readClipboardImage = func() ([]byte, error) {
-	if err := clipboard.Init(); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return clipboard.Read(ctx, clipboard.FmtImage)
-}
+var readClipboardImage = shell.ReadClipboardImage
 
 func (e *RemarkEntry) pasteImage(data []byte) {
 	ref, err := e.ui.Store.SaveRemarkImage(data)

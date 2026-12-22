@@ -149,9 +149,14 @@ func TitleNotSetTag() fyne.CanvasObject {
 
 // OutlineTagText is OutlineTag, with its text handed back for updating.
 func OutlineTagText(text string, ink color.Color) (fyne.CanvasObject, *canvas.Text) {
+	return EdgedTagText(text, ink, ink)
+}
+
+// EdgedTagText is OutlineTagText with an outline of another colour than its ink.
+func EdgedTagText(text string, ink, edge color.Color) (fyne.CanvasObject, *canvas.Text) {
 	bg := canvas.NewRectangle(color.Transparent)
 	bg.CornerRadius = 12
-	bg.StrokeColor = ink
+	bg.StrokeColor = edge
 	bg.StrokeWidth = 1
 	lbl := canvas.NewText(text, ink)
 	lbl.TextSize = theme.CaptionTextSize()
@@ -195,7 +200,109 @@ type pillTabs struct {
 	back   *fyne.Container
 	tapTab int
 	tapAt  fyne.Position
+	// folds hold the tabs that can be taken off the bar (all but the gear), by
+	// name, and hidden those the user took off; beside is the button that comes
+	// and goes after the last tab in the middle.
+	folds  map[string]*Fold
+	hidden map[string]bool
+	beside *Fold
+	middle *fyne.Container
+	reflow func(final bool)
 }
+
+// ShowTab brings the tab called name onto the bar, or takes it off. The gear
+// stays. A tab taken off that is open stays until another is picked; one taken
+// off and opened from elsewhere (a card's chat icon opening EZ Chats) comes
+// back while it is open.
+func (t *pillTabs) ShowTab(name string, show bool) {
+	if t.folds[name] == nil {
+		return
+	}
+	t.hidden[name] = !show
+	if item := t.Selected(); !show && item != nil && item.Text == name {
+		if !t.Size().IsZero() { // once the bar is up; before, SelectStart picks
+			t.SelectIndex(t.firstShown())
+		}
+		return
+	}
+	t.foldTab(name, show)
+}
+
+// foldTab slides the tab called name onto the bar or off it.
+func (t *pillTabs) foldTab(name string, open bool) {
+	fold := t.folds[name]
+	if fold == nil || fold.Open() == open {
+		return
+	}
+	if t.Size().IsZero() { // the bar is still to come up
+		fold.Set(open)
+		return
+	}
+	fold.Slide(open, t.reflow)
+}
+
+// firstShown is the first tab not taken off the bar: the gear at worst.
+func (t *pillTabs) firstShown() int {
+	for i, item := range t.Items {
+		if !t.hidden[item.Text] && !item.Disabled() {
+			return i
+		}
+	}
+	return t.settings
+}
+
+// SelectStart opens the tab called name as the app starts, when it is on the
+// bar; else the first one that is, unless the one open already is.
+func (t *pillTabs) SelectStart(name string) {
+	for i, item := range t.Items {
+		if item.Text == name && name != "" && !t.hidden[name] {
+			t.SelectIndex(i)
+			return
+		}
+	}
+	if item := t.Selected(); item == nil || t.hidden[item.Text] {
+		t.SelectIndex(t.firstShown())
+	}
+}
+
+// TabShown says the tab called name is on the bar.
+func (t *pillTabs) TabShown(name string) bool {
+	for _, item := range t.Items {
+		if item.Text == name {
+			fold := t.folds[name]
+			return fold == nil || fold.Open()
+		}
+	}
+	return false
+}
+
+// holdTab wraps view, the tab called name, in the fold that takes it off the
+// bar; look, when it has one, is cut to the fold as it slides.
+func (t *pillTabs) holdTab(name string, view fyne.CanvasObject, look *tabLook) *Fold {
+	fold := NewHorizontalFold(view, true)
+	t.folds[name] = fold
+	if look != nil {
+		look.fold = fold
+	}
+	return fold
+}
+
+// SetBeside puts content after the tabs in the middle, out of sight until
+// ShowBeside.
+func (t *pillTabs) SetBeside(content fyne.CanvasObject) {
+	t.beside = NewHorizontalFold(container.NewCenter(content), false)
+	t.middle.Add(t.beside)
+}
+
+// ShowBeside slides what SetBeside gave into the bar, or out of it.
+func (t *pillTabs) ShowBeside(show bool) {
+	if t.beside != nil && t.beside.Open() != show {
+		t.beside.Slide(show, t.reflow)
+	}
+}
+
+// BesideShown says what SetBeside gave is on the bar.
+func (t *pillTabs) BesideShown() bool { return t.beside != nil && t.beside.Open() }
 
 // WhenShown runs fn each time the tab called name is brought up, for a page
 // that skips redraws while it is out of sight and catches up on its return.
@@ -207,7 +314,7 @@ func (t *pillTabs) WhenShown(name string, fn func()) {
 }
 
 func NewPillTabs(items ...*container.TabItem) *pillTabs {
-	t := &pillTabs{Items: items, tapTab: -1}
+	t := &pillTabs{Items: items, tapTab: -1, folds: map[string]*Fold{}, hidden: map[string]bool{}}
 	t.ExtendBaseWidget(t)
 	// The bar's gaps are fixed from the pill theme rather than read while
 	// laying out, so the update badge can relayout the bar on every frame of
@@ -215,7 +322,10 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 	pill := PillTheme{Theme: GoldTheme{Theme: theme.DefaultTheme()}}
 	gap := pill.Size(theme.SizeNamePadding)
 	row := container.New(layout.NewCustomPaddedHBoxLayout(gap))
+	rowScroll := container.NewHScroll(row)
 	right := container.New(layout.NewCustomPaddedHBoxLayout(gap))
+	middle := container.New(layout.NewCustomPaddedHBoxLayout(gap))
+	t.middle = middle
 	t.hover = &tabHover{pill: widgets.NewHoverPill()}
 	var settings fyne.CanvasObject
 	for i, item := range items {
@@ -267,12 +377,20 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 		if item.Text == SettingsTabName {
 			settings = container.NewCenter(t.badge)
 		} else if item.Text == NotificationsTabName {
-			right.Add(container.NewCenter(view))
+			right.Add(t.holdTab(item.Text, container.NewCenter(view), nil))
 		} else {
-			if item.Text == KanbanTabName || item.Text == PlannerTabName || item.Text == ProjectsTabName {
-				right.Add(look.over)
-			} else {
-				row.Add(look.over)
+			fold := t.holdTab(item.Text, look.over, look)
+			switch item.Text {
+			case SessionsTabName:
+				look.bg.StrokeColor, look.bg.StrokeWidth = widgets.WithAlpha(widgets.LogoGold, 0.6), 1.5
+				middle.Add(fold)
+			case EnhancementTabName:
+				middle.Add(fold)
+			case KanbanTabName, PlannerTabName, ProjectsTabName:
+				right.Add(fold)
+			default:
+				look.row = rowScroll
+				row.Add(fold)
 			}
 		}
 		item.Content.Hide()
@@ -286,8 +404,7 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 	if settings != nil {
 		right.Add(settings)
 	}
-	rowScroll := container.NewHScroll(row)
-	bar := container.New(tabBarLayout{gap: gap}, rowScroll, right)
+	bar := container.New(tabBarLayout{gap: gap, row: row}, rowScroll, right, middle)
 	// The tabs' surfaces are painted behind the bar; the hover pill is drawn
 	// over the tabs.
 	var surfaces []fyne.CanvasObject
@@ -300,6 +417,10 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 	layer := container.New(pillLayer{h: t.hover}, t.hover.pill.Rect)
 	t.hover.layer = layer
 	rowScroll.OnScrolled = func(fyne.Position) { t.placeLooks() }
+	t.reflow = func(final bool) {
+		Reflow(final, bar, middle)
+		t.placeLooks()
+	}
 	if t.badge != nil {
 		t.badge.relayout = func(final bool) {
 			Reflow(final, bar, right, settings)
@@ -397,6 +518,9 @@ func (t *pillTabs) SelectIndex(index int) {
 	}
 	previous := t.current
 	t.current = index
+	// A tab taken off the bar shows while it is open.
+	t.foldTab(t.Items[previous].Text, !t.hidden[t.Items[previous].Text])
+	t.foldTab(t.Items[index].Text, true)
 	// The gold drains from the tab let go of and spreads over the one picked,
 	// from where the click landed.
 	if l := t.looks[previous]; l != nil {
@@ -426,21 +550,41 @@ func (t *pillTabs) SelectIndex(index int) {
 }
 
 // tabBarLayout puts the scrolling row of tabs on the left, filling what the
-// right-hand group (Kanban, Sprint Calendar, Projects, the gear) leaves of the
-// width.
-type tabBarLayout struct{ gap float32 }
+// right-hand group (Kanban, Sprint Calendar, Projects, the gear) and the chats
+// in the middle leave of the width.
+type tabBarLayout struct {
+	gap float32
+	row *fyne.Container // the left-hand tabs, at their full width
+}
 
 func (l tabBarLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	row, right := objects[0].MinSize(), objects[1].MinSize()
-	return fyne.NewSize(row.Width+l.gap+right.Width, max(row.Height, right.Height))
+	row, right, middle := objects[0].MinSize(), objects[1].MinSize(), l.middle(objects)
+	return fyne.NewSize(row.Width+l.gap+right.Width+middle, max(row.Height, right.Height))
+}
+
+// middle is the width of the middle tabs and the gap after them, 0 without any.
+func (l tabBarLayout) middle(objects []fyne.CanvasObject) float32 {
+	if width := objects[2].MinSize().Width; width > 0 {
+		return width + l.gap
+	}
+	return 0
 }
 
 func (l tabBarLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	width := objects[1].MinSize().Width
 	objects[1].Move(fyne.NewPos(size.Width-width, 0))
 	objects[1].Resize(fyne.NewSize(width, size.Height))
+	// The middle tabs stand in the middle of the bar, or as near as those on
+	// either side leave room for; the left-hand ones scroll in what is left.
+	end := size.Width - width - l.gap
+	if middle := l.middle(objects) - l.gap; middle > 0 {
+		at := min(max((size.Width-middle)/2, l.row.MinSize().Width+l.gap), end-middle)
+		objects[2].Move(fyne.NewPos(at, 0))
+		objects[2].Resize(fyne.NewSize(middle, size.Height))
+		end = at - l.gap
+	}
 	objects[0].Move(fyne.NewPos(0, 0))
-	objects[0].Resize(fyne.NewSize(max(size.Width-width-l.gap, 0), size.Height))
+	objects[0].Resize(fyne.NewSize(max(end, 0), size.Height))
 }
 
 // ShowUpdate lights the gear and opens its "Update Available" capsule while

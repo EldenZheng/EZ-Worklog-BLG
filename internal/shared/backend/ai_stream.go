@@ -141,11 +141,11 @@ func (s *cliStream) streamed(line []byte) {
 	}
 }
 
-func (s *cliStream) name() string { return OrDefault(modelName(s.model), s.label) }
+func (s *cliStream) name() string { return OrDefault(ModelName(s.model), s.label) }
 
-// modelName words a Claude model id: "claude-opus-5-5" is "Opus 5.5". An id it
+// ModelName words a Claude model id: "claude-opus-5-5" is "Opus 5.5". An id it
 // cannot read is given back as it is.
-func modelName(id string) string {
+func ModelName(id string) string {
 	_, rest, ok := strings.Cut(id, "claude-")
 	if !ok {
 		return id

@@ -136,8 +136,8 @@ func TestModelName(t *testing.T) {
 		"my-gateway-model":              "my-gateway-model",
 		"":                              "",
 	} {
-		if got := modelName(id); got != want {
-			t.Errorf("modelName(%q) = %q, want %q", id, got, want)
+		if got := ModelName(id); got != want {
+			t.Errorf("ModelName(%q) = %q, want %q", id, got, want)
 		}
 	}
 }

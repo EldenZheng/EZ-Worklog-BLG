@@ -42,8 +42,8 @@ type ruleGroup struct {
 	def       groupDef
 	form      *rulesForm
 	on        *widget.Check
-	test      *busyButton
-	trigger   *busyButton
+	test      *shell.BusyButton
+	trigger   *shell.BusyButton
 	outcome   *widget.RichText
 	rows      []*ruleRow
 	list      *fyne.Container
@@ -111,8 +111,8 @@ func (f *rulesForm) newGroup(def groupDef, on bool) *ruleGroup {
 	name := shell.NewTappable(container.NewVBox(layout.NewSpacer(), title, layout.NewSpacer()), func() {
 		g.on.SetChecked(!g.on.Checked)
 	})
-	sender := func(label string, trigger bool) *busyButton {
-		b := newBusyButton(label)
+	sender := func(label string, trigger bool) *shell.BusyButton {
+		b := shell.NewBusyButton(label)
 		b.OnTapped = func() {
 			if f.send != nil {
 				f.send(g, trigger)
@@ -146,7 +146,7 @@ func (g *ruleGroup) sending(on, trigger bool) {
 	if trigger {
 		pressed, other = other, pressed
 	}
-	pressed.busy(on, pressed.label)
+	pressed.Busy(on, pressed.Label())
 	setEnabled(other, !on)
 }
 

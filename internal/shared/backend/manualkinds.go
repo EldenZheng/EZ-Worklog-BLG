@@ -160,8 +160,12 @@ func DailyCodeReviewTitle(cfg Config, date string) string {
 	return fmt.Sprintf("%s Code Review: %s", DisplayName(cfg), date)
 }
 
-// BulkCodeReviewTitle is the day's bulk code-review issue as GitHub shows it:
+// bulkTitleSeparator parts the date from what was reviewed in a bulk title.
+const bulkTitleSeparator = " - "
+
+// BulkCodeReviewTitle starts the title of the day's bulk code-review issue:
 // "Alex - Bulk (6) Code Reviews: 2026-09-15". The count follows the PR list.
+// A push adds what was reviewed after it (DailyReviewPush.title).
 func BulkCodeReviewTitle(cfg Config, date string, count int) string {
 	return fmt.Sprintf("%s - Bulk (%d) Code Reviews: %s", DisplayName(cfg), count, date)
 }
@@ -172,7 +176,7 @@ func BulkReviewName(cfg Config, date string) string {
 	return fmt.Sprintf("%s - Bulk Code Reviews: %s", DisplayName(cfg), date)
 }
 
-// BulkReviewLabel names a saved bulk review the way GitHub will title it,
+// BulkReviewLabel names a saved bulk review the way its GitHub title starts,
 // with its PR count, or BulkReviewName when its PR list cannot be read.
 func BulkReviewLabel(cfg Config, r Row) string {
 	if items, err := ParseCodeReviewItems(WorklogRemarks(OrDefault(r["issue_body"], r["remarks"]))); err == nil {
@@ -182,14 +186,15 @@ func BulkReviewLabel(cfg Config, r Row) string {
 }
 
 // isDailyReviewTitle accepts the day's bulk review issue under its current
-// title, with any count, or under the older "Alex Code Review: <date>".
+// title, with any count and with or without what was reviewed after the date,
+// or under the older "Alex Code Review: <date>".
 func isDailyReviewTitle(cfg Config, date, title string) bool {
 	title = strings.TrimSpace(title)
 	if strings.EqualFold(title, DailyCodeReviewTitle(cfg, date)) {
 		return true
 	}
 	re := regexp.MustCompile(`(?i)^` + regexp.QuoteMeta(DisplayName(cfg)) +
-		` - Bulk \(\d+\) Code Reviews?: ` + regexp.QuoteMeta(date) + `$`)
+		` - Bulk \(\d+\) Code Reviews?: ` + regexp.QuoteMeta(date) + `(?:` + bulkTitleSeparator + `.*)?$`)
 	return re.MatchString(title)
 }
 

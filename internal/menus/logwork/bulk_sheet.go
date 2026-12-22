@@ -39,6 +39,8 @@ type bulkSheet struct {
 	morph  *shell.Morph
 	total  *widget.Label
 	inputs []*bulkReviewInput
+	// parent titles the Task the review's Worklog is filed under on push.
+	parent *worklogTitleField
 	// relayout lays the page or popup out again as rows grow; say shows a
 	// line to the user; OnTotal hears the minutes total whenever it changes.
 	relayout func()
@@ -66,10 +68,25 @@ func newBulkSheet(ui *shell.UI, relayout func(), say func(string)) *bulkSheet {
 		}
 		s.suggest(empty)
 	}))
-	s.View = container.NewVBox(header, s.morph,
+	s.parent = newTitleField(ui, "Parent title", "", func() string { return backend.KindBulkReview },
+		func() string { return "" }, s.titleSource, say)
+	s.parent.entry.SetPlaceHolder("Leave blank to name the applets reviewed")
+	s.View = container.NewVBox(s.parent.View, header, s.morph,
 		container.NewBorder(nil, nil, container.NewHBox(addPR, suggestAll), nil, s.total))
 	s.addRow()
 	return s
+}
+
+// titleSource is what Suggest reads for the parent title: every PR's issue
+// and points.
+func (s *bulkSheet) titleSource() string {
+	var items []backend.CodeReviewItem
+	for _, in := range s.inputs {
+		if url, ok := backend.PullRequestURLFromAny(in.pr.Text); ok {
+			items = append(items, backend.CodeReviewItem{URL: url, Issues: in.issues, Notes: backend.ReviewNotes(in.notes.Text)})
+		}
+	}
+	return backend.CodeReviewBody(items)
 }
 
 func (s *bulkSheet) grow(change func()) {
@@ -286,6 +303,7 @@ func (s *bulkSheet) Items() ([]backend.CodeReviewItem, error) {
 
 // Reset empties the sheet to one blank row.
 func (s *bulkSheet) Reset() {
+	s.parent.entry.SetText("")
 	s.inputs = nil
 	s.rows.Objects = nil
 	s.addRow()

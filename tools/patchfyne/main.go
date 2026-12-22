@@ -152,6 +152,9 @@ func run(stage string) error {
 	if err := patchOverridePrune(module.Dir, dependency); err != nil {
 		return err
 	}
+	if err := patchRichText(module.Dir, dependency); err != nil {
+		return err
+	}
 	if err := copyPatchFiles("_fynepatch", dependency); err != nil {
 		return err
 	}
@@ -258,6 +261,46 @@ func patchFontScope(source, dependency string) error {
 		return fmt.Errorf("review the font cache patch for this Fyne version")
 	}
 	code = strings.Replace(code, original, "\tscope := worklogFontScope(style, o)\n", 1)
+	return writePatched(dependency, file, code)
+}
+
+// patchRichText leaves room between the rows a RichText paragraph wraps onto,
+// and those a line break starts within it, when its theme asks for some (see
+// _fynepatch/widget/worklog_wrap_spacing.go). Fyne leaves none there, only
+// LineSpacing between paragraphs, so long text sat its lines close together.
+// It also sets and measures the text in its theme's own font when the theme
+// names one (_fynepatch/widget/worklog_text_font.go).
+func patchRichText(source, dependency string) error {
+	const file = "widget/richtext.go"
+	code, err := readSource(source, file)
+	if err != nil {
+		return err
+	}
+	for _, change := range []replacement{
+		{"\t\t\tyPos += lineSpacing\n\t\t}\n",
+			"\t\t\tyPos += lineSpacing\n\t\t} else if row < len(bounds)-1 { // Worklog: a paragraph's own rows\n\t\t\tyPos += worklogWrapSpacing(th)\n\t\t}\n", "the rich text's row spacing"},
+		{"\t\t\theight += lineSpacing\n\t\t}\n",
+			"\t\t\theight += lineSpacing\n\t\t} else if row < len(bounds)-1 { // Worklog: a paragraph's own rows\n\t\t\theight += worklogWrapSpacing(th)\n\t\t}\n", "the rich text's height"},
+		// Text is measured in the font it is drawn in, a theme's own when it
+		// names one (see _fynepatch/widget/worklog_text_font.go).
+		{"\treturn fyne.MeasureText(defaultChar, textSize, style)\n",
+			"\treturn worklogMeasure(t, defaultChar, textSize, style)\n", "the rich text's character size"},
+		{"func(text []rune) fyne.Size {\n\t\t\t\treturn fyne.MeasureText(string(text), textSize, textStyle)\n\t\t\t})",
+			"worklogMeasurer(t, textSize, textStyle))", "the rich text's line breaking"},
+		{"measured := fyne.MeasureText(text, textSize, textStyle)",
+			"measured := worklogMeasure(t, text, textSize, textStyle)", "the rich text's inline widths"},
+		{"s, base := driver.RenderedTextSize(link.Text, textSize, link.TextStyle, nil)",
+			"s, base := driver.RenderedTextSize(link.Text, textSize, link.TextStyle, worklogFontSource(r.obj, link.TextStyle))", "the rich text's link widths"},
+		// A segment learns its RichText only when that is refreshed, so the
+		// font is set where the renderer, which always knows it, fills the text.
+		{"\t\t\t\tto, _ := codeInlineText(obj)\n\t\t\t\tto.Text = txt\n",
+			"\t\t\t\tto, _ := codeInlineText(obj)\n\t\t\t\tto.Text = txt\n\t\t\t\tto.FontSource = worklogFontSource(r.obj, to.TextStyle)\n", "the rich text's text objects"},
+	} {
+		if strings.Count(code, change.original) != 1 {
+			return fmt.Errorf("review %s for this Fyne version", change.review)
+		}
+		code = strings.Replace(code, change.original, change.replaced, 1)
+	}
 	return writePatched(dependency, file, code)
 }
 

@@ -538,7 +538,24 @@ func EditorFor(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem, 
 			Draw(k)
 		}
 	})
-	actions := container.NewHBox(layout.NewSpacer(), widget.NewButton("Close", func() { shell.CloseDialog(popup, k.Ui.Win) }), save)
+	actions := container.NewHBox()
+	if shell.Hooks.StartSession != nil && backend.IssueURLRef(it.URL) != "" {
+		chat := func(label string, open func(*shell.UI, shell.SessionIssue)) {
+			actions.Add(shell.AIButton(widget.NewButton(label, func() {
+				shell.CloseDialog(popup, k.Ui.Win)
+				open(k.Ui, shell.SessionIssue{Title: it.Title, URL: it.URL})
+			})))
+		}
+		if shell.Hooks.HasChat(k.Ui, it.URL) {
+			chat("Open chat", shell.Hooks.OpenChat)
+			chat("New chat", shell.Hooks.StartSession)
+		} else {
+			chat("Start a chat", shell.Hooks.StartSession)
+		}
+	}
+	for _, o := range []fyne.CanvasObject{layout.NewSpacer(), widget.NewButton("Close", func() { shell.CloseDialog(popup, k.Ui.Win) }), save} {
+		actions.Add(o)
+	}
 	popupBody.Add(container.NewBorder(container.NewVBox(title, subtitle), actions, nil, nil, columns))
 	size := fyne.NewSize(640, 560)
 	if available := k.Ui.Win.Canvas().Size(); available.Width > 0 && available.Height > 0 {

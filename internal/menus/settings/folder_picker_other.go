@@ -25,3 +25,20 @@ func pickBackupFolder(ui *shell.UI, initial string, done func(string, error)) {
 	}
 	shell.ShowStockDialog(picker, ui.Win, "Cancel", "Open")
 }
+
+func pickSavedPath(ui *shell.UI, file bool, done func(string, error)) {
+	if !file {
+		pickBackupFolder(ui, "", done)
+		return
+	}
+	picker := dialog.NewFileOpen(func(chosen fyne.URIReadCloser, err error) {
+		if err != nil || chosen == nil {
+			done("", err)
+			return
+		}
+		path := chosen.URI().Path()
+		_ = chosen.Close()
+		done(path, nil)
+	}, ui.Win)
+	shell.ShowStockDialog(picker, ui.Win, "Cancel", "Open")
+}

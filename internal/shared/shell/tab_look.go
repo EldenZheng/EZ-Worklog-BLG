@@ -3,6 +3,7 @@ package shell
 import (
 	"image/color"
 	"math"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -36,6 +37,12 @@ type tabLook struct {
 	// a check mark that follows the selected share.
 	radius  float32
 	onShare func(float32)
+	// time, when set, replaces a ripple's time for the move to or from picked.
+	time time.Duration
+	// row is the scrolling row the tab is cut to; nil for one outside it.
+	row fyne.CanvasObject
+	// fold is the fold that takes the tab off the bar, which cuts it too.
+	fold fyne.CanvasObject
 	// at and size are where the tab stands in the layer behind the bar.
 	at   fyne.Position
 	size fyne.Size
@@ -49,6 +56,12 @@ func newTabLook(tab fyne.CanvasObject, base fyne.Theme) *tabLook {
 	l.fill.Hide()
 	l.over = container.NewThemeOverride(tab, tabInkTheme{Theme: base, ink: base.Color(theme.ColorNameForeground, v)})
 	return l
+}
+
+// hold puts the look under tab, drawn anew, as far along as it is.
+func (l *tabLook) hold(tab fyne.CanvasObject, base fyne.Theme) {
+	l.tab, l.base = tab, base
+	l.over = container.NewThemeOverride(tab, tabInkTheme{Theme: base, ink: base.Color(theme.ColorNameForeground, fyne.CurrentApp().Settings().ThemeVariant())})
 }
 
 // tabInkTheme draws a tab with no fill of its own, its words in ink.
@@ -97,8 +110,12 @@ func (l *tabLook) to(target float32, centre *fyne.Position) {
 	from := l.share
 	// Timed by the frames drawn, so the gold is still seen spreading after
 	// the click has drawn a heavy page (see steadyAnimation).
+	over := RippleTime
+	if l.time > 0 {
+		over = l.time
+	}
 	var anim *fyne.Animation
-	anim = steadyAnimation(RippleTime, easeOutQuart, func(eased float32) {
+	anim = steadyAnimation(over, easeOutQuart, func(eased float32) {
 		if l.anim != anim {
 			return
 		}
@@ -170,7 +187,9 @@ func (l lookLayer) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
 
 func (l lookLayer) Layout([]fyne.CanvasObject, fyne.Size) { l.t.placeLooks() }
 
-// placeLooks stands each tab's surface under the tab.
+// placeLooks stands each tab's surface under the tab. The surfaces are drawn
+// outside the scrolling row, so one running past the row's end is cut there
+// rather than showing under the tabs beside it.
 func (t *pillTabs) placeLooks() {
 	if t.back == nil || fyne.CurrentApp() == nil {
 		return
@@ -178,9 +197,22 @@ func (t *pillTabs) placeLooks() {
 	d := fyne.CurrentApp().Driver()
 	origin := d.AbsolutePositionForObject(t.back)
 	for _, l := range t.looks {
-		if l != nil {
-			l.place(d.AbsolutePositionForObject(l.tab).Subtract(origin), l.tab.Size())
+		if l == nil {
+			continue
 		}
+		at, size := d.AbsolutePositionForObject(l.tab).Subtract(origin), l.tab.Size()
+		for _, cut := range []fyne.CanvasObject{l.row, l.fold} {
+			if cut == nil {
+				continue
+			}
+			start := d.AbsolutePositionForObject(cut).X - origin.X
+			from, to := max(at.X, start), min(at.X+size.Width, start+cut.Size().Width)
+			at.X, size.Width = from, max(to-from, 0)
+			if !cut.Visible() {
+				size = fyne.Size{}
+			}
+		}
+		l.place(at, size)
 	}
 }
 

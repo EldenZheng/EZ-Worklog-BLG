@@ -112,6 +112,7 @@ type PlannerTimedFace struct {
 	icon                               fyne.Resource // issue or PR mark; nil for the meeting
 	inside                             int
 	bg, stripe                         *canvas.Rectangle
+	chat                               *shell.ChatIcon // nil when the block has no issue
 }
 
 // childHover keeps the block lit while the pointer is on its GH link.
@@ -149,6 +150,19 @@ func (f *PlannerTimedFace) light() {
 	if f.delFade != nil {
 		f.delFade.FadeTo(on) // the Delete fades with the light
 	}
+}
+
+// chatHover keeps the block and its day lit while the pointer is on its chat
+// button.
+func (f *PlannerTimedFace) chatHover(on bool) {
+	if f.day != nil {
+		if on {
+			f.day.Enter(f.chat)
+		} else {
+			f.day.Leave(f.chat)
+		}
+	}
+	f.childHover(on)
 }
 
 func (f *PlannerTimedFace) paint() {
@@ -392,6 +406,21 @@ func (r *plannerTimedFaceRenderer) Layout(size fyne.Size) {
 	if timeLine {
 		bottom -= 16
 	}
+	// The chat button has the bottom right corner, clear of the Delete at the
+	// top and the resize edge at the foot.
+	if chat := r.face.chat; chat != nil {
+		side := chat.MinSize().Height
+		at := size.Height - side - 7
+		show := header && at >= top+plannerHeaderHeight && size.Width >= left+plannerMinTextWidth+side
+		showIf(chat, show)
+		if show {
+			chat.Move(fyne.NewPos(size.Width-side-right+2, at))
+			chat.Resize(fyne.NewSquareSize(side))
+			if !timeLine {
+				titleRight -= side + 2
+			}
+		}
+	}
 	lines := int((bottom - titleY) / plannerLineHeight)
 	lines = max(1, min(lines, plannerTitleLines))
 	titleWidth := titleRight - titleX
@@ -440,6 +469,9 @@ func (r *plannerTimedFaceRenderer) Objects() []fyne.CanvasObject {
 	objects = append(objects, r.link, r.minutes, r.grip)
 	if r.delView != nil {
 		objects = append(objects, r.delView) // last: drawn above the title
+	}
+	if r.face.chat != nil {
+		objects = append(objects, r.face.chat)
 	}
 	return objects
 }

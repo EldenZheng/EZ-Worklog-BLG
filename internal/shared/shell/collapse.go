@@ -55,6 +55,15 @@ func NewHorizontalFold(content fyne.CanvasObject, open bool) *Fold {
 // Open reports whether the fold is open or opening.
 func (f *Fold) Open() bool { return f.open }
 
+// Set opens or shuts the fold at once, for one not on screen yet.
+func (f *Fold) Set(open bool) {
+	f.open, f.share = open, 0
+	if open {
+		f.share = 1
+	}
+	f.Hidden = !open
+}
+
 // Slide opens or shuts the fold over a short animation. relayout runs on
 // every frame, for the page around the fold to follow it; final is true on
 // the last one. Build it with Reflow.
@@ -290,9 +299,12 @@ type Morph struct {
 	// Morph's: a popup easing to the next message's width shows that message
 	// as it will stand, not squeezed and rewrapped on the way.
 	OwnWidth bool
-	height   float32 // shown height while moving; below zero, the content's own
-	shift    float32 // sideways offset while sliding in
-	move     *fyne.Animation
+	// Steady times the slide by the frames drawn, for a view heavy enough to
+	// hold up the frames that would have shown it.
+	Steady bool
+	height float32 // shown height while moving; below zero, the content's own
+	shift  float32 // sideways offset while sliding in
+	move   *fyne.Animation
 	// old is a picture of what it showed before the change, sliding out by
 	// oldShift; nil when there is none.
 	old      fyne.CanvasObject
@@ -386,7 +398,7 @@ func (m *Morph) Change(dir int, relayout func(final bool)) {
 	if m.Duration > 0 {
 		duration = m.Duration
 	}
-	move = fyne.NewAnimation(duration, func(done float32) {
+	step := func(done float32) {
 		if m.move != move {
 			return
 		}
@@ -410,10 +422,15 @@ func (m *Morph) Change(dir int, relayout func(final bool)) {
 		if relayout != nil {
 			relayout(final)
 		}
-	})
+	}
 	// Eased at both ends: starting at full speed read as a jump while the
 	// first frames were still being laid out.
-	move.Curve = EaseInOutCubic
+	if m.Steady {
+		move = steadyAnimation(duration, EaseInOutCubic, step)
+	} else {
+		move = fyne.NewAnimation(duration, step)
+		move.Curve = EaseInOutCubic
+	}
 	m.move = move
 	move.Start()
 }

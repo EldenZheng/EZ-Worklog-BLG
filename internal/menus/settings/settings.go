@@ -524,6 +524,8 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		layout.NewSpacer(),
 		salarySection,
 		worklogSection,
+		menusSection(ui, toast),
+		agentSection(ui, toast),
 		msg,
 	)
 	// Chunky theme bumps input padding so entries and the dropdown read as

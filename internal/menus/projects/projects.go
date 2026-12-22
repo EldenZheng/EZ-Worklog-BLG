@@ -1689,6 +1689,7 @@ func (p *page) showNotedIssues(title, note string, groups ...issueGroup) {
 	arrive := p.ui.Arrival(issuesSlot, title).Hold()
 	delays := shell.ArriveDelays(total)
 
+	var d dialog.Dialog
 	rows := container.NewVBox()
 	at := 0
 	for _, g := range groups {
@@ -1714,7 +1715,7 @@ func (p *page) showNotedIssues(title, note string, groups ...issueGroup) {
 			}
 			bubbles := make([]fyne.CanvasObject, len(b.Items))
 			for i, it := range b.Items {
-				bubbles[i] = p.issueBubble(it, now, pal)
+				bubbles[i] = p.issueBubble(it, now, pal, func() { shell.CloseDialog(d, win) })
 			}
 			bubbles = arrive.Reveal(bubbles, delays[at:at+len(b.Items)], nil)
 			at += len(b.Items)
@@ -1726,7 +1727,6 @@ func (p *page) showNotedIssues(title, note string, groups ...issueGroup) {
 		rows.Add(widget.NewLabel("No issues here."))
 	}
 
-	var d dialog.Dialog
 	done := widget.NewButton("Close", func() { shell.CloseDialog(d, win) })
 	export := widget.NewButtonWithIcon("Export CSV", theme.DownloadIcon(), func() {
 		var all []Item
@@ -1873,8 +1873,9 @@ func (p *page) showForecast(s Summary, now time.Time) func() {
 }
 
 // issueBubble is one issue as a card in its organisation's colour: its title,
-// linked, then its state and repo, who holds it, and how long it has run.
-func (p *page) issueBubble(it Item, now time.Time, pal palette) fyne.CanvasObject {
+// linked, then its state and repo, who holds it, and how long it has run. Its
+// chat button closes the popup it is in first.
+func (p *page) issueBubble(it Item, now time.Time, pal palette, closePopup func()) fyne.CanvasObject {
 	org, repo, _ := strings.Cut(it.Repo, "/")
 	state := "Open"
 	switch {
@@ -1903,8 +1904,13 @@ func (p *page) issueBubble(it Item, now time.Time, pal palette) fyne.CanvasObjec
 		place += "  ·  " + it.Sprint
 	}
 	tags.Add(container.NewCenter(caption(place, pal.soft)))
+	head := fittedLink(fmt.Sprintf("#%d  %s", it.Number, it.Title), it.URL)
+	if chat, ok := p.ui.ChatIcon(it.Title, it.URL).(*shell.ChatIcon); ok {
+		chat.Leaving = closePopup
+		head = container.NewBorder(nil, nil, nil, container.NewCenter(chat), head)
+	}
 	body := container.New(layout.NewCustomPaddedVBoxLayout(2),
-		fittedLink(fmt.Sprintf("#%d  %s", it.Number, it.Title), it.URL),
+		head,
 		tags,
 		caption(who, pal.soft),
 		caption(when, pal.soft),

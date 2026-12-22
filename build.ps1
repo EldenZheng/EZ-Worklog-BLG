@@ -30,6 +30,18 @@ try {
         $version = git describe --tags --always --dirty 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $version) { $version = 'dev' }
     }
+    # A gcc under a folder with a space in its name, such as one winget installs
+    # into the user's profile, cannot link. MinGW in its usual place can.
+    if (-not $env:CC -and (Test-Path -LiteralPath 'C:\mingw64\bin\gcc.exe')) {
+        $env:CC = 'C:/mingw64/bin/gcc.exe'
+        $env:PATH = 'C:\mingw64\bin;' + $env:PATH
+    }
+    # Go links in a randomly named temp folder, which an antivirus cannot be told
+    # to leave alone. One fixed folder can be excluded.
+    if (-not $env:GOTMPDIR) {
+        $env:GOTMPDIR = Join-Path $env:TEMP 'worklog-build'
+        New-Item -ItemType Directory -Force $env:GOTMPDIR | Out-Null
+    }
     # A private build copy keeps the cursor policy local to this application. The
     # same tool prepares it for build.sh, so every platform gets the same patches.
     go run ./tools/patchfyne

@@ -52,7 +52,8 @@ func SetItemTypes(k *shell.KanbanUI, selected []string) {
 // CardContents is a Kanban card's body; the Sprint Calendar's bubbles share
 // its look (shell.CardBody).
 func CardContents(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem) fyne.CanvasObject {
-	body := shell.CardBody(b, it, shell.CardOptions{Estimate: backend.SprintEstimate(it, backend.SprintTask{})})
+	options := shell.CardOptions{Estimate: backend.SprintEstimate(it, backend.SprintTask{}), Badge: k.Ui.ChatIcon(it.Title, it.URL)}
+	body := shell.CardBody(b, it, options)
 	if k.Filter == "all" && it.SprintID != "" {
 		for _, sprint := range b.Iterations() {
 			if sprint.ID == it.SprintID {

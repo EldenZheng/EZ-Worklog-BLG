@@ -507,7 +507,7 @@ func WeekIssuesPanel(ui *shell.UI, items []backend.WorklogItem, state string, ar
 		}
 	}
 	for _, t := range totals {
-		cards = append(cards, shell.IssueSummaryCardForRows(ui.Cfg, t.URL, t.Title, fmt.Sprintf("%dm", t.Minutes), logged, t.CodeReview))
+		cards = append(cards, ui.IssueSummaryCard(t.URL, t.Title, fmt.Sprintf("%dm", t.Minutes), logged, t.CodeReview))
 	}
 	cards = arrive.Reveal(cards, shell.ArriveDelays(len(cards)), nil)
 	return shell.IssueSummaryPanel("By Issue", summary, shell.IssueSummaryGrid(cards...), copySummary)
@@ -929,7 +929,7 @@ func dayRowCard(ui *shell.UI, r backend.Row, refresh func(), duplicate bool, pus
 	// Keep actions aligned even on meetings without a recording reminder.
 	whereLine := container.NewStack(shell.VGap(widget.NewLabel("").MinSize().Height))
 	if line := savedReferenceLine(ui, r, fallback); line != nil {
-		whereLine.Add(line)
+		whereLine.Add(ui.WithChatIcon(line, title.Text, r["issue"]))
 	}
 
 	// A click on the card opens it in the editor (see DragTile.OnTap), so it

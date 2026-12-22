@@ -30,10 +30,18 @@ In worklog remarks, paste a screenshot with **Ctrl+V** on Windows or **Command+V
 | **Meeting update** | A Thursday-to-Thursday commit calendar beside the local worklog entries for the same eight days, ready for the weekly update. |
 | **Status** | A month calendar; each day fills towards the daily target, coloured by organisation. |
 | **Report** | A payroll period — the 21st to the 20th — as stat tiles, a per-day bar chart, and the split by organisation. |
-| **Settings** | Identity, sources, organisation colours, salary, local storage breakdown and cleanup, historical GitHub backup, report range and app updates. [Storage guide below](#settings-storage-and-historical-backup). |
+| **Settings** | Identity, sources, organisation colours, salary, the menus on the bar and the one the app opens on, local storage breakdown and cleanup, historical GitHub backup, report range and app updates. [Storage guide below](#settings-storage-and-historical-backup). |
+| **EZ Chats** | Your Claude Code and Codex conversations, by repository, and a chat with either: paste images, press a button for a saved prompt or file, or carry the chat on in a terminal or from your phone. |
+| **EZ Worklog Enhancement** | The same for the app's own source: ask an agent to change the app, then close and rebuild it from there. Shown only where the source is beside the app, and hidden by a tick in Settings > Menus. |
 | **Kanban** | Issues and pull requests from your configured projects, with sprint dates and estimates. Filter by project or type; drag cards between statuses or onto a sprint to update GitHub. Drag a column's heading, or its check in the column filter (it lifts and follows the pointer), or click the menu icon at the filter's left (up and down per column), to reorder the columns; they slide into place and the order is kept. |
 | **Sprint Calendar** | A local week/month/sprint calendar using Status styling, editable durations and drag-and-drop planning across multiple days. |
 | **Projects** | All your saved projects, each built from parent issues: progress, workload, burn-up, weekly reports, forecasts, milestones, an editable issue list and a Gantt chart. [Full guide and GIFs below](#projects-all-your-projects-in-one-place). |
+
+**Settings > Menus** takes menus you do not use off the bar (the gear always
+stays) and picks the menu the app opens on, Log Work unless you change it. A
+menu taken off still opens from elsewhere, such as a card's speech bubble
+opening EZ Chats: it slides onto the bar while it is open and away when you
+leave it.
 
 Tapping an organisation in the shared Log Work / Log List / Status / Report colour keys hides its work across those views.
 Each key ends with Drafts Logs (yellow) and Planned Issues (purple), which hide
@@ -223,6 +231,103 @@ Click it to unfold the section; the page scrolls along as it opens.
 - **Export CSV** beside the filters exports every matching issue, including
   matches beyond the 150 displayed rows. A drill-down popup exports its list;
   the project menu exports the scoped project. Files go under `data/exports/`.
+
+### EZ Chats: chats with Claude and Codex
+
+**EZ Chats**, in the middle of the bar, lists every Claude Code and Codex conversation held
+in a clone under Settings > Repo folders, the latest used first. **Repos** groups
+them by repository and **Issues** by the first GitHub issue or pull request you
+named in them. Search by chat title, issue title or number, repository or
+branch; **+** starts a new one. A chat opens at its end, with the images you sent;
+**Load earlier** goes further back. Reading one starts nothing. Messages are set
+a size up, with room between their lines, in Segoe UI on Windows and Verdana
+on a Mac; **Message font** in Settings > EZ Chats picks another the computer
+has, or the app's own.
+
+Sending a message starts the agent's own program (`claude` or `codex`) on the
+account it is signed in with, and carries on that same conversation, so it can
+move between the app and a terminal. Keep it open in one of them at a time.
+**Open in terminal** lets go of it here first.
+
+- Enter sends, Shift+Enter starts a new line, Ctrl+V pastes an image.
+- While the agent works, the button beside the box reads **Stop**, and Esc in
+  the box does the same. Once something is written it reads **Queue**: Enter
+  and the button queue the message over the box; queued messages go one at a
+  time, each once the agent finishes the one before. **Send now** gives one to the agent at
+  once, into the answer it is writing; **Edit** takes it back into the box; the
+  bin drops it. **Stop**, or an agent that fails or closes, puts what is queued
+  back in the box.
+- Drag over the messages to select text, or double-click a word, then Ctrl+C or
+  a right click copies it. The icon beside an answer copies it as Markdown.
+- **Prompts** write a saved text in the message box, with the issue, repository,
+  branch and folder filled in. **Files** tell the agent to check a saved file or
+  folder. Neither sends. Both are edited in Settings > EZ Chats, for every
+  repository or one. A prompt with `{issue_url}` asks for the link in a chat that
+  names no issue or pull request.
+- Ask for a worklog and the answer gets **Create worklog**. It opens Log Work with
+  the date, minutes, link, time table and points filled in: **Worklog** for an
+  issue, **Code Review** for a pull request. Nothing is saved until you press
+  **Save draft** or **Save & push** there.
+- **Stop** (or Esc) ends what the agent is doing and keeps the chat.
+- The picker under **Send** changes the model that answers, on the fly: Claude
+  switches the chat it has open, Codex uses it from the next message. It lists
+  the models the agent offers once its limits are read. A chat stays with its
+  agent: Claude and Codex each keep their own record of the conversation and
+  cannot read the other's, so to go on with the other one, start a new chat.
+- Three chats work at once unless Settings says otherwise; more wait their turn.
+  Four idle Claude chats stay open, at about 200 MB each. Older ones close, which
+  also ends their remote control, and start again on the next message.
+
+**Limits and figures** stand at the right of the chat: how much of Claude's and
+Codex's plan limits is used and when each resets, then how full the chat's memory
+is, the time worked in it, the time logged on its issue, your messages, the files
+changed, the model, and the temp files the chat left, to delete one by one or
+together. Those are the ones in the chat's own folder (Claude's scratch folder and
+background logs, a folder the app gives each Codex chat, pictures you pasted);
+Settings clears the rest of the temp folder. Reading the limits sends no message and uses nothing up.
+They are read when the menu opens, after an answer, and by the refresh button. The
+bars icon in the chat's heading hides the column; a narrow window leaves it out.
+
+**EZ Worklog Enhancement**, beside EZ Chats, holds the chats about the app itself.
+It shows only when the source (`worklog-go`) is beside the app, and those chats are
+then not in EZ Chats; its tick in Settings > Menus takes it off the bar and keeps
+its chats. The agent is told that it runs inside the app
+and that the app stays open, so it does not build it or wait for you to close it.
+Its answers carry no **Create worklog**. Once the source has changed and none of
+its chats is working, a green **Close and rebuild** slides out beside the menu's
+name: the app builds itself in a temporary folder, and only when that worked does
+it swap the new version in, close and open again. A failed build leaves the app
+as it was, and **Ask to fix it** sends the errors to the agent. A chat that starts
+working while it builds is waited for: the button says **Rebuilds when chats
+finish**, and the new version goes in once they have. The app is built in
+`%TEMP%\worklog-build`; an antivirus that locks the new build away (Kaspersky
+does) needs that folder and `Worklog.exe` excluded.
+
+**From an issue**, the speech bubble on its card opens the latest chat about it. An
+outlined bubble with a plus means there is none yet, and starts one. It is on the
+cards in Kanban, the Sprint Calendar (blocks over 30 minutes), Log Work, Log List,
+Commit List, Meeting update and Projects. Starting one opens a form with the issue
+in the first message. Pick Claude, Codex or one of the **Other agents** in
+Settings > EZ Chats (another AI coding tool, such as Gemini CLI, run by its
+command), and a repository: the clones the issue's title seems to name come
+first, then every clone, then GitHub, which clones it. The suggestion is a guess,
+so check it. The agent works in a new git worktree and branch under the clone's
+`.claude/worktrees`, leaving the clone and any unsaved work alone; untick it to
+work in the clone itself. For an issue, the branch is the issue's own,
+`owner/repo/issues/123` like the ones GitHub's **Create a branch** makes: the app
+creates it on GitHub from the newest commit already there, linked to the issue
+under **Development**, and the chat works on it (a second chat on the same issue
+gets `-2`). One already on GitHub is followed instead. Untick **Create the issue's
+branch** to keep a plain branch; a chat about an issue that is not on its branch
+then shows **Create branch** in its heading. Remove one you are done with using `git worktree
+remove`. An agent of your own opens in a terminal, with the message on the
+clipboard.
+
+> **Know what is on by default.** Agents run any command and change any file
+> without asking, and an issue's comments, which others can write, are part of
+> what they read. Remote control is on too: whoever is signed in to your Claude
+> or ChatGPT account can run commands here through an open chat. Turn either off
+> in Settings > EZ Chats.
 
 ### Kanban and local sprint planning
 
@@ -504,6 +609,12 @@ backup does not contain. Read the confirmation before clearing a category.
   </tr>
 </table>
 
+**Space Management**, in the Settings sidebar, clears this computer's temp folder. It lists
+each item with its size and ticks only what has not changed for a week. Items
+with a git repository inside are marked and never ticked for you, links are not
+followed, and anything a program has open is skipped. Deleting is for good. Saved
+Claude and Codex chats are kept elsewhere and are not touched.
+
 ### Ways to log work
 
 The subtabs inside **Log Work** choose where an entry is filed. Every issue/PR
@@ -515,8 +626,8 @@ GitHub links.
 | **Commits** | Pushed commits grouped by date and referenced issue. Open a bubble, enter minutes and save or push. **Ignore** hides a group without claiming time; **Show ignored** lets you restore it. Commits whose subject starts with `chore` (such as `chore(ng21): …`) start out ignored. |
 | **Worklog** | Manual work against an existing issue. Paste the issue, enter minutes and remarks; pushing creates a Worklog sub-issue. |
 | **Code Review** | One PR: the app resolves the issue named by its `Refs`. If several issues are referenced, choose one beside the link. A direct issue works too. The entry carries a purple Code review badge. |
-| **Bulk Review** | A growing two-column PR/minutes sheet. It totals the rows and creates one daily `<Name> Code Review: <date>` issue in the configured bulk-review repository on push. |
-| **Meeting** | Meeting and ad-hoc time with an editable issue title, notes and optional recording link, filed in the configured meeting repository. |
+| **Bulk Review** | A growing two-column PR/minutes sheet. It totals the rows and creates one daily `<Name> - Bulk (<count>) Code Reviews: <date> - <what was reviewed>` issue in the configured bulk-review repository on push, under a parent task. **Parent title** says what was reviewed in both titles; blank lists the applets. |
+| **Meeting** | Meeting and ad-hoc time with an editable issue title, notes and optional recording link, filed in the configured meeting repository under a parent task named after the meeting. |
 | **Independent** | Group related work under one new Ad Hoc task in a repository you choose. Add a row per Worklog with its own title, remarks and minutes. Suggest can fill the combined parent title or each child title. The parent and each Worklog have separate Ad Hoc prefix checkboxes. |
 | **Create Weekday Support Slate** | Paste the team's support epic, choose the week, and tap any public holidays to skip them. **Save drafts** opens that week in **Saved locally** with turquoise drafts prefilled with the shift minutes from Settings. Push each entry on or after its Malaysia date. The first push creates your weekly epic. |
 | **Create Weekend Support Slate** | Paste the team's support epic, choose the week, and tap any weekday public holidays. **Save drafts** opens that week in the **Saved locally** calendar and puts a dark-blue draft on each day. Each draft has its own shift, title, and support questions. Push each entry on or after its Malaysia date. The first push creates your weekly epic, and past days get a `Logged for YYYY-MM-DD` line. |
@@ -535,7 +646,11 @@ The remarks editor counts towards the board's 1024-character limit. At the
 limit, **Separate worklog remarks** offers an animated checkbox; selecting it
 slides a second field in from the right. Edit the copy in that field to fit
 the remarks limit while keeping the full issue description.
-Regular worklogs, commits and single Code Reviews create sub-issues. Existing
+Regular worklogs, commits and single Code Reviews create sub-issues. A Meeting
+or Bulk Review dated from 21 November 2026 creates its own Worklog and files it
+under a new **Task**, such as `Alex: Meeting: 2026-12-16 - Sprint planning`, which
+is closed once linked. A Worklog that already has a parent keeps it. **Save &
+push** on an older entry with no parent adds one. Existing
 entries keep their original target when re-pushed. Every pushed worklog uses
 the **Worklog** GitHub issue type and writes the same minutes total to the
 issue's **Worklog Reported(mins)** field and the project's worklog minutes field,
@@ -566,10 +681,21 @@ not fill another day's shortage.
 
 ![Meeting worklog: edit the title, add an optional recording link, then slide out separate remarks for long notes](docs/meeting-worklog.gif)
 
-For **Meeting**, edit the title and notes freely. The optional recording link
+For **Meeting**, edit the title and notes freely. A title pasted from a calendar
+loses the spaces and marks that do not show (no-break and zero-width spaces,
+emoji variation marks) as it is pasted. The optional recording link
 is appended to the GitHub issue body as **Meeting Recording Link**. Leaving it
 blank shows a maroon **Missing Meeting Recording** badge on saved entry cards;
-saving and pushing remain available. The optional recording field sits below
+saving and pushing remain available. A link that joins the meeting (Meet, Teams,
+Zoom) or opens its calendar event or notes is called out under the field and
+counts as missing.
+
+**Parent issue (optional)**, on Meeting and Bulk Code Review, is the issue the
+Worklog goes under. Leave it blank and the push makes the parent Task the SOP asks
+for, named as the line under the field says (for a meeting,
+`<you>: Meeting: <date> - <title>`). Paste an issue link to file it there instead;
+a Worklog already pushed moves to it on the next push. After a push, the saved
+card links the parent as **Parent #123**. The optional recording field sits below
 the worklog remarks. Older daily meeting entries
 keep their original issue when edited or re-pushed. The local Sprint Calendar
 MEETING placeholder is a plan, separate from a logged meeting.
@@ -901,6 +1027,7 @@ Each menu has its own package; anything two menus share lives under `shared`.
 | `internal/menus/report` | Report, its chart and CSV export |
 | `internal/menus/settings` | Settings |
 | `internal/menus/notifications` | Notifications (the bell beside the gear): the Discord posts and their scheduled tasks |
+| `internal/menus/sessions` | EZ Chats: the list of Claude and Codex chats, the chat, and the form that starts one |
 | `internal/menus/kanban` | Kanban board |
 | `internal/menus/sprintcalendar` | Sprint Calendar and plan upkeep |
 | `internal/menus/projects` | Projects: saved projects, child-issue fetch, figures and charts |

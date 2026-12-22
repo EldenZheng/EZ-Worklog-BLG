@@ -5,17 +5,53 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-var meetingRecordingLine = regexp.MustCompile(`(?im)^\s*Meeting Recording Link:\s*https?://\S+`)
+var meetingRecordingLine = regexp.MustCompile(`(?im)^\s*Meeting Recording Link:\s*(https?://\S+)`)
 
+// MissingMeetingRecording says a meeting has no link to its recording: none at
+// all, or one that only joins the meeting or opens its notes.
 func MissingMeetingRecording(r Row) bool {
-	if r["type"] != KindMeeting || strings.TrimSpace(r["meeting_recording"]) != "" {
+	if r["type"] != KindMeeting {
 		return false
 	}
+	if link := strings.TrimSpace(r["meeting_recording"]); link != "" {
+		return NotARecording(link) != ""
+	}
 	// Older entries put the recording in their notes before it had a field.
-	return !meetingRecordingLine.MatchString(r["issue_body"]) && !meetingRecordingLine.MatchString(r["remarks"]) && !meetingRecordingLine.MatchString(r["description"])
+	for _, text := range []string{r["issue_body"], r["remarks"], r["description"]} {
+		if m := meetingRecordingLine.FindStringSubmatch(text); m != nil {
+			return NotARecording(m[1]) != ""
+		}
+	}
+	return true
+}
+
+// NotARecording is what a link is instead of a meeting's recording, as a
+// sentence for the user; "" when it may be one.
+func NotARecording(link string) string {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return ""
+	}
+	host, path := strings.ToLower(u.Hostname()), strings.ToLower(u.Path)
+	on := func(domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
+	in := func(starts ...string) bool {
+		return slices.ContainsFunc(starts, func(start string) bool { return strings.HasPrefix(path, start) })
+	}
+	switch {
+	case host == "meet.google.com",
+		(host == "teams.microsoft.com" || host == "teams.live.com") && in("/l/meetup-join", "/meet/"),
+		on("zoom.us") && in("/j/", "/my/", "/w/", "/s/"):
+		return "This link joins the meeting. Paste the link to its recording."
+	case host == "calendar.google.com":
+		return "This link opens the calendar event. Paste the link to the recording."
+	case host == "docs.google.com" && in("/document/"):
+		return "This link opens the meeting's notes. Paste the link to the recording."
+	}
+	return ""
 }
 
 func MeetingEntryBody(r Row) (string, error) {

@@ -565,10 +565,17 @@ func savedReferenceLine(ui *shell.UI, r backend.Row, fallback string) fyne.Canva
 	// A meeting has its own title and needs no issue reference. Keep its
 	// recording reminder even when the issue was already created on a push.
 	if r["type"] == backend.KindMeeting {
-		if backend.MissingMeetingRecording(r) {
-			return container.NewHBox(shell.MissingMeetingRecordingTag())
+		line := container.NewHBox()
+		if link := parentLink(r); link != nil {
+			line.Add(link)
 		}
-		return nil
+		if backend.MissingMeetingRecording(r) {
+			line.Add(shell.MissingMeetingRecordingTag())
+		}
+		if len(line.Objects) == 0 {
+			return nil
+		}
+		return line
 	}
 	label, issueURL := backend.OrDefault(r["issue"], fallback), ""
 	issue, _ := backend.IssueRefFromAny(r["issue"])
@@ -606,10 +613,23 @@ func savedReferenceLine(ui *shell.UI, r backend.Row, fallback string) fyne.Canva
 		}
 		beside = savedCommitLinks(ui, refs)
 	}
+	if backend.RowIsBulkCodeReview(r) {
+		beside = parentLink(r)
+	}
 	if beside == nil {
 		return where
 	}
 	return container.New(&RefTagLayout{Full: full}, where, beside)
+}
+
+// parentLink opens the issue the last push filed r's Worklog under; nil when
+// there is none.
+func parentLink(r backend.Row) fyne.CanvasObject {
+	owner, repo, num, err := backend.SplitIssue(r["parent_ref"])
+	if err != nil || (r["type"] != backend.KindMeeting && !backend.RowIsBulkCodeReview(r)) {
+		return nil
+	}
+	return shell.NewHoverLink(fmt.Sprintf("Parent #%d", num), fmt.Sprintf("https://github.com/%s/%s/issues/%d", owner, repo, num))
 }
 
 func savedCommitLinks(ui *shell.UI, refs []backend.CommitRef) fyne.CanvasObject {

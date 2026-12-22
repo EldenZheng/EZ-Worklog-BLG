@@ -56,6 +56,16 @@ func pushSavedEntryNow(ui *shell.UI, r backend.Row, popup *shell.PopupSequence, 
 	// The Worklog and its commits' references share this one progress bar.
 	var plans []backend.PullRequestPlan
 	finish := func() { done(r, res, plans, pushErr) }
+	// A meeting or bulk review has its own Worklog issue; once that is pushed
+	// it goes under a parent Task, in the last part of the same bar.
+	const parentStart = 90
+	fileUnderParent := func() {
+		if pushErr != nil || !backend.HasWorklogParent(r) {
+			return
+		}
+		progress(backend.FetchProgress{Done: parentStart, Total: 100, Stage: "Filing under its parent"})
+		res = backend.AddWorklogParent(ui.Cfg, r, res)
+	}
 	ui.Async(func() error {
 		r, pushErr = ui.Store.ResolveRemarkImages(ui.Cfg, r)
 		if pushErr != nil {
@@ -77,16 +87,19 @@ func pushSavedEntryNow(ui *shell.UI, r backend.Row, popup *shell.PopupSequence, 
 		r = ui.Store.CheckRowMerged(r)
 		body := backend.TrimRemarks(backend.OrDefault(r["remarks"], r["description"]))
 		if r["type"] == backend.KindMeeting && (r["meeting_title"] != "" || r["meeting_recording"] != "") {
-			res, pushErr = backend.PushMeetingEntry(ui.Cfg, r, progress)
+			res, pushErr = backend.PushMeetingEntry(ui.Cfg, r, scaledProgress(progress, parentStart))
+			fileUnderParent()
 			return nil
 		}
 		if r["type"] == backend.KindIndependent && backend.RowPushMode(r) == "issue" {
-			res, pushErr = backend.PushIndependentEntry(ui.Cfg, r, progress)
+			res, pushErr = backend.PushIndependentEntry(ui.Cfg, r, scaledProgress(progress, parentStart))
+			fileUnderParent()
 			return nil
 		}
 		res, pushErr = backend.PushEntry(ui.Cfg, r["issue"], r["date"], r["owner"],
 			r.Minutes(), body, backend.WorklogIssueBody(r, body), backend.RowPushMode(r), r["issue_url"],
 			backend.SubTitleBaseFor(ui.Cfg, r), scaledProgress(progress, pushShare(r)))
+		fileUnderParent()
 		if pushErr == nil {
 			plans = planPullRequests(ui, refsAfterPush(ui, r, &res, popup))
 		}
@@ -109,7 +122,8 @@ func pushSavedEntryNow(ui *shell.UI, r backend.Row, popup *shell.PopupSequence, 
 			})
 			composer.Advance(checkShare)
 			ui.Async(func() error {
-				res, pushErr = backend.PushDailyReview(ui.Cfg, plan, composer.Phase(100-checkShare))
+				res, pushErr = backend.PushDailyReview(ui.Cfg, plan, composer.Phase(parentStart-checkShare))
+				fileUnderParent()
 				return nil
 			}, finish)
 		}

@@ -103,7 +103,9 @@ func TestSettingsIdentityAndUpdatesStayFixedWhileStorageScrolls(t *testing.T) {
 					worklog = text
 				}
 			case "Projects":
-				projects = text
+				if text.TextStyle.Bold { // the heading, not the Menus tick
+					projects = text
+				}
 			case "Storage":
 				storage = text
 			case "Updates":

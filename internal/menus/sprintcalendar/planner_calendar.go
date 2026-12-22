@@ -649,9 +649,13 @@ func plannerCardTitled(k *shell.KanbanUI, c backend.SprintCandidate, index int, 
 	} else {
 		// Kanban's card, with the issue's planned block count as a gold badge
 		// at the right of its link, like the tray's own count.
-		var badge fyne.CanvasObject
+		badge := k.Ui.ChatIcon(linked.Title, linked.URL)
 		if index < 0 && len(t.Blocks) > 0 {
-			badge = shell.CountBadge(len(t.Blocks))
+			count := shell.CountBadge(len(t.Blocks))
+			if badge != nil {
+				count = container.NewHBox(container.NewCenter(badge), container.NewCenter(count))
+			}
+			badge = count
 		}
 		body := shell.CardBody(b, it, shell.CardOptions{Link: linked.URL, LinkLabel: shell.ShortIssueRef(linked.URL), Title: linked.Title, Estimate: duration, Badge: badge})
 		if finished {
@@ -674,6 +678,9 @@ func plannerCardTitled(k *shell.KanbanUI, c backend.SprintCandidate, index int, 
 		if c.Key == shell.PlannerMeetingKey {
 			// A meeting has no issue to open: a click describes it instead.
 			card.OnTap = func() { editMeetingNote(k, c, index) }
+		} else if chat, ok := k.Ui.ChatIcon(linked.Title, linked.URL).(*shell.ChatIcon); ok {
+			face.chat = chat
+			chat.SetHoverParent(face.chatHover)
 		}
 		face.finished = finished
 		face.onDelete = func() { confirmDeleteBlock(k, c, index) }

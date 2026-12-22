@@ -11,7 +11,6 @@ import (
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
-	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/assemble"
 	"worklog/internal/menus/commitlist"
@@ -22,6 +21,7 @@ import (
 	"worklog/internal/menus/notifications"
 	"worklog/internal/menus/projects"
 	"worklog/internal/menus/report"
+	"worklog/internal/menus/sessions"
 	"worklog/internal/menus/settings"
 	"worklog/internal/menus/sprintcalendar"
 	"worklog/internal/menus/status"
@@ -152,38 +152,28 @@ func main() {
 			ui.LoadReport(false)
 		case shell.ProjectsTabName:
 			projects.Open(ui)
+		case shell.SessionsTabName:
+			sessions.Open(ui)
+		case shell.EnhancementTabName:
+			sessions.OpenEnhancement(ui)
 		case shell.SettingsTabName:
 			settings.LoadGitHubProfile(ui, false)
 		}
 	}
 	shell.FitScreen(w, ui.Tabs)
-	// Kanban changes still queued for GitHub are lost if the app quits, so
-	// ask first.
+	// Kanban changes still queued for GitHub are lost if the app quits, and
+	// chats at work are cut short, so ask first.
 	w.SetCloseIntercept(func() {
-		n := 0
-		if ui.Kanban != nil {
-			n = ui.Kanban.PendingWrites()
-		}
-		if n == 0 {
-			w.Close()
-			return
-		}
-		// Built from the shared buttons rather than Fyne's stock confirm, whose Yes
-		// is Fyne's default blue. Closing anyway throws the changes away, so it
-		// is the red removal pill.
-		msg := widget.NewLabel(fmt.Sprintf("%d Kanban change(s) have not reached GitHub yet. Close anyway and lose them?", n))
-		msg.Wrapping = fyne.TextWrapWord
-		var popup *widget.PopUp
-		keep := widget.NewButton("Keep waiting", func() { shell.ClosePopUp(popup) })
-		quit := widget.NewButton("Close anyway", func() { w.Close() })
-		popup = ui.ShowConfirmation("Changes still saving", msg, shell.DialogButtons(keep, shell.DestructiveButton(quit)))
+		sessions.AskToClose(ui, "Close anyway", w.Close)
 	})
 
 	logwork.DrawRecent(ui)
 	if !has {
 		ui.Tabs.SelectIndex(shell.SettingsTabIndex) // Settings first run
+	} else {
+		ui.Tabs.SelectStart(ui.Cfg.StartMenu)
 	}
-	// "Log Work" is the tab shown at startup, so OnSelected never fires for it.
+	// Log Work, the tab open as the bar is built, never fires OnSelected.
 	// Kick the first fetch off here, after a beat, so the window is up before
 	// the list starts changing under it.
 	go func() {
@@ -191,6 +181,7 @@ func main() {
 		fyne.Do(func() {
 			ui.LoadSavedIssueInfos()
 			ui.LoadPending(false)
+			sessions.Prepare(ui)
 			// Quiet: it only shows itself if there is an update to offer.
 			settings.CheckForUpdates(ui, false)
 			// Until the user ticks "Don't show this again".
@@ -219,4 +210,5 @@ func main() {
 	defer close(closed)
 	go logwork.WatchDay(ui, startDay, closed)
 	w.ShowAndRun()
+	backend.CloseAgents()
 }

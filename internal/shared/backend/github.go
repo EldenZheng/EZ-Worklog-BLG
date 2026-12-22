@@ -2412,6 +2412,8 @@ type PushResult struct {
 	FieldsSet []string `json:"fields_set"`
 	Notes     []string `json:"notes"`
 	Problems  []string `json:"problems"`
+	// Parent is the issue (owner/repo#123) the Worklog was filed under.
+	Parent string `json:"parent,omitempty"`
 }
 
 // Complete reports whether everything the push set out to write landed.

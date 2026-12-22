@@ -7,8 +7,9 @@ package settings
 #include <shobjidl.h>
 #include <stdint.h>
 
-// The native Common Item Dialog is the Explorer-style folder selector.
-static HRESULT pick_backup_folder(uintptr_t owner, const wchar_t *initial, wchar_t **path) {
+// The native Common Item Dialog is the Explorer-style folder selector, or with
+// files set, its file selector.
+static HRESULT pick_path(uintptr_t owner, int files, const wchar_t *title, const wchar_t *initial, wchar_t **path) {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) return hr;
     IFileOpenDialog *picker = NULL;
@@ -18,8 +19,8 @@ static HRESULT pick_backup_folder(uintptr_t owner, const wchar_t *initial, wchar
         DWORD options = 0;
         hr = IFileOpenDialog_GetOptions(picker, &options);
         if (SUCCEEDED(hr)) hr = IFileOpenDialog_SetOptions(picker,
-            options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
-        if (SUCCEEDED(hr)) hr = IFileOpenDialog_SetTitle(picker, L"Choose history backup folder");
+            options | (files ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
+        if (SUCCEEDED(hr)) hr = IFileOpenDialog_SetTitle(picker, title);
         if (SUCCEEDED(hr) && initial && initial[0]) {
             IShellItem *folder = NULL;
             if (SUCCEEDED(SHCreateItemFromParsingName(initial, NULL, &IID_IShellItem, (void **)&folder))) {
@@ -56,6 +57,18 @@ import (
 )
 
 func pickBackupFolder(ui *shell.UI, initial string, done func(string, error)) {
+	pickPath(ui, false, "Choose history backup folder", initial, done)
+}
+
+func pickSavedPath(ui *shell.UI, file bool, done func(string, error)) {
+	title := "Choose a folder"
+	if file {
+		title = "Choose a file"
+	}
+	pickPath(ui, file, title, "", done)
+}
+
+func pickPath(ui *shell.UI, file bool, title, initial string, done func(string, error)) {
 	var owner uintptr
 	if native, ok := ui.Win.(driver.NativeWindow); ok {
 		native.RunNative(func(context any) {
@@ -65,7 +78,7 @@ func pickBackupFolder(ui *shell.UI, initial string, done func(string, error)) {
 		})
 	}
 	if owner == 0 {
-		done("", fmt.Errorf("the native folder picker needs an open app window"))
+		done("", fmt.Errorf("the native picker needs an open app window"))
 		return
 	}
 	var folder string
@@ -79,8 +92,18 @@ func pickBackupFolder(ui *shell.UI, initial string, done func(string, error)) {
 			pickerErr = err
 			return nil
 		}
+		heading, err := windows.UTF16FromString(title)
+		if err != nil {
+			pickerErr = err
+			return nil
+		}
+		files := C.int(0)
+		if file {
+			files = 1
+		}
 		var selected *C.wchar_t
-		hr := uint32(C.pick_backup_folder(C.uintptr_t(owner), (*C.wchar_t)(unsafe.Pointer(&start[0])), &selected))
+		hr := uint32(C.pick_path(C.uintptr_t(owner), files, (*C.wchar_t)(unsafe.Pointer(&heading[0])),
+			(*C.wchar_t)(unsafe.Pointer(&start[0])), &selected))
 		if selected != nil {
 			defer C.CoTaskMemFree(C.LPVOID(unsafe.Pointer(selected)))
 		}
@@ -88,7 +111,7 @@ func pickBackupFolder(ui *shell.UI, initial string, done func(string, error)) {
 			return nil
 		} // user cancelled
 		if int32(hr) < 0 {
-			pickerErr = fmt.Errorf("Windows folder picker failed (0x%08X)", hr)
+			pickerErr = fmt.Errorf("the Windows picker failed (0x%08X)", hr)
 			return nil
 		}
 		if selected != nil {

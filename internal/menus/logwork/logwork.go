@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"image/color"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,6 +23,18 @@ import (
 )
 
 // ============================ Log tab ============================
+
+// fillWorklog fills the form in from a chat; BuildLogTab sets it.
+var fillWorklog func(shell.WorklogDraft)
+
+// FillWorklog opens Log Work with its form filled in from a chat. Nothing is
+// saved until the user presses Save draft or Save & push there.
+func FillWorklog(ui *shell.UI, d shell.WorklogDraft) {
+	if ui.Tabs != nil {
+		ui.Tabs.SelectName(shell.LogWorkTabName)
+	}
+	fillWorklog(d)
+}
 
 func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	kind := "commit"
@@ -81,6 +94,19 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	mText.growWithText(4, func() { shell.Relayout(ui.LogBody) })
 	recordingRow := meetingRecordingField(mRecording)
 	recordingRow.Hide()
+	var bulk *bulkSheet
+	mParent := newParentField(ui, "", func() backend.Row {
+		r := backend.Row{"type": kind, "date": backend.OrDefault(mDate.ISO(), shell.Today()), "owner": strings.TrimSpace(ui.Cfg.WorklogOwner)}
+		if kind == backend.KindBulkReview {
+			r["parent_title"], r["issue_body"] = bulk.parent.Text(), bulk.titleSource()
+		} else {
+			r["meeting_title"] = backend.OrDefault(strings.TrimSpace(mDesc.Text), "<meeting title>")
+		}
+		return r
+	})
+	parentRow := mParent.View
+	parentRow.Hide()
+	keepTitlePlain(mDesc, mParent.refresh)
 
 	mModeVal := func() string { return "subissue" }
 
@@ -120,8 +146,12 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 
 	// "Bulk Review" is a sheet with a row per PR: its link, minutes and
 	// worklog remarks. Its items feed the issue body and Worklog remarks.
-	bulk := newBulkSheet(ui, func() { shell.Relayout(ui.LogBody) }, func(m string) { mMsg.SetText(m) })
+	bulk = newBulkSheet(ui, func() { shell.Relayout(ui.LogBody) }, func(m string) { mMsg.SetText(m) })
+	bulk.parent.changed = mParent.refresh
 	bulk.OnTotal = func(total int) {
+		if kind == backend.KindBulkReview {
+			mParent.refresh()
+		}
 		if total == 0 {
 			mMin.SetText("")
 		} else {
@@ -210,6 +240,14 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			mMsg.SetText("Pick a date.")
 			return
 		}
+		parentRef := ""
+		if kind == backend.KindMeeting || kind == backend.KindBulkReview {
+			var err error
+			if parentRef, err = mParent.Ref(); err != nil {
+				mMsg.SetText("Parent issue: " + err.Error())
+				return
+			}
+		}
 		// Worklog and review entries have a generated description.
 		desc := strings.TrimSpace(mDesc.Text)
 		if kind == backend.KindOther || kind == backend.KindCodeReview || kind == backend.KindBulkReview {
@@ -253,6 +291,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 				return
 			}
 			row["mode"] = "issue"
+			row["parent_issue"] = parentRef
 		case backend.KindOther:
 			ref, err := backend.IssueRefFromAny(mIssue.Text)
 			if err != nil {
@@ -274,6 +313,8 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 			// The daily issue is found or created on the first push, matching
 			// the meeting flow and keeping GitHub untouched for drafts.
 			row["mode"] = "issue"
+			row["parent_title"] = bulk.parent.Text()
+			row["parent_issue"] = parentRef
 		}
 		made, err := ui.Store.AppendRows([]backend.Row{row})
 		if err != nil {
@@ -285,6 +326,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		resetForm := func() {
 			mDesc.SetText("")
 			mRecording.SetText("")
+			mParent.entry.SetText("")
 			mMin.SetText("")
 			mText.clear()
 			mWorklogTitle.entry.SetText("")
@@ -455,6 +497,7 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		worklogTitleRow,
 		remarksRow,
 		recordingRow,
+		parentRow,
 		actionRow, mMsg,
 	)
 	manualPane.Hide()
@@ -514,6 +557,10 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 		// issue link and a new issue's title at the same time.
 		shell.ShowIf(descRow, kind == backend.KindMeeting)
 		shell.ShowIf(recordingRow, kind == backend.KindMeeting)
+		shell.ShowIf(parentRow, kind == backend.KindMeeting || kind == backend.KindBulkReview)
+		if parentRow.Visible() {
+			mParent.refresh()
+		}
 		// The ratio layout hands the hidden Minutes share back to Date.
 		shell.ShowIf(minutesField, kind != backend.KindBulkReview && kind != backend.KindIndependent)
 		shell.ShowIf(otherRow, kind == backend.KindOther)
@@ -567,6 +614,9 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	mDate.OnChanged = func(iso string) {
 		if prevDateChange != nil {
 			prevDateChange(iso)
+		}
+		if parentRow.Visible() {
+			mParent.refresh()
 		}
 		switch kind {
 		case backend.KindMeeting:
@@ -696,6 +746,46 @@ func BuildLogTab(ui *shell.UI) fyne.CanvasObject {
 	}
 	ui.LogBody.Layout = &calendarPageLayout{body: ui.LogBody.Layout, pin: pinWeekdays}
 	logScroll.OnScrolled = func(fyne.Position) { pinWeekdays() }
+
+	fill := func(d shell.WorklogDraft) {
+		field, tab := mIssue, "Worklog"
+		if _, isPR := backend.CanonicalPullRequestURL(d.Link); isPR {
+			field, tab = review.Entry, "Code Review"
+		}
+		seg.SetSelected(tab)
+		mIssue.SetText("")
+		review.Reset()
+		field.SetText(d.Link)
+		mDate.Set(shell.Today())
+		mMin.SetText("")
+		if d.Minutes > 0 {
+			mMin.SetText(strconv.Itoa(d.Minutes))
+		}
+		mWorklogTitle.entry.SetText("")
+		mText.fill(d.Table, d.Points, strings.TrimSpace(ui.Cfg.TitleCLI) != "")
+		say := "Filled in from the chat. Check it, then save or push."
+		switch {
+		case d.Link == "":
+			say = "Filled in from the chat. Add the issue link: the chat did not name one."
+		case d.Minutes == 0:
+			say = "Filled in from the chat. Add the minutes: the answer did not say."
+		}
+		mMsg.SetText(say)
+		logScroll.ScrollToTop()
+	}
+	fillWorklog = func(d shell.WorklogDraft) {
+		sheet := kind == backend.KindBulkReview || kind == backend.KindIndependent // its minutes are a sum
+		if strings.TrimSpace(mText.desc.Text+mText.Remarks.Text+mIssue.Text+review.Entry.Text) == "" && (sheet || strings.TrimSpace(mMin.Text) == "") {
+			fill(d)
+			return
+		}
+		var popup *widget.PopUp
+		about := widget.NewLabel("The Log Work form already holds something you have not saved. Replace it with the worklog from the chat?")
+		about.Wrapping = fyne.TextWrapWord
+		popup = ui.ShowConfirmation("Replace what is in the form?", about, shell.RemovalButtons(
+			widget.NewButton("Keep it", func() { shell.ClosePopUp(popup) }),
+			widget.NewButton("Replace", func() { shell.ClosePopUp(popup); fill(d) })))
+	}
 	// No shade at the scroll's top edge: it fell across the pinned weekday
 	// headings once the page scrolled.
 	return container.NewStack(shell.NoScrollShadow(logScroll), ui.DragLayer)
@@ -1198,14 +1288,19 @@ func groupBubble(ui *shell.UI, g backend.Group, underHeading bool, pushOrder int
 	// The title gets the full width. The secondary action has its own short
 	// row so it cannot squeeze every line of a long title into a narrow column.
 	// Its hover fades in and out as the saved cards' Delete does.
-	actionRow := container.NewHBox(layout.NewSpacer(), shell.FadeHover(skip))
+	actionRow := container.NewHBox()
 	for _, c := range g.Commits {
 		if c.Local {
 			// Only on this machine: its reference goes on before it is pushed.
-			actionRow = container.NewHBox(container.NewCenter(shell.PendingPushTag()), layout.NewSpacer(), shell.FadeHover(skip))
+			actionRow.Add(container.NewCenter(shell.PendingPushTag()))
 			break
 		}
 	}
+	actionRow.Add(layout.NewSpacer())
+	if chat := ui.ChatIcon(info.Title, g.Issue); chat != nil {
+		actionRow.Add(container.NewCenter(chat))
+	}
+	actionRow.Add(shell.FadeHover(skip))
 	alignedFooter := container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), theme.InnerPadding()), footer)
 	body := container.NewBorder(nil, container.NewVBox(alignedFooter, actionRow), nil, nil, withPushOrder(titleLbl, pushOrder))
 
@@ -1463,6 +1558,22 @@ func (t *commitText) growWithText(minRows int, relayout func()) {
 	}
 }
 
+// fill puts in a worklog that came with a table of its time. The issue gets
+// both; the board's remarks get the points alone, cut down by the AI when they
+// are too long for it.
+func (t *commitText) fill(table, points string, ai bool) {
+	t.clear()
+	if table == "" && len(points) <= backend.RemarkCap {
+		t.desc.SetText(points)
+		return
+	}
+	t.desc.SetText(strings.TrimSpace(table + "\n\n" + points))
+	if len(points) <= backend.RemarkCap || !ai {
+		t.Remarks.SetText(points)
+	}
+	t.Separate.SetChecked(true)
+}
+
 // clear empties both boxes and goes back to the one box.
 func (t *commitText) clear() {
 	t.Separate.SetChecked(false)
@@ -1654,6 +1765,9 @@ func applyPushResult(ui *shell.UI, id string, res backend.PushResult) (string, b
 	if res.Complete() {
 		patch["pushed_at"] = time.Now().Format("2006-01-02T15:04:05")
 	}
+	if res.Parent != "" {
+		patch["parent_ref"] = res.Parent
+	}
 	if err := ui.Store.UpdateRow(id, patch); err != nil {
 		ui.Errf(err)
 	} else if res.Complete() {
@@ -1807,10 +1921,47 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 				}
 			}, func(m string) { msg.SetText(m) })
 			sheet.SetItems(items)
+			sheet.parent.entry.SetText(r["parent_title"])
 			sheet.OnTotal = func(total int) { minE.SetText(strconv.Itoa(total)) }
 			minE.Disable()
 		}
 	}
+	// A meeting or bulk review goes under an issue of the user's or a new Task.
+	var parent *parentField
+	if r["type"] == backend.KindMeeting || backend.RowIsBulkCodeReview(r) {
+		parent = newParentField(ui, r["parent_issue"], func() backend.Row {
+			now := maps.Clone(r)
+			now["date"] = dateE.ISO()
+			now["owner"] = strings.TrimSpace(ownE.Text)
+			if r["type"] == backend.KindMeeting {
+				now["meeting_title"] = strings.TrimSpace(descE.Text)
+			}
+			if sheet != nil {
+				now["parent_title"], now["issue_body"], now["remarks"] = sheet.parent.Text(), sheet.titleSource(), ""
+			}
+			return now
+		})
+		ownE.OnChanged = func(string) { parent.refresh() }
+		dateChanged := dateE.OnChanged
+		dateE.OnChanged = func(iso string) {
+			if dateChanged != nil {
+				dateChanged(iso)
+			}
+			parent.refresh()
+		}
+		if sheet != nil {
+			sheet.parent.changed = parent.refresh
+			total := sheet.OnTotal
+			sheet.OnTotal = func(mins int) { total(mins); parent.refresh() }
+		}
+		parent.refresh()
+	}
+	keepTitlePlain(descE, func() {
+		if parent != nil {
+			parent.refresh()
+		}
+	})
+	keepTitlePlain(parentTitleE, nil)
 	// Only entries filed under a parent get a separate Worklog title.
 	hasWorklogTitle := !createsOwnIssue || isIndependentBatch
 	titleF := newWorklogTitleField(ui, r["worklog_title"],
@@ -1867,6 +2018,13 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 			msg.SetText("Keep the original issue when adding its commits to this entry.")
 			return
 		}
+		parentRef := ""
+		if parent != nil {
+			if parentRef, err = parent.Ref(); err != nil {
+				msg.SetText("Parent issue: " + err.Error())
+				return
+			}
+		}
 		issE.SetText(issue)
 		patch := backend.Row{
 			"date": date, "minutes": strconv.Itoa(mins),
@@ -1880,6 +2038,12 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 		}
 		if commitDate != "" {
 			patch["commit_date"] = commitDate
+		}
+		if sheet != nil {
+			patch["parent_title"] = sheet.parent.Text()
+		}
+		if parent != nil {
+			patch["parent_issue"] = parentRef
 		}
 		if r["type"] == backend.KindMeeting {
 			patch["display_title"] = ""
@@ -2131,6 +2295,9 @@ func RowEditor(ui *shell.UI, r backend.Row, refresh func(), onFinished func()) e
 	top = append(top, fields)
 	if !isIndependent {
 		top = append(top, descriptionField)
+	}
+	if parent != nil {
+		top = append(top, parent.View)
 	}
 	return editorForm{
 		picker:  picker,

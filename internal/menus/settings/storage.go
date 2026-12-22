@@ -316,8 +316,12 @@ func storagePanel(ui *shell.UI, scroll *container.Scroll) (fyne.CanvasObject, fu
 	history = storageFold("History Backup", container.NewVBox(note, tightLines(goldText(historyTotal), historyText), location, backupActions), false, nil,
 		func(final bool) { shell.Reflow(final, scroll, panel, historyTop, history) })
 	historyTop = sidebarSectionTop(history)
+	var temp *fyne.Container
+	var tempTop fyne.CanvasObject
+	temp = tempFold(ui, func(final bool) { shell.Reflow(final, scroll, panel, tempTop, temp) })
+	tempTop = sidebarSectionTop(temp)
 	// The status stays outside the fold: it also reports Data + Backups clears.
-	panel = container.NewVBox(storageTop, sidebarSectionTop(categoryList), historyTop, status)
+	panel = container.NewVBox(tempTop, storageTop, sidebarSectionTop(categoryList), historyTop, status)
 	measure()
 	return panel, measure
 }

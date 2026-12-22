@@ -8,6 +8,17 @@ import (
 	"worklog/internal/shared/backend"
 )
 
+// SessionIssue is the issue a chat with an AI agent is about.
+type SessionIssue struct{ Title, URL string }
+
+// WorklogDraft is a worklog an AI agent wrote in a chat.
+type WorklogDraft struct {
+	Link    string // the issue or pull request it is for, "" when not known
+	Minutes int    // 0 when the answer did not say
+	Table   string // where the time went, in Markdown
+	Points  string // what was done, in Markdown
+}
+
 // Hooks lets shared code reach functions that live in a menu package
 // without importing it. main wires every hook before the window opens.
 var Hooks struct {
@@ -49,9 +60,19 @@ var Hooks struct {
 	// EntryPushed is told of each entry pushed in full, its issue titled title.
 	EntryPushed func(ui *UI, r backend.Row, title string)
 	// PlannedLines lists what a day's planned minutes are made of.
-	PlannedLines    func(*UI, string, []backend.WorklogItem, []backend.Row) []PlannedLine
-	RenderPending   func(*UI)
-	SetSupport      func(*UI, bool, ...string)
+	PlannedLines  func(*UI, string, []backend.WorklogItem, []backend.Row) []PlannedLine
+	RenderPending func(*UI)
+	// AgentSettingsChanged brings open chats in line with Settings.
+	AgentSettingsChanged func(*UI)
+	SetSupport           func(*UI, bool, ...string)
+	// FillWorklog opens Log Work with its form filled in from a chat.
+	FillWorklog func(*UI, WorklogDraft)
+	// StartSession opens the form that starts a chat with an AI agent about
+	// issue. OpenChat opens the latest chat held about it, or that form when
+	// HasChat says there is none.
+	StartSession    func(ui *UI, issue SessionIssue)
+	OpenChat        func(ui *UI, issue SessionIssue)
+	HasChat         func(ui *UI, link string) bool
 	SupportOn       func(*UI, string) bool
 	WeekBoardsPanel func(*UI, string, string) fyne.CanvasObject
 	WeekIssuesPanel func(*UI, []backend.WorklogItem, string, *Arrival) fyne.CanvasObject

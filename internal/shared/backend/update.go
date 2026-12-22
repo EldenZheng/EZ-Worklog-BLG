@@ -165,6 +165,13 @@ func InstallUpdate(downloaded, exe string) error {
 	return nil
 }
 
+// RestorePrevious puts back the binary InstallUpdate replaced, for a new one
+// that does not start.
+func RestorePrevious(exe string) error {
+	_ = os.Remove(exe)
+	return os.Rename(exe+previousSuffix, exe)
+}
+
 // RemovePreviousBinary deletes the binary the last update replaced. Run at
 // start-up, when nothing is running from it any more.
 func RemovePreviousBinary(exe string) {

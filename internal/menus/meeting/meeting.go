@@ -308,7 +308,7 @@ func meetingRowsPanel(ui *shell.UI, days []string, arrive *shell.Arrival) fyne.C
 		items.Add(empty)
 	}
 	for _, p := range pairs {
-		items.Add(shell.IssueSummaryCardForRows(ui.Cfg, p.key, p.title, fmt.Sprintf("%dm", p.mins), p.rows, false))
+		items.Add(ui.IssueSummaryCard(p.key, p.title, fmt.Sprintf("%dm", p.mins), p.rows, false))
 	}
 	arrive.RevealIn(items)
 	totalLine := widget.NewLabelWithStyle(

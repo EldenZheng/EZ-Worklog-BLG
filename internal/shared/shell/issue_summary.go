@@ -29,6 +29,15 @@ func IssueSummaryCard(cfg backend.Config, issue, title, amount string, actions .
 // singleReview also carries review information from fetched worklog titles when
 // the local rows are unavailable (for example, work saved on another device).
 func IssueSummaryCardForRows(cfg backend.Config, issue, title, amount string, rows []backend.Row, singleReview bool, actions ...func()) fyne.CanvasObject {
+	return issueSummaryCard(cfg, nil, issue, title, amount, rows, singleReview, actions...)
+}
+
+// IssueSummaryCard is IssueSummaryCardForRows with the issue's chat button.
+func (ui *UI) IssueSummaryCard(issue, title, amount string, rows []backend.Row, singleReview bool, actions ...func()) fyne.CanvasObject {
+	return issueSummaryCard(ui.Cfg, ui.ChatIcon(title, issue), issue, title, amount, rows, singleReview, actions...)
+}
+
+func issueSummaryCard(cfg backend.Config, chat fyne.CanvasObject, issue, title, amount string, rows []backend.Row, singleReview bool, actions ...func()) fyne.CanvasObject {
 	var target *url.URL
 	ref := ""
 	canonical, _ := backend.IssueRefFromAny(issue)
@@ -51,7 +60,10 @@ func IssueSummaryCardForRows(cfg backend.Config, issue, title, amount string, ro
 	value.TextStyle = fyne.TextStyle{Bold: true}
 	pill := canvas.NewRectangle(TagRestFill)
 	pill.CornerRadius = 12
-	badge := container.NewStack(pill, container.NewPadded(value))
+	var badge fyne.CanvasObject = container.NewStack(pill, container.NewPadded(value))
+	if chat != nil {
+		badge = container.NewHBox(container.NewCenter(chat), badge)
+	}
 	meta := widget.NewLabel(ref)
 	meta.Truncation = fyne.TextTruncateEllipsis
 	// The repo#number in gold behind the issue mark, as Kanban's cards show it.
@@ -166,12 +178,18 @@ type tipState struct {
 // false when owner is not on a canvas yet.
 func (s *tipState) show(owner tipOwner, text string) bool {
 	label := widget.NewLabel(text)
+	if label.MinSize().Width+2*theme.Padding() <= tipWidth {
+		return s.showBody(owner, label, false) // a short one fits its text
+	}
 	label.Wrapping = fyne.TextWrapWord
 	return s.showBody(owner, label, true)
 }
 
+// tipWidth is the most a tooltip's text runs to before it wraps.
+const tipWidth float32 = 420
+
 // showBody is show with content of its own in the box. wraps says content
-// wraps to the box (420 wide at most); otherwise the box fits content.
+// wraps to the box (tipWidth at most); otherwise the box fits content.
 func (s *tipState) showBody(owner tipOwner, content fyne.CanvasObject, wraps bool) bool {
 	return s.showContent(owner, content, wraps, false)
 }
@@ -197,7 +215,7 @@ func (s *tipState) showContent(owner tipOwner, content fyne.CanvasObject, wraps,
 		content = NoScrollShadow(scroll)
 	}
 	box := container.NewStack(bg, container.NewPadded(content))
-	width := max(min(420, c.Size().Width-16), 1)
+	width := max(min(tipWidth, c.Size().Width-16), 1)
 	if !wraps {
 		width = max(min(box.MinSize().Width, c.Size().Width-16), 1)
 	}

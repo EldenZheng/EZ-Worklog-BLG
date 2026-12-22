@@ -19,8 +19,9 @@ import (
 // Suggest button when Settings names an AI CLI. A code review's title goes
 // after "Name - Code Review:"; a blank one falls back to the date.
 type worklogTitleField struct {
-	entry *widget.Entry
-	View  fyne.CanvasObject
+	entry   *widget.Entry
+	View    fyne.CanvasObject
+	changed func() // if set, runs as the title changes
 }
 
 // newWorklogTitleField builds the field. kind, issueTitle and text are read
@@ -35,6 +36,11 @@ func newTitleField(ui *shell.UI, label, title string, kind func() string, issueT
 	text func() string, say func(string)) *worklogTitleField {
 	f := &worklogTitleField{entry: widget.NewEntry()}
 	f.entry.SetText(title)
+	keepTitlePlain(f.entry, func() {
+		if f.changed != nil {
+			f.changed()
+		}
+	})
 	f.setKind(kind())
 	if strings.TrimSpace(ui.Cfg.TitleCLI) == "" {
 		f.View = shell.Labeled(label, f.entry)
