@@ -665,7 +665,7 @@ func TestCodexKeepsThePickedModelAndEffortFromThreadToTurn(t *testing.T) {
 		case "config/read":
 			result["config"] = obj{"model": "gpt-6.2-sol", "model_reasoning_effort": "xhigh"}
 		case "thread/start", "thread/resume":
-			if req.Params["model"] != model || !reflect.DeepEqual(req.Params["config"], obj{"model_reasoning_effort": effort}) {
+			if req.Params["model"] != model || !reflect.DeepEqual(req.Params["config"], obj{"model_reasoning_effort": effort, "features.default_mode_request_user_input": true}) {
 				t.Errorf("%s did not carry the choices: %v", req.Method, req.Params)
 			}
 			result = obj{"thread": obj{"id": "saved"}, "reasoningEffort": "low"}

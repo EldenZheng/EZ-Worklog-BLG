@@ -78,10 +78,10 @@ const (
 
 func claudeChatArgs(o ChatOptions) []string {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--verbose", "--include-partial-messages", "--replay-user-messages"}
+		"--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"}
 	if o.Limited {
-		// Nobody answers a permission prompt here, so what would ask is refused.
-		args = append(args, "--permission-mode", "acceptEdits", "--permission-prompts", "none")
+		// Only AskUserQuestion is handled. Anything requiring permission is refused.
+		args = append(args, "--permission-mode", "acceptEdits")
 	} else {
 		args = append(args, "--dangerously-skip-permissions")
 	}
@@ -332,9 +332,12 @@ func (c *claudeChat) line(line []byte) {
 			}
 		}
 	case "control_request":
-		// Claude Code asking the app something it has no way to answer. Left
-		// unanswered it would wait for ever.
+		if c.question(rec.RequestID, line) {
+			return
+		}
 		_ = c.p.send(map[string]any{"type": "control_response", "response": map[string]any{
 			"subtype": "error", "request_id": rec.RequestID, "error": "EZ Worklog cannot answer this"}})
+	case "control_cancel_request":
+		c.on(ChatEvent{Kind: ChatDismiss, Text: rec.RequestID})
 	}
 }

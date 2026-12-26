@@ -456,7 +456,7 @@ func (p *page) trim() {
 		c.close(c.p.drawList)
 	}
 	p.chats = slices.DeleteFunc(p.chats, func(c *chat) bool {
-		return c != p.open && !c.live && c.idle() && c.wait == nil && !c.unread && c.status == "" &&
+		return c != p.open && !c.live && c.idle() && c.wait == nil && len(c.prompts) == 0 && !c.unread && c.status == "" &&
 			c.s.ID != "" && c.composer.entry.Text == "" && len(c.composer.images) == 0
 	})
 }
@@ -742,6 +742,8 @@ func (p *page) row(s listed) *shell.Tappable {
 	about := []string{when(s.Updated, time.Now())}
 	state := ""
 	switch {
+	case c != nil && len(c.prompts) > 0:
+		state = "Needs input"
 	case c != nil && c.working:
 		state = "Working"
 	case c != nil && len(c.waiting) > 0:
@@ -769,7 +771,7 @@ func (p *page) row(s listed) *shell.Tappable {
 	var work *shell.WorkBar
 	if c != nil {
 		key, work = c.key, c.work
-		work.Set(c.working)
+		work.Set(s.working())
 	}
 	below := muted(caption(strings.Join(about, "  ·  "), false))
 	lines := container.New(layout.NewCustomPaddedVBoxLayout(-theme.InnerPadding()), title, below)
@@ -777,7 +779,7 @@ func (p *page) row(s listed) *shell.Tappable {
 }
 
 // working says the chat's agent is at work.
-func (s listed) working() bool { return s.chat != nil && s.chat.working }
+func (s listed) working() bool { return s.chat != nil && s.chat.working && !s.chat.awaitingAnswer() }
 
 func (p *page) openListed(s listed) {
 	if s.chat != nil {

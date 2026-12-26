@@ -267,9 +267,21 @@ asked about first.
   inside Worklog. **Zoom in** enlarges it and **Fit** restores the full view.
   **Copy image** or Ctrl+C copies the stored picture. Esc closes the viewer.
   The same controls work in a Log Work remarks preview.
+- When Claude or Codex asks a question with choices, the chat list says
+  **Needs input**. Pick an option, tick several where offered, or type an
+  answer in the fields provided. **Send answer** replies straight away and
+  leaves queued messages in place. **Skip** dismisses the question. Ordinary
+  questions written as chat text still take a normal message.
+- Type `/btw Why did you pick this approach?` or `/side` followed by a
+  question in an open chat. The same agent answers in a separate popup while
+  its main task continues. This uses your plan allowance. It gets recent
+  conversation text and the last side exchange, without images, tool results,
+  or queued messages. The side exchange stays out of the main conversation.
+  Enter either command by itself to see the last exchange while the chat is
+  in memory. **Cancel** in the popup stops only the side question.
 - On Windows the taskbar shows activity while a chat, fetch or other job
   runs, even when another tab is open. It clears when the last job finishes.
-  A chat waiting for its usage limit to reset is idle.
+  A chat paused for your answer or a usage reset is idle.
 - While the agent works, the button beside the box reads **Stop**, and Esc in
   the box does the same. Once something is written it reads **Queue**: Enter
   and the button queue the message over the box; queued messages go one at a

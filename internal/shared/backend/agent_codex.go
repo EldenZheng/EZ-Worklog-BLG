@@ -151,6 +151,9 @@ func (s *codexServer) line(line []byte) {
 	hasID := len(rec.ID) > 0 && string(rec.ID) != "null"
 	switch {
 	case hasID && rec.Method != "":
+		if rec.Method == "item/tool/requestUserInput" && s.question(rec.ID, rec.Params) {
+			return
+		}
 		// Codex asking the app something it has no way to answer. Left
 		// unanswered it would wait for ever.
 		_ = s.p.send(map[string]any{"id": rec.ID, "error": map[string]any{"code": -32601, "message": "EZ Worklog cannot answer this"}})
@@ -287,9 +290,11 @@ func startCodexChat(o ChatOptions, on func(ChatEvent)) (AgentChat, error) {
 	if o.Model != "" {
 		params["model"] = o.Model
 	}
+	config := map[string]any{"features.default_mode_request_user_input": true}
 	if o.Effort != "" {
-		params["config"] = map[string]any{"model_reasoning_effort": o.Effort}
+		config["model_reasoning_effort"] = o.Effort
 	}
+	params["config"] = config
 	temp := codexTempFolder(o.SessionID)
 	if temp == "" {
 		temp, _ = newCodexTempFolder() // without one it puts them where it likes
@@ -408,9 +413,10 @@ func (c *codexChat) Close() {
 
 func (c *codexChat) event(method string, raw json.RawMessage) {
 	var p struct {
-		Delta string
-		Item  codexItem
-		Turn  struct {
+		RequestID json.RawMessage
+		Delta     string
+		Item      codexItem
+		Turn      struct {
 			ID, Status string
 			Error      *struct {
 				Message string
@@ -431,6 +437,8 @@ func (c *codexChat) event(method string, raw json.RawMessage) {
 		return // a command left running reports on itself after its turn's end
 	}
 	switch method {
+	case "serverRequest/resolved":
+		c.on(ChatEvent{Kind: ChatDismiss, Text: string(p.RequestID)})
 	case "turn/started":
 		c.mu.Lock()
 		c.turn = p.Turn.ID
@@ -447,6 +455,9 @@ func (c *codexChat) event(method string, raw json.RawMessage) {
 			c.on(ChatEvent{Kind: ChatStatus, Text: "Codex is writing"})
 		}
 	case "item/completed":
+		if !over && strings.EqualFold(p.Item.Type, "agentMessage") && len(p.Item.Questions) > 0 && c.asyncQuestions(p.Item) {
+			return // the text repeats the entire form, including each option
+		}
 		if p.Item.ClientID != "" && strings.EqualFold(p.Item.Type, "userMessage") {
 			c.mu.Lock()
 			mine := c.sent[p.Item.ClientID]

@@ -242,9 +242,10 @@ type thread struct {
 	log func(answer, link string)
 	// keep offers to save the files and folders an answer names, nil when they
 	// all are.
-	keep  func(paths []string) fyne.CanvasObject
-	link  string
-	asked bool // the user's last message asked for a worklog
+	keep   func(paths []string) fyne.CanvasObject
+	link   string
+	asked  bool     // the user's last message asked for a worklog
+	recent []string // bounded text for /btw, without images or tool output
 }
 
 func newThread(relayout func(final bool, chain ...fyne.CanvasObject)) *thread {
@@ -252,6 +253,7 @@ func newThread(relayout func(final bool, chain ...fyne.CanvasObject)) *thread {
 }
 
 func (t *thread) add(m backend.ChatMessage, images []string) {
+	t.remember(m)
 	if m.Role == backend.RoleTool {
 		if t.run == nil {
 			t.run = newSteps(t.relayout)

@@ -48,6 +48,9 @@ const (
 	ChatEffort
 	// ChatClosed: the agent's program ended. Err is nil when it was asked to.
 	ChatClosed
+	// ChatAsk is a live request for input. ChatDismiss withdraws it by ID.
+	ChatAsk
+	ChatDismiss
 )
 
 // ChatEvent is something a chat reports, from another goroutine.
@@ -55,6 +58,7 @@ type ChatEvent struct {
 	Kind    ChatEventKind
 	Text    string
 	Message ChatMessage
+	Prompt  *ChatPrompt
 	On      bool
 	Limit   bool
 	Resets  time.Time

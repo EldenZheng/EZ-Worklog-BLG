@@ -110,6 +110,9 @@ type chat struct {
 	wide       float32 // how wide the pickers are drawn: their longest name
 	from       int64   // where in the file the first message shown starts
 	loadedOnce bool
+	questions  *fyne.Container // live questions, outside the selectable transcript
+	prompts    []*backend.ChatPrompt
+	side       sideExchange
 
 	done  bool            // in EZ Worklog Enhancement: the agent said it is done
 	spent bool            // its agent's usage ran out on the last message
@@ -150,11 +153,13 @@ func newChat(p *page, s backend.AgentSession) *chat {
 	c.words = container.NewVBox(c.thread.box, c.writer)
 	c.picked = newSelection(c.words)
 	c.picked.dragged = c.scrollWhileSelecting
-	c.body = container.NewVBox(c.older, c.picked, c.carry, strip.View)
+	c.questions = container.NewVBox()
+	c.questions.Hide()
+	c.body = container.NewVBox(c.older, c.picked, c.questions, c.carry, strip.View)
 	c.inset = &chatTranscriptInset{}
 	c.padded = container.NewPadded(c.body)
 	c.scroll = container.NewVScroll(container.New(c.inset, c.padded))
-	c.composer = newComposer(p.ui, "Message "+backend.AgentLabel(s.Agent)+". Enter sends, Shift+Enter starts a new line, Ctrl+V pastes an image.",
+	c.composer = newComposer(p.ui, "Message "+backend.AgentLabel(s.Agent)+". Enter sends, Shift+Enter starts a new line, Ctrl+V pastes an image. /btw asks a side question.",
 		2, 10, c.facts, c.sendFromEntry, func() { c.reflowFooter(false) })
 	c.composer.named = c.about
 	c.composer.edited = c.drawSend
@@ -755,7 +760,7 @@ func (c *chat) setStatus(text string) {
 }
 
 func (c *chat) drawStatus() {
-	if c.p.open != c {
+	if c.p.open != c || c.awaitingAnswer() {
 		c.strip.Leave() // the bar moves only in the chat on screen
 	} else {
 		c.strip.ShowProgress(c.status != "", backend.FetchProgress{Stage: c.status})
@@ -793,6 +798,7 @@ func (c *chat) loaded(messages []backend.ChatMessage, from int64) {
 	c.loadedOnce = true
 	c.stopGlide()
 	c.thread.box.Objects, c.thread.run = nil, nil
+	c.thread.recent = nil
 	c.picked.clear()
 	for _, m := range messages {
 		c.thread.add(m, nil)
@@ -865,6 +871,15 @@ func (c *chat) loadEarlier() {
 // send gives the agent the message in the box, or, while it is working on
 // another, queues it for when it stops.
 func (c *chat) send() {
+	if question, ok := sideCommand(c.composer.entry.Text); ok {
+		if len(c.composer.images) > 0 {
+			c.note("Side questions take text only. Remove the attachment first or send it in a regular message.")
+			return
+		}
+		c.composer.entry.SetText("")
+		c.askSide(question)
+		return
+	}
 	text, images, ok := c.composer.take()
 	if !ok {
 		return
@@ -883,6 +898,9 @@ func (c *chat) busy() bool { return c.working || len(c.waiting) > 0 }
 // sendLabel is what the button beside the box does: send, queue the message
 // while the agent works, or, with nothing written, stop the agent.
 func (c *chat) sendLabel() string {
+	if _, ok := sideCommand(c.composer.entry.Text); ok {
+		return "Ask"
+	}
 	switch {
 	case c.working && c.composer.empty():
 		return "Stop"
@@ -893,9 +911,13 @@ func (c *chat) sendLabel() string {
 }
 
 func (c *chat) sendOrStop() {
-	if c.sendLabel() == "Stop" {
+	switch c.sendLabel() {
+	case "Stop":
 		c.stop()
 		return
+	case "Ask":
+		c.send()
+		return // the side question owns keyboard focus
 	}
 	c.send()
 	c.composer.focus()
@@ -1250,7 +1272,7 @@ func (c *chat) beginTurn() bool {
 		return false
 	}
 	c.working = true
-	c.finishWork = c.p.ui.BeginWork()
+	c.updateWork()
 	return true
 }
 
@@ -1265,6 +1287,10 @@ func (c *chat) startedAlone() {
 
 func (c *chat) handle(e backend.ChatEvent) {
 	switch e.Kind {
+	case backend.ChatAsk:
+		c.ask(e.Prompt)
+	case backend.ChatDismiss:
+		c.removePrompts(func(p *backend.ChatPrompt) bool { return p.ID == e.Text })
 	case backend.ChatStarted:
 		if e.Text != "" && c.s.ID != e.Text {
 			c.s.ID = e.Text
@@ -1347,10 +1373,8 @@ func (c *chat) handle(e backend.ChatEvent) {
 // stopped settles the chat once the agent is waiting for the user.
 func (c *chat) stopped() {
 	c.working = false
-	if c.finishWork != nil {
-		c.finishWork()
-		c.finishWork = nil
-	}
+	c.removePrompts(func(p *backend.ChatPrompt) bool { return p.Reply != nil || c.halted })
+	c.updateWork()
 	c.halted = false
 	c.used = time.Now()
 	c.writer.Hide()
@@ -1361,6 +1385,7 @@ func (c *chat) stopped() {
 
 // ended settles the chat once no agent is running it.
 func (c *chat) ended() {
+	c.halted = true // discard even unanswered async prompts on disconnect
 	if c.live {
 		c.p.left[c.s.Agent+c.s.ID] = time.Now()
 	}

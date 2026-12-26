@@ -192,6 +192,10 @@ func toolLine(s string) string {
 // events describe it alike, apart from the case of the names and the shape of
 // a command and of a change.
 type codexItem struct {
+	Questions []struct {
+		Title   string
+		Options []string
+	}
 	Type     string
 	ID       string
 	ClientID string `json:"clientId"`
@@ -236,6 +240,11 @@ func (it codexItem) message() (ChatMessage, bool) {
 		text := it.Text
 		for _, c := range it.Content {
 			text += c.Text
+		}
+		if strings.TrimSpace(text) == "" {
+			for _, q := range it.Questions {
+				text += q.Title + "\n"
+			}
 		}
 		text = strings.TrimSpace(text)
 		return ChatMessage{Role: RoleAgent, Text: text}, text != ""
