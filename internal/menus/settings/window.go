@@ -35,7 +35,7 @@ func windowSection(ui *shell.UI, toast *shell.Toast, h *hovers) fyne.CanvasObjec
 	black.OnChanged = func(on bool) { save(on, !on && mica.Checked) }
 	mica.OnChanged = func(on bool) { save(!on && black.Checked, on) }
 	rows := []fyne.CanvasObject{
-		shell.LabeledHint("Window background", "Use a solid black background and near-black panels. Applies the next time the app opens.", h.lit.Tick(black)),
+		shell.LabeledHint("Window background", "A solid black background with near-black panels. Untick it for the app's regular colours, which follow Windows' light or dark mode. Applies the next time the app opens.", h.lit.Tick(black)),
 	}
 	if shell.HasMica(ui.Win) {
 		rows = append(rows, shell.LabeledHint("Wallpaper tint", "Windows tints the gaps between panels using your static wallpaper. Live wallpapers and other windows stay hidden. Applies the next time the app opens.", h.lit.Tick(mica)))

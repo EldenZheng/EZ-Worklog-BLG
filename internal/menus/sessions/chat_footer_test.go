@@ -52,6 +52,44 @@ func TestNarrowChatKeepsItsWidthAndStableControls(t *testing.T) {
 	}
 }
 
+// The pickers under Send come once the agent has said its models, and change
+// with the model a chat turns out to be on. The message box is laid out beside
+// them, so it grew, shrank and wrapped its hint anew each time.
+func TestMessageBoxKeepsItsSizeAsThePickersCome(t *testing.T) {
+	for _, width := range []float32{1000, 1920} {
+		p, _ := testPage(t)
+		p.ui.Win.Resize(fyne.NewSize(width, 850))
+		p.openSession(backend.AgentSession{Agent: backend.AgentClaude, ID: "a", Dir: t.TempDir()})
+		c := p.open
+		if c.models.Visible() || c.efforts.Visible() {
+			t.Fatal("the pickers show before the models are known")
+		}
+		box, foot := c.composer.entry.Size(), c.foot.Size()
+		check := func(when string, efforts bool) {
+			t.Helper()
+			if !c.models.Visible() || c.efforts.Visible() != efforts {
+				t.Fatalf("%.0f wide, %s: models shown %v, efforts shown %v", width, when, c.models.Visible(), c.efforts.Visible())
+			}
+			if c.composer.entry.Size() != box || c.foot.Size() != foot {
+				t.Errorf("%.0f wide, %s: the message box went from %v to %v", width, when, box, c.composer.entry.Size())
+			}
+		}
+		p.figures.plans[c.s.Agent] = &planState{AgentPlan: backend.AgentPlan{Model: "claude-opus-5-6", Models: []backend.AgentModel{
+			{ID: "opus", Model: "claude-opus-5-6", Name: "Opus 5.6", Default: true, Efforts: []string{"low", "xhigh"}},
+			{ID: "sonnet", Model: "claude-sonnet-5-6", Name: "Sonnet 5.6", Efforts: []string{"low"}},
+			{ID: "haiku", Model: "claude-haiku-5-5", Name: "Haiku 5.5"},
+		}}}
+		c.drawModels()
+		check("the models came", true)
+		c.use = backend.ChatUsage{Model: "claude-haiku-5-5"}
+		c.drawModels()
+		check("a model with no levels", false)
+		c.use = backend.ChatUsage{Model: "claude-sonnet-5-6", Effort: "low"}
+		c.drawModels()
+		check("a model with short ones", true)
+	}
+}
+
 func TestChatFooterFitsAndKeepsTheReadingPosition(t *testing.T) {
 	p, _ := testPage(t)
 	for i := range 20 {

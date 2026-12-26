@@ -26,6 +26,9 @@ The reference for floating capsules and scrolling content is the Kanban column.
   for Fyne to drop its renderer keeps that theme when it shows again
   (`_fynepatch/internal/widget/worklog_scroll_shadow.go`).
 - Measure a wrapping capsule at its assigned width before using its height.
+- Keep the room of a control that shows only once something has loaded, when text
+  or a field shares the space with it. The pickers under Send hold theirs
+  (`drawFoot`, `pickersWide`), so the message box keeps its size as they come.
 - Settings > Window > Transparent background uses Windows' Mica (`shell/mica.go`). It
   shows wherever the window paints nothing, so leave the gaps between panels
   unpainted and fill a panel with an opaque colour. What hides content by looking
@@ -33,9 +36,10 @@ The reference for floating capsules and scrolling content is the Kanban column.
   `shell.WindowBackground()`, which clears to Mica; the theme's background colour
   would be a solid patch on it. Take pictures of the window with `pictureFrom` or
   `captureArea`, which keep its gaps.
-- The Black option in Settings > Window uses a solid black window and
-  near-black panels. Kanban issue bubbles keep the regular dark theme's fill
-  and border tints for readability. It takes effect the next time the app opens.
+- Black, the default (Settings > Window turns it off), uses a solid black window
+  and near-black panels. Check a new colour in it and in the regular theme. Kanban
+  issue bubbles keep the regular dark theme's fill and border tints for
+  readability. It takes effect the next time the app opens.
 
 References:
 

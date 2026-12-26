@@ -169,7 +169,7 @@ func TestMessageBoxGrowsInItsFont(t *testing.T) {
 	p, _ := testPage(t)
 	p.openSession(backend.AgentSession{Agent: backend.AgentClaude, ID: "a", Dir: t.TempDir()})
 	e := p.open.composer.entry
-	e.SetText(strings.Repeat("illicit little lilies ", 24))
+	e.SetText(strings.Repeat("illicit little lilies ", 20))
 	d := boxDrawn(e)
 	if rows, room := len(d.rows), int(e.MinSize().Height/d.rows[0].MinSize().Height); rows < 3 || room < rows {
 		t.Errorf("%d rows in a box with room for %d", rows, room)

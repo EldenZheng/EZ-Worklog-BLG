@@ -272,7 +272,8 @@ type Config struct {
 	// between panels. It is read as the app starts.
 	Mica bool `json:"mica,omitempty"`
 	// BlackTheme uses opaque black surfaces independently of the desktop theme.
-	BlackTheme bool `json:"black_theme,omitempty"`
+	// It is the default, so the file has to say when it is off.
+	BlackTheme bool `json:"black_theme"`
 	// ChatFiguresOff hides the limits and figures beside a chat.
 	ChatFiguresOff bool `json:"chat_figures_off,omitempty"`
 }
@@ -301,6 +302,7 @@ func DefaultConfig() Config {
 		DisplayCurrency:        "USD",
 		LookbackDays:           7,
 		DefaultMode:            "subissue",
+		BlackTheme:             true,
 	}
 }
 
@@ -355,6 +357,11 @@ func (s *Store) LoadConfig() (Config, bool) {
 	_ = json.Unmarshal(data, &cfg)
 	if remoteKept(data) {
 		cfg.AgentRemote = true
+	}
+	// Settings turns one off for the other, and a file from before Black was
+	// the default leaves out that Black is off.
+	if cfg.Mica {
+		cfg.BlackTheme = false
 	}
 	return cfg, true
 }

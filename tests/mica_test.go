@@ -90,9 +90,43 @@ func TestMicaIsOffUntilTickedAndTheAppStartsAgain(t *testing.T) {
 		if win.asked {
 			t.Fatal("Black should take precedence over Mica")
 		}
+		black.SetChecked(false)
+		if cfg, _ := ui.Store.LoadConfig(); cfg.BlackTheme || cfg.Mica {
+			t.Fatal("turning Black off is not saved")
+		}
+		black.SetChecked(true)
 		mica.SetChecked(true)
 		if cfg, _ := ui.Store.LoadConfig(); cfg.BlackTheme || !cfg.Mica || black.Checked {
 			t.Fatal("Mica should replace Black as the saved background")
+		}
+	}
+}
+
+// The app opens in Black until its owner picks another look, which has to last.
+func TestBlackIsTheDefaultUntilTurnedOff(t *testing.T) {
+	for _, c := range []struct {
+		file        string
+		black, mica bool
+	}{
+		{"", true, false},
+		{`{"lookback_days": 7}`, true, false},
+		{`{"mica": true}`, false, true}, // saved before Black was the default
+		{`{"black_theme": false}`, false, false},
+	} {
+		store := backend.NewStore(tempDir(t))
+		if c.file != "" {
+			if err := os.WriteFile(filepath.Join(store.Dir, "config.json"), []byte(c.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, when := range []string{"read", "saved and read again"} {
+			cfg, _ := store.LoadConfig()
+			if cfg.BlackTheme != c.black || cfg.Mica != c.mica {
+				t.Errorf("%q %s: Black %v, Transparent background %v", c.file, when, cfg.BlackTheme, cfg.Mica)
+			}
+			if err := store.SaveConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

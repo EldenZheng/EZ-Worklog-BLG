@@ -43,10 +43,12 @@ menu taken off still opens from elsewhere, such as a card's speech bubble
 opening EZ Chats: it slides onto the bar while it is open and away when you
 leave it.
 
-**Settings > Window** offers **Black** for a solid black window with near-black
-panels. On Windows 11 22H2 and later, **Transparent background** uses Windows
-Mica to tint the gaps between panels with your static wallpaper. Live wallpapers
-and other windows stay hidden. Both options apply the next time the app opens.
+The app comes in **Black**, a solid black window with near-black panels. Untick
+it under **Settings > Window** for the regular colours, which follow the
+desktop's light or dark mode. On Windows 11 22H2 and later, **Transparent
+background** uses Windows Mica instead, to tint the gaps between panels with your
+static wallpaper. Live wallpapers and other windows stay hidden. Both options
+apply the next time the app opens.
 
 Tapping an organisation in the shared Log Work / Log List / Status / Report colour keys hides its work across those views.
 Each key ends with Drafts Logs (yellow) and Planned Issues (purple), which hide

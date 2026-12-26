@@ -3,6 +3,7 @@ package sessions
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"math"
 	"slices"
 	"strings"
@@ -107,7 +108,7 @@ type chat struct {
 	sendWidth  float32
 	models     *shell.GoldSelect
 	efforts    *shell.GoldSelect
-	wide       float32 // how wide the pickers are drawn: their longest name
+	wide       float32 // how wide Send and the pickers are drawn (see pickersWide)
 	from       int64   // where in the file the first message shown starts
 	loadedOnce bool
 	questions  *fyne.Container // live questions, outside the selectable transcript
@@ -547,7 +548,12 @@ func (c *chat) drawFoot() {
 		c.sendIt = widget.NewButton(c.sendLabel(), c.sendOrStop)
 		c.sendWidth = widget.NewButton("Queue", nil).MinSize().Width + c.composer.chipToggle.MinSize().Width + theme.Padding()
 		send := container.NewBorder(nil, nil, nil, c.composer.chipToggle, c.sendIt)
-		controls := container.NewVBox(send, c.models, c.efforts)
+		// The pickers come once the agent has said its models, and a model may
+		// have no levels. The message box is as high as this column, so their
+		// room is kept: it would grow and shrink on screen as they come and go.
+		room := canvas.NewRectangle(color.Transparent)
+		room.SetMinSize(fyne.NewSize(0, send.MinSize().Height+2*(theme.Padding()+c.models.MinSize().Height)))
+		controls := container.NewStack(room, container.NewVBox(send, c.models, c.efforts))
 		c.layout.footer = newChatFooter(c.composer, c.queueArea, controls, &c.wide)
 		c.foot.Objects = []fyne.CanvasObject{capsule(c.layout.footer)}
 	}
@@ -660,15 +666,28 @@ func (c *chat) drawModels() {
 	if !changed {
 		return
 	}
-	c.wide = 0
-	for _, name := range append(slices.Clone(c.models.Options), c.efforts.Options...) {
-		c.wide = max(c.wide, fyne.MeasureText(name, theme.TextSize(), fyne.TextStyle{}).Width)
-	}
-	if c.wide > 0 { // the words, their padding and the arrow
-		c.wide = min(c.wide+3*theme.InnerPadding()+theme.IconInlineSize()+3*theme.Padding(), 300)
-	}
-	c.wide = max(c.wide, c.sendWidth)
+	c.wide = max(pickersWide(models), c.sendWidth)
 	c.reflowFooter(false)
+}
+
+// pickersWide is how wide the pickers under Send are drawn: enough for every
+// model and every level any of them has, not only those of the one picked, and
+// for the longest usual level before the models are known. The message box has
+// what is left, so another width would wrap what it shows anew.
+func pickersWide(models []backend.AgentModel) float32 {
+	names := []string{effortName("xhigh")}
+	for _, m := range models {
+		names = append(names, m.Name)
+		for _, level := range m.Efforts {
+			names = append(names, effortName(level))
+		}
+	}
+	var wide float32
+	for _, name := range names {
+		wide = max(wide, fyne.MeasureText(name, theme.TextSize(), fyne.TextStyle{}).Width)
+	}
+	// The words, their padding and the arrow.
+	return min(wide+3*theme.InnerPadding()+theme.IconInlineSize()+3*theme.Padding(), 300)
 }
 
 // supportedEffort prefers a choice made here, then the saved or configured
