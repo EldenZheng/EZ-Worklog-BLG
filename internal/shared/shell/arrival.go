@@ -9,6 +9,8 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/widget"
+
+	"worklog/internal/shared/widgets"
 )
 
 // Views arrive the way Kanban's cards do: when a view shows something new (a
@@ -20,11 +22,11 @@ import (
 const (
 	// arriveEach is how long one piece takes to uncover; arriveStep how far
 	// behind its left neighbour it starts.
-	arriveEach = 460 * time.Millisecond
+	arriveEach = widgets.MotionTime
 	arriveStep = 65 * time.Millisecond
 	// arriveSpan caps the whole cascade, however many pieces there are.
-	arriveSpan = 650 * time.Millisecond
-	countTime  = 600 * time.Millisecond
+	arriveSpan = widgets.MotionTime
+	countTime  = widgets.MotionTime
 )
 
 // arrivalLimit is how long after it started a redraw can still join an
@@ -507,6 +509,12 @@ func (ui *UI) MeterShare(slot string, share float32) {
 	}
 	m.Parts = parts
 	m.Fill.Refresh()
+}
+
+// FillMeters fills the bars in slots as part of the arrival, each over BarTime
+// from its own delay.
+func (a *Arrival) FillMeters(ui *UI, slots []string, delays []time.Duration) {
+	a.CascadeFor(BarTime, delays, func(i int, share float32) { ui.MeterShare(slots[i], share) })
 }
 
 // firstNumber is the first figure in a line of text: digits with any thousands

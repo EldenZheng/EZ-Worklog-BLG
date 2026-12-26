@@ -17,19 +17,8 @@ import (
 
 func init() { widgets.RippleAt = RippleIn }
 
-// RippleTime is how long a ripple takes to spread and fade: long enough to be
-// seen after a click that redraws a page full of cards holds up the frames.
-const RippleTime = 900 * time.Millisecond
-
-// A click that opens a heavy page (Log Work's week, the Kanban board) holds up
-// the frames that would have shown its ripple, and a motion timed by the clock
-// was over before the page was drawn. A steady motion is timed by the frames
-// actually drawn instead: one that comes late moves it on by an ordinary
-// frame, not by the time lost, so the ripple is still seen once the page is up.
-const (
-	steadyStall = 50 * time.Millisecond
-	steadyFrame = time.Second / 60
-)
+// RippleTime is how long a ripple takes to spread and fade.
+const RippleTime = widgets.MotionTime
 
 // Steady is an animation over d, eased out, that a heavy redraw holds up
 // rather than cuts short.
@@ -37,39 +26,10 @@ func Steady(d time.Duration, step func(p float32)) *fyne.Animation {
 	return steadyAnimation(d, easeOutQuart, step)
 }
 
-// steadyAnimation runs step from 0 to 1 over d of frames drawn (see above),
-// with ease applied. It gives up waiting after four times d.
+// The patched Fyne animation clock already compensates for late frames.
 func steadyAnimation(d time.Duration, ease fyne.AnimationCurve, step func(p float32)) *fyne.Animation {
-	var last time.Time
-	var played time.Duration
-	finished := false
-	var anim *fyne.Animation
-	anim = fyne.NewAnimation(4*d, func(p float32) {
-		if finished {
-			return
-		}
-		now := time.Now()
-		if !last.IsZero() {
-			gap := now.Sub(last)
-			if gap > steadyStall {
-				gap = steadyFrame
-			}
-			played += gap
-		}
-		last = now
-		share := min(float32(played)/float32(d), 1)
-		if p >= 1 {
-			share = 1
-		}
-		step(ease(share))
-		if share >= 1 {
-			finished = true
-			if anim != nil {
-				anim.Stop()
-			}
-		}
-	})
-	anim.Curve = fyne.AnimationLinear
+	anim := fyne.NewAnimation(d, step)
+	anim.Curve = ease
 	return anim
 }
 
@@ -89,7 +49,7 @@ func prepareRippleOnPage(area fyne.CanvasObject, clearLeft float32, at fyne.Posi
 	if c == nil || c.Overlays().Top() != nil {
 		return nil
 	}
-	return prepareRippleBeside(closingLayers[c], area, clearLeft, at)
+	return prepareRippleBeside(motionLayer(c), area, clearLeft, at)
 }
 
 // RippleBeside is RippleOnPage keeping clear of the leftmost clearLeft of
@@ -110,7 +70,7 @@ func RippleIn(area fyne.CanvasObject, pos fyne.Position, size fyne.Size, at fyne
 	if c == nil || c.Overlays().Top() != nil {
 		return
 	}
-	if start := prepareRippleIn(closingLayers[c], area, pos, size, at); start != nil {
+	if start := prepareRippleIn(motionLayer(c), area, pos, size, at); start != nil {
 		start()
 	}
 }

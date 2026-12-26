@@ -8,6 +8,8 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
+
+	"worklog/internal/shared/widgets"
 )
 
 // Fader shows a control only while what holds it is lit, such as a card's
@@ -28,7 +30,7 @@ type Fader struct {
 }
 
 // faderTime is how long a Fader takes to fade in or out.
-const faderTime = 320 * time.Millisecond
+const faderTime = widgets.MotionTime
 
 // faderLinger is how long the control stays after the light goes before it
 // starts to fade: crossing from the card onto the control itself puts the
@@ -190,16 +192,16 @@ func frameChanged(frame *canvas.Rectangle) {
 // SlowFade, so an outline lights and dims gently rather than snapping. Asked
 // again for the look it is already heading to, it carries on undisturbed.
 func FadeFrame(frame *canvas.Rectangle, fill, stroke color.Color, width float32) {
-	fadeFrame(frame, fill, stroke, width, false, SlowFade)
+	fadeFrame(frame, fill, stroke, width, false)
 }
 
 // FadeEdge is FadeFrame for the edge alone, leaving the fill to whatever
 // else paints it.
 func FadeEdge(frame *canvas.Rectangle, stroke color.Color, width float32) {
-	fadeFrame(frame, nil, stroke, width, true, SlowFade)
+	fadeFrame(frame, nil, stroke, width, true)
 }
 
-func fadeFrame(frame *canvas.Rectangle, fill, stroke color.Color, width float32, edgeOnly bool, widthDuration time.Duration) {
+func fadeFrame(frame *canvas.Rectangle, fill, stroke color.Color, width float32, edgeOnly bool) {
 	if frame == nil {
 		return
 	}
@@ -236,12 +238,11 @@ func fadeFrame(frame *canvas.Rectangle, fill, stroke color.Color, width float32,
 			return
 		}
 		shade := fyne.AnimationEaseInOut(p)
-		thickness := fyne.AnimationEaseInOut(min(1, p*float32(SlowFade)/float32(widthDuration)))
 		if !edgeOnly {
 			frame.FillColor = MixColor(from.fill, fill, shade)
 		}
 		frame.StrokeColor = MixColor(from.stroke, stroke, shade)
-		frame.StrokeWidth = from.width + (width-from.width)*thickness
+		frame.StrokeWidth = from.width + (width-from.width)*shade
 		frame.Refresh()
 		frameChanged(frame)
 	}

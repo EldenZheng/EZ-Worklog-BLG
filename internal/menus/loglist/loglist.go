@@ -151,7 +151,7 @@ func DrawLogList(ui *shell.UI) {
 		pendingIssuesPanel(ui, arrive),
 	)
 	progress := weekProgressPanel(ui, days, byDay, weekItems)
-	arrive.Cascade(shell.ArriveDelays(1), func(_ int, share float32) { ui.MeterShare("week", share) })
+	arrive.FillMeters(ui, []string{"week"}, shell.ArriveDelays(1))
 
 	summary := container.NewVBox(progress, listDaysPanel(ui, days, byDay, arrive))
 	toggle, area := shell.CollapsibleTitle("Week Summary", summary, !ui.ListSummaryCollapsed,
@@ -233,13 +233,15 @@ func listDaysPanel(ui *shell.UI, days []string, byDay map[string][]backend.Workl
 		}
 	}
 	var columns []fyne.CanvasObject
+	var meters []string
 	for _, ds := range days {
 		columns = append(columns, listDayColumn(ui, ds, byDay[ds], localByDay[ds]))
+		t, _ := time.Parse("2006-01-02", ds)
+		meters = append(meters, "list/"+t.Format("Mon"))
 	}
-	columns = arrive.Reveal(columns, shell.ArriveDelays(len(columns)), func(i int, share float32) {
-		t, _ := time.Parse("2006-01-02", days[i])
-		ui.MeterShare("list/"+t.Format("Mon"), share)
-	})
+	delays := shell.ArriveDelays(len(columns))
+	arrive.FillMeters(ui, meters, delays)
+	columns = arrive.Reveal(columns, delays, nil)
 	width := float32(0)
 	if ui.ListBox != nil {
 		width = ui.ListBox.Size().Width

@@ -137,15 +137,24 @@ func TestStorageRowsLightGoldAndShowDeleteOnlyUnderThePointer(t *testing.T) {
 	if !renderedVisible(view, clear) {
 		t.Fatal("hovering a row should show its Delete")
 	}
-	var pill *canvas.Rectangle
-	walkRendered(view, func(o fyne.CanvasObject) {
-		if r, ok := o.(*canvas.Rectangle); ok && r.Visible() && r.Position() == row.Position() && r.Size() == row.Size() {
-			pill = r
-		}
-	})
-	if pill == nil {
-		t.Fatal("hovering a row should slide the gold pill behind it")
+	if !goldHoverOn(view, row) {
+		t.Fatal("hovering a row should slide the gold pill onto it")
 	}
+}
+
+// goldHoverOn says the travelling gold hover is lit over control.
+func goldHoverOn(view, control fyne.CanvasObject) bool {
+	at := fyne.CurrentApp().Driver().AbsolutePositionForObject
+	pos, on := at(control), false
+	walkRendered(view, func(o fyne.CanvasObject) {
+		r, ok := o.(*canvas.Rectangle)
+		if !ok || !r.Visible() || r.Size() != control.Size() || !sameColor(r.FillColor, widgets.WithAlpha(widgets.LogoGold, .16)) {
+			return
+		}
+		d := at(r).Subtract(pos)
+		on = on || max(d.X, -d.X, d.Y, -d.Y) < .5
+	})
+	return on
 }
 
 // hoverStorageRow puts the pointer on the storage row named name.
@@ -466,14 +475,8 @@ func TestStorageHeadingsFoldAndLightGold(t *testing.T) {
 			t.Fatalf("%s heading must light under the pointer", title)
 		}
 		heading.MouseIn(&desktop.MouseEvent{})
-		var pill *canvas.Rectangle
-		walkRendered(view, func(o fyne.CanvasObject) {
-			if r, ok := o.(*canvas.Rectangle); ok && r.Visible() && r.Position() == heading.Position() && r.Size() == heading.Size() && heading.Size().Width > 0 {
-				pill = r
-			}
-		})
-		if pill == nil {
-			t.Fatalf("%s heading should slide the gold pill behind it", title)
+		if !goldHoverOn(view, heading) {
+			t.Fatalf("%s heading should slide the gold pill onto it", title)
 		}
 		heading.MouseOut()
 		was := fold.Open()

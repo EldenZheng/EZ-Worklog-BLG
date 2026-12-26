@@ -24,6 +24,9 @@ type ChatTempFile struct {
 	dir string
 }
 
+// Path is where the file or folder is.
+func (f ChatTempFile) Path() string { return filepath.Join(f.dir, f.Name) }
+
 // chatMark is the file, in a folder the app gave to a chat, that names the chat.
 const chatMark = ".chat"
 
@@ -88,6 +91,17 @@ func ownTempFolder(dir string) bool {
 		root, err := filepath.EvalSymlinks(root)
 		return err == nil && containedPath(root, real) && !sameStoragePath(root, real)
 	})
+}
+
+// inTempFolder says dir is in the temp folder, whichever way the two are
+// written: Windows gives the temp folder with a short name (USERNA~1) in it.
+func inTempFolder(dir string) bool {
+	dir, temp := plainPath(dir), TempFolder()
+	if dir == "" || containedPath(temp, dir) {
+		return dir != ""
+	}
+	long, err := filepath.EvalSymlinks(temp)
+	return err == nil && containedPath(long, dir)
 }
 
 func chatTempFolders(s AgentSession) []string {

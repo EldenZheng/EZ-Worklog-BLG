@@ -2,7 +2,6 @@ package backend
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -464,17 +463,9 @@ func weekendSupportProjects(cfg Config, org string, epic, team IssueNode) ([]pro
 	if len(team.ProjectItems.Nodes) > 0 {
 		return team.ProjectItems.Nodes, nil
 	}
-	ref, err := ProjectForIssue(cfg, org)
+	p, err := settingsProject(cfg, org)
 	if err != nil {
 		return nil, err
-	}
-	root := map[string]string{"orgs": "organization", "users": "user"}[ref.OwnerKind]
-	p, err := fetchWorklogProject(ref, root)
-	if err != nil {
-		return nil, err
-	}
-	if p.ID == "" {
-		return nil, GhErr("Could not read the ID of project %d for %s.", ref.Number, ref.Login)
 	}
 	return []projectItem{{Project: *p}}, nil
 }
@@ -535,27 +526,10 @@ func placeWeekendSupportEpicOnBoard(proj *project, contentID string) (problems [
 	if contentID == "" {
 		return nil
 	}
-	out, err := Gh([]string{
-		"api", "graphql", "-f",
-		"query=mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
-		"-F", "p=" + proj.ID, "-F", "c=" + contentID,
-	})
+	item, err := addToProject(proj.ID, contentID)
 	if err != nil {
 		return []string{"Could not add to the project board: " + err.Error()}
 	}
-	var resp struct {
-		Data struct {
-			Add struct {
-				Item struct {
-					ID string `json:"id"`
-				} `json:"item"`
-			} `json:"addProjectV2ItemById"`
-		} `json:"data"`
-	}
-	if e := json.Unmarshal([]byte(out), &resp); e != nil || resp.Data.Add.Item.ID == "" {
-		return []string{"Could not read the project item id."}
-	}
-	item := resp.Data.Add.Item.ID
 	fields := proj.Fields.Nodes
 	if f := exactField(fields, "Status"); f != nil {
 		if opt := f.option("Created"); opt != "" {

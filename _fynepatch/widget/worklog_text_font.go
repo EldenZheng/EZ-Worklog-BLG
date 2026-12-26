@@ -3,7 +3,10 @@ package widget
 // Worklog patch, copied into the private Fyne build by tools/patchfyne. The go tool
 // skips folders that start with "_", so this file only builds there.
 
-import "fyne.io/fyne/v2"
+import (
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/theme"
+)
 
 // worklogFontSource is the font a RichText's text is set in when its theme
 // names one of its own with a WorklogTextFont method, as the chat's messages
@@ -37,4 +40,10 @@ func worklogMeasurer(t *RichText, size float32, style fyne.TextStyle) func([]run
 		s, _ := driver.RenderedTextSize(string(text), size, style, source)
 		return s
 	}
+}
+
+// WorklogTextWidth is how wide text is as the entry sets it, for growing a
+// message box by its rows (see internal/shared/shell/autogrow.go).
+func (e *Entry) WorklogTextWidth(text string) float32 {
+	return worklogMeasure(e.textProvider(), text, e.Theme().Size(theme.SizeNameText), e.TextStyle).Width
 }

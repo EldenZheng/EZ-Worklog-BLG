@@ -88,7 +88,7 @@ func ShowDropSlot(k *shell.KanbanUI, c *shell.SprintDragCard, t *shell.KanbanTar
 	var left, width float32
 	for _, d := range k.ColumnCards[t.Value] {
 		pos := driver.AbsolutePositionForObject(d)
-		cards = append(cards, SlotCard{d.Board.ID, d.Item.ID, pos.Y, pos.Y + d.Size().Height})
+		cards = append(cards, SlotCard{BoardID: d.Board.ID, ItemID: d.Item.ID, Top: pos.Y, Bottom: pos.Y + d.Size().Height})
 		if d.Board.ID == c.Board.ID {
 			left, width = pos.X, d.Size().Width
 		}

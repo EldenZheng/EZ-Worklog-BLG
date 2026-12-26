@@ -53,6 +53,22 @@ func fetchWorklogProject(ref projectRef, root string) (*project, error) {
 	return response.Data.Owner.Project, nil
 }
 
+// settingsProject reads the project Settings names for org's issues.
+func settingsProject(cfg Config, org string) (*project, error) {
+	ref, err := ProjectForIssue(cfg, org)
+	if err != nil {
+		return nil, err
+	}
+	p, err := fetchWorklogProject(ref, map[string]string{"orgs": "organization", "users": "user"}[ref.OwnerKind])
+	if err != nil {
+		return nil, err
+	}
+	if p.ID == "" {
+		return nil, GhErr("Could not read the ID of project %d for %s.", ref.Number, ref.Login)
+	}
+	return p, nil
+}
+
 func worklogFilterForFields(filter string, fields []field, preferDeprecated bool) string {
 	for _, spec := range []struct{ token, part string }{
 		{"worklog-owner-(blg-xxxx)", "owner"},

@@ -128,7 +128,9 @@ func Kick(k *shell.KanbanUI) {
 	for _, s := range j.Start {
 		s()
 	}
+	done := k.Ui.BeginWork()
 	go func() {
+		defer fyne.Do(done)
 		var err, posErr error
 		switch j.Kind {
 		case "status", "sprint":

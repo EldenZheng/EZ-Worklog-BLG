@@ -147,11 +147,7 @@ func (f *cardFeedback) fade(to float32) {
 	if from == to {
 		return
 	}
-	duration := 180 * time.Millisecond
-	if f.filter {
-		duration = widgets.HoverDuration
-	}
-	f.Animation = fyne.NewAnimation(duration, func(p float32) {
+	f.Animation = fyne.NewAnimation(widgets.MotionTime, func(p float32) {
 		f.paint(from + (to-from)*p)
 		if p == 1 {
 			f.Animation = nil
@@ -191,7 +187,7 @@ type MeterPart struct {
 }
 
 // WeekCalendarMotionTime keeps the Log Work calendar's meters and bubbles in step.
-const WeekCalendarMotionTime = 600 * time.Millisecond
+const WeekCalendarMotionTime = widgets.MotionTime
 
 // A fixed slot retains only the displayed day/week, so browsing history does
 // not accumulate widgets. First display is immediate; updates interpolate from
@@ -236,32 +232,47 @@ func (ui *UI) ProgressBarParts(slot, identity string, parts []MeterPart, height 
 	}
 	m.track.FillColor = theme.Color(theme.ColorNameInputBackground)
 	m.track.Refresh()
-	duration, curve := 250*time.Millisecond, fyne.AnimationCurve(easeOutQuart)
-	if strings.HasPrefix(slot, "strip/") {
-		duration, curve = WeekCalendarMotionTime, EaseInOutCubic
-	}
-	m.update(parts, duration, curve)
+	m.update(parts, BarTime, EaseInOutCubic)
 	// Data refreshes can redraw another tab in the background. Paint its final
 	// reading directly rather than spending frames on a hidden view.
-	if ui.Tabs != nil && ui.Tabs.Selected() != nil {
-		owner := LogListTabName
-		if strings.HasPrefix(slot, "strip/") {
-			owner = LogWorkTabName
-		}
-		if strings.HasPrefix(slot, "planner/") {
-			owner = PlannerTabName
-		}
-		if strings.HasPrefix(slot, "settings/") {
-			owner = SettingsTabName
-		}
-		if slot == "detail" {
-			owner = StatusTabName
-		}
-		if ui.Tabs.Selected().Text != owner {
-			m.finish()
-		}
+	if ui.Tabs != nil && ui.Tabs.Selected() != nil && ui.Tabs.Selected().Text != meterTab(slot) {
+		m.finish()
 	}
 	return m.bar
+}
+
+// meterTab is the menu the meter in slot is on.
+func meterTab(slot string) string {
+	area, rest, _ := strings.Cut(slot, "/")
+	switch area {
+	case "strip":
+		return LogWorkTabName
+	case "planner":
+		return PlannerTabName
+	case "settings":
+		return SettingsTabName
+	case "detail":
+		return StatusTabName
+	case "report":
+		return ReportTabName
+	case "chat": // chat/<the menu>/…: there are two
+		menu, _, _ := strings.Cut(rest, "/")
+		return menu
+	}
+	return LogListTabName
+}
+
+// ShareBar is one share of a total, 0 to 1, as a bar in fill. It fills up from
+// empty the first time slot is drawn, and moves on from what it showed after
+// that. The colour is passed in so a hidden row can be drawn greyed instead of
+// vanishing, which would take the row's size away with it.
+func (ui *UI) ShareBar(slot string, fill color.Color, share, height float32) fyne.CanvasObject {
+	part := MeterPart{Key: "share", Fill: fill}
+	if ui.Meters[slot] == nil {
+		ui.ProgressBarParts(slot, "", []MeterPart{part}, height)
+	}
+	part.Weight = min(max(share, 0), 1)
+	return ui.ProgressBarParts(slot, "", []MeterPart{part}, height)
 }
 
 func sameMeterParts(a, b []MeterPart) bool {
@@ -342,10 +353,13 @@ func (m *meterMotion) update(next []MeterPart, duration time.Duration, curve fyn
 		copy(start[at+1:], start[at:])
 		start[at] = part
 	}
-	end := make([]float32, len(start))
+	end := append([]MeterPart(nil), start...)
 	for i, part := range start {
-		end[i] = part.Weight
-		start[i].Weight = from[part.Key].Weight
+		was, shown := from[part.Key]
+		start[i].Weight = was.Weight
+		if shown {
+			start[i].Fill = was.Fill
+		}
 	}
 	m.setParts(start)
 	var anim *fyne.Animation
@@ -354,7 +368,11 @@ func (m *meterMotion) update(next []MeterPart, duration time.Duration, curve fyn
 			return
 		}
 		for i := range m.Parts {
-			m.Parts[i].Weight = start[i].Weight + (end[i]-start[i].Weight)*p
+			m.Parts[i].Weight = start[i].Weight + (end[i].Weight-start[i].Weight)*p
+			if start[i].Fill != end[i].Fill {
+				m.Parts[i].Fill = MixColor(start[i].Fill, end[i].Fill, p)
+				m.Fill.Objects[i].(*canvas.Rectangle).FillColor = m.Parts[i].Fill
+			}
 		}
 		m.Fill.Refresh()
 		if p == 1 {

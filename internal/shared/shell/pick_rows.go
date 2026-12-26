@@ -2,7 +2,6 @@ package shell
 
 import (
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -19,7 +18,7 @@ import (
 type PickRows struct{ rows map[string]*pickedRow }
 
 // PickTime is how long a row takes to turn gold or drain back.
-const PickTime = 600 * time.Millisecond
+const PickTime = widgets.MotionTime
 
 type pickedRow struct {
 	look   *tabLook
@@ -31,9 +30,13 @@ type pickedRow struct {
 // NewPickRows is a list with no rows yet.
 func NewPickRows() *PickRows { return &PickRows{rows: map[string]*pickedRow{}} }
 
-// Row is the row called key: content, which runs onTap when clicked. quiet are
-// the grey captions in content; they darken with the rest of its words.
-func (p *PickRows) Row(key string, picked bool, content fyne.CanvasObject, onTap func(), quiet ...*container.ThemeOverride) *Tappable {
+// Row is the row called key: content, which runs onTap when clicked. work, when
+// set, marks it while work is under way. quiet are the grey captions in content;
+// they and the mark darken with the rest of its words.
+func (p *PickRows) Row(key string, picked bool, content fyne.CanvasObject, work *WorkBar, onTap func(), quiet ...*container.ThemeOverride) *Tappable {
+	if work != nil {
+		content = work.Along(content, theme.InnerPadding(), 2)
+	}
 	base := dropdownRowTheme{Theme: theme.Current(), fill: color.Transparent, ink: theme.Color(theme.ColorNameForeground)}
 	r := p.rows[key]
 	if r == nil {
@@ -50,6 +53,9 @@ func (p *PickRows) Row(key string, picked bool, content fyne.CanvasObject, onTap
 			return // laid out again, not on its way
 		}
 		inked = share
+		if work != nil {
+			work.Ink(MixColor(widgets.LogoGold, tabSelectedInk, share))
+		}
 		for _, q := range quiet {
 			q.Theme = widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: MixColor(grey, tabSelectedInk, share)}
 			q.Refresh()

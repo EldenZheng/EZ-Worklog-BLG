@@ -27,27 +27,27 @@ import (
 type remarkScreenshot struct {
 	widget.ImageSegment
 	path string
+	ui   *UI
 }
 
 func (s *remarkScreenshot) Visual() fyne.CanvasObject {
 	image := canvas.NewImageFromFile(s.path)
 	image.FillMode = canvas.ImageFillContain
 	image.SetMinSize(fyne.NewSize(1, 160))
+	if s.ui != nil {
+		return s.ui.ImageButton(image, backend.ChatPictureAt(s.path))
+	}
 	return image
 }
 
-func (s *remarkScreenshot) Update(o fyne.CanvasObject) {
-	image := o.(*canvas.Image)
-	if image.File != s.path {
-		image.File = s.path
-		image.Refresh()
-	}
-}
+// A new preview creates a new segment for each attachment.
+func (*remarkScreenshot) Update(fyne.CanvasObject) {}
 
 type hostedScreenshot struct {
 	widget.ImageSegment
 	store *backend.Store
 	url   *url.URL
+	ui    *UI
 }
 
 func (s *hostedScreenshot) Visual() fyne.CanvasObject {
@@ -61,7 +61,7 @@ func (s *hostedScreenshot) Visual() fyne.CanvasObject {
 			return
 		}
 		fyne.Do(func() {
-			image := (&remarkScreenshot{path: path}).Visual()
+			image := (&remarkScreenshot{path: path, ui: s.ui}).Visual()
 			box.Objects = []fyne.CanvasObject{image}
 			box.Refresh()
 		})
@@ -107,12 +107,21 @@ var remarkMarkdown = goldmark.New(goldmark.WithExtensions(extension.Strikethroug
 func RemarkSegments(markdown string) []widget.RichTextSegment { return RemarkPreview(markdown, nil) }
 
 func RemarkPreview(markdown string, store *backend.Store) []widget.RichTextSegment {
+	return remarkPreview(markdown, store, nil)
+}
+
+// PreviewRemarks lets the editor open both local and downloaded screenshots.
+func (ui *UI) PreviewRemarks(markdown string) []widget.RichTextSegment {
+	return remarkPreview(markdown, ui.Store, ui)
+}
+
+func remarkPreview(markdown string, store *backend.Store, ui *UI) []widget.RichTextSegment {
 	if markdown == "" {
 		return nil
 	}
 	source := []byte(strings.ReplaceAll(markdown, "\r\n", "\n"))
 	doc := remarkMarkdown.Parser().Parse(text.NewReader(source))
-	return renderRemarks(doc, source, store)
+	return renderRemarks(doc, source, store, ui)
 }
 
 // Status keeps the worklog text compact. Strip image nodes before creating
@@ -128,7 +137,7 @@ func StatusRemarks(markdown, issueBody, issueURL string) *widget.RichText {
 			found = stripStatusImages(remarkMarkdown.Parser().Parse(text.NewReader(raw)), raw)
 		}
 	}
-	segments := renderRemarks(doc, source, nil)
+	segments := renderRemarks(doc, source, nil, nil)
 	if found {
 		if len(segments) > 0 && segments[len(segments)-1].Inline() {
 			segments = append(segments, &widget.TextSegment{Style: widget.RichTextStyleParagraph})
@@ -190,7 +199,7 @@ func stripStatusImages(parent ast.Node, source []byte) bool {
 	return found
 }
 
-func renderRemarks(doc ast.Node, source []byte, store *backend.Store) []widget.RichTextSegment {
+func renderRemarks(doc ast.Node, source []byte, store *backend.Store, ui *UI) []widget.RichTextSegment {
 	var segments []widget.RichTextSegment
 	var render func(ast.Node, widget.RichTextStyle, int)
 	render = func(node ast.Node, style widget.RichTextStyle, depth int) {
@@ -209,11 +218,11 @@ func renderRemarks(doc ast.Node, source []byte, store *backend.Store) []widget.R
 			var seg widget.RichTextSegment
 			if path := store.RemarkImagePath(ref); path != "" {
 				if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-					seg = &remarkScreenshot{path: path, ImageSegment: widget.ImageSegment{Title: alt}}
+					seg = &remarkScreenshot{path: path, ui: ui, ImageSegment: widget.ImageSegment{Title: alt}}
 				}
 			} else if store != nil && backend.IsHostedRemarkImage(ref) {
 				u, _ := url.Parse(ref)
-				seg = &hostedScreenshot{ImageSegment: widget.ImageSegment{Title: alt}, store: store, url: u}
+				seg = &hostedScreenshot{ImageSegment: widget.ImageSegment{Title: alt}, store: store, url: u, ui: ui}
 			}
 			if seg == nil {
 				if store != nil {

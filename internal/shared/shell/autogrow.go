@@ -40,9 +40,15 @@ func wrappedRows(e *widget.Entry) int {
 	if width <= 0 {
 		return len(paragraphs)
 	}
+	measure := func(text string) float32 { return fyne.MeasureText(text, theme.TextSize(), e.TextStyle).Width }
+	// An entry in a font of its own, as a chat's message box is, is measured in
+	// it (_fynepatch/widget/worklog_text_font.go).
+	if own, ok := any(e).(interface{ WorklogTextWidth(string) float32 }); ok {
+		measure = own.WorklogTextWidth
+	}
 	rows := 0
 	for _, p := range paragraphs {
-		n := int(math.Ceil(float64(fyne.MeasureText(p, theme.TextSize(), e.TextStyle).Width / width)))
+		n := int(math.Ceil(float64(measure(p) / width)))
 		rows += max(n, 1)
 	}
 	return rows

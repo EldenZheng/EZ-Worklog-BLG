@@ -9,7 +9,7 @@ import (
 
 // WorklogEnableHoverFade opts a control into the app's gentle hover without
 // changing its role, keyboard handling, press feedback or layout.
-func (b *Button) WorklogEnableHoverFade() { b.WorklogSetHoverFade(300 * time.Millisecond) }
+func (b *Button) WorklogEnableHoverFade() { b.WorklogSetHoverFade(600 * time.Millisecond) }
 
 // WorklogSetHoverFade lets app controls select their hover duration.
 func (b *Button) WorklogSetHoverFade(duration time.Duration) { b.worklogHoverFade = duration }

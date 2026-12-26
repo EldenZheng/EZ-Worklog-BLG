@@ -36,12 +36,13 @@ func (c popupOriginCanvas) WorklogPopupOrigin() (fyne.Position, fyne.Size) {
 }
 
 func TestPopupsExpandFromTheOpeningControl(t *testing.T) {
-	a := test.NewApp()
-	defer a.Quit()
+	a, driver := pressTestApp(t)
 	w := a.NewWindow("t")
+	defer w.Close()
 	w.SetContent(widget.NewLabel("behind"))
 	w.Resize(fyne.NewSize(900, 700))
 	shell.ShowDialog(dialog.NewInformation("Saved", "Done.", w), w)
+	driver.anims[len(driver.anims)-1].Tick(1)
 
 	top := w.Canvas().Overlays().Top()
 	popup := overlayField(top, "Content").(*widget.PopUp)
@@ -104,7 +105,7 @@ func TestPopupsExpandFromTheOpeningControl(t *testing.T) {
 	if clear.Float() != 1 || blur.Radius != radius {
 		t.Fatalf("the blur should start faded out at its own radius: clear %v, radius %v of %v", clear.Float(), blur.Radius, radius)
 	}
-	anim.Tick(0.5)
+	anim.Tick(0.4) // half the growth phase
 	frameAt(start+(1-start)*0.5, fyne.NewPos((sourceCentre.X+finalCentre.X)/2, (sourceCentre.Y+finalCentre.Y)/2))
 	if ghost.Translucency != 0 || !live.Visible() {
 		t.Fatal("half way, the picture should be solid, with the live controls under it taking clicks")
@@ -123,11 +124,11 @@ func TestPopupsExpandFromTheOpeningControl(t *testing.T) {
 	if !edgedPicture(ghost.Image, room) {
 		t.Fatal("the picture should carry the popup's gold edge")
 	}
-	// All but in its place, the live popup takes over: the swap
-	// cannot be seen to jump, and the slightly scaled picture goes sooner.
-	anim.Tick(0.99999)
-	if got := test.WidgetRenderer(popup).Objects(); len(got) != 3 || got[1] != popup.Content || !goldEdge(got[2]) || !got[2].Visible() {
-		t.Fatal("all but in its place, the popup should draw itself, under its own gold edge")
+	// The live popup takes over while the picture fades off in place.
+	anim.Tick(0.9)
+	handoff := test.WidgetRenderer(popup).Objects()[0].(*fyne.Container)
+	if len(handoff.Objects) != 4 || handoff.Objects[1] != popup.Content || !goldEdge(handoff.Objects[2]) || ghost.Translucency <= 0 || ghost.Translucency >= 1 {
+		t.Fatal("the live popup should draw under the fading picture and its own gold edge")
 	}
 	anim.Tick(1)
 	if clear.Float() != 0 {
@@ -314,7 +315,6 @@ func TestLargePopupsScaleUpAsTheyScaleDown(t *testing.T) {
 	d := dialog.NewCustomWithoutButtons("Editor", form, w)
 	shell.ShowDialog(d, w)
 	driver.anims[len(driver.anims)-1].Tick(1)
-	driver.anims[len(driver.anims)-1].Tick(1) // the picture fading off
 	popup := overlayField(w.Canvas().Overlays().Top(), "Content").(*widget.PopUp)
 	painted := 0
 	source := aheadCanvas{popupOriginCanvas{w.Canvas(), fyne.NewPos(40, 30), fyne.NewSize(120, 36)}, &painted}
@@ -335,7 +335,7 @@ func TestLargePopupsScaleUpAsTheyScaleDown(t *testing.T) {
 	size := popup.Size().AddWidthHeight(2*pictureMargin, 2*pictureMargin)
 	opened := map[float32][2]float32{}
 	for _, p := range []float32{0.25, 0.5, 0.75} {
-		opening.Tick(p)
+		opening.Tick(p * 0.8)
 		if !near(ghost.Size().Width/size.Width, ghost.Size().Height/size.Height) {
 			t.Fatalf("the picture should keep the popup's shape: %v of %v", ghost.Size(), size)
 		}
@@ -373,6 +373,11 @@ func TestLargePopupsScaleUpAsTheyScaleDown(t *testing.T) {
 	closing.Tick(1)
 	if len(layer.Objects) != 0 {
 		t.Fatal("closing should leave nothing behind")
+	}
+	for _, object := range layer.Objects[:cap(layer.Objects)] {
+		if object != nil {
+			t.Fatal("the closing layer still holds a drawing after the animation")
+		}
 	}
 }
 

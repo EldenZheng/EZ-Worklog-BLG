@@ -26,6 +26,7 @@ type GoldSelect struct {
 	Flash        *widgets.ChoiceFeedback
 	choices      map[int]*dropdownChoice
 	fieldHover   *widgets.HoverPill
+	over         func(on bool) // lights the field in place of fieldHover (HoverTrack.Select)
 	fieldFocused bool
 	Scroll       *container.Scroll
 	// Searchable tops the popup with a search field that narrows its rows, for
@@ -50,7 +51,10 @@ type GoldSelect struct {
 	// theme (the Projects issue list tints its Status cells this way). The
 	// popup stays gold.
 	PlainField bool
-	arrow      *SpinTriangle // the field's ▼, turned up while the menu is open
+	// Capsule draws the field as a small capsule, as the account on the bar
+	// is, and Alert fills that with the warning colour.
+	Capsule, Alert bool
+	arrow          *SpinTriangle // the field's ▼, turned up while the menu is open
 }
 
 func NewGoldSelect(options []string, changed func(string)) *GoldSelect {

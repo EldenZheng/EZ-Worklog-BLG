@@ -35,13 +35,17 @@ const (
 	ChatEntry
 	// ChatStatus: Text says what the agent is doing now.
 	ChatStatus
-	// ChatTurnEnd: the agent is waiting for the user. Err says why it failed.
+	// ChatTurnEnd: the agent is waiting for the user. Err says why it failed,
+	// and Limit that its plan's usage ran out, until Resets if it says so.
 	ChatTurnEnd
 	// ChatRemote: remote control changed. On says whether it is connected,
 	// URL where to reach this chat, Err why it is off.
 	ChatRemote
 	// ChatModel: the model asked for was refused, and Err says why.
 	ChatModel
+	// ChatEffort: Text is how hard the agent thinks, as it says when a chat
+	// starts; or, with Err, why the effort asked for was refused.
+	ChatEffort
 	// ChatClosed: the agent's program ended. Err is nil when it was asked to.
 	ChatClosed
 )
@@ -52,6 +56,8 @@ type ChatEvent struct {
 	Text    string
 	Message ChatMessage
 	On      bool
+	Limit   bool
+	Resets  time.Time
 	URL     string
 	Err     error
 }
@@ -68,6 +74,9 @@ type ChatOptions struct {
 	// Model is the one that answers, as the agent's AgentModel names it; blank
 	// for the agent's own choice.
 	Model string
+	// Effort is how hard it thinks, one of its model's Efforts; blank for the
+	// user's own setting.
+	Effort string
 	// Remote lets the user reach the chat from their phone or a browser.
 	Remote bool
 	// Brief is told to the agent on top of the project's own rules: one line
@@ -86,6 +95,8 @@ type AgentChat interface {
 	SetRemote(on bool) error
 	// SetModel changes the model that answers from the next message on.
 	SetModel(model string) error
+	// SetEffort changes how hard it thinks from the next message on.
+	SetEffort(effort string) error
 	// Close ends the chat at once, and what it is running.
 	Close()
 }

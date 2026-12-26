@@ -75,11 +75,11 @@ func TestPopupPictureFadesOffTheLivePopup(t *testing.T) {
 	if _, ok := test.WidgetRenderer(popup).Objects()[0].(*fyne.Container).Objects[1].(*canvas.Image); !ok {
 		t.Fatal("a small popup should grow as its picture")
 	}
-	opening.Tick(1)
-	if len(driver.anims) < 2 || driver.anims[len(driver.anims)-1] == opening {
-		t.Fatal("landing should start the picture fading off")
+	count := len(driver.anims)
+	opening.Tick(0.8)
+	if len(driver.anims) != count {
+		t.Fatal("landing should use the rest of the opening animation")
 	}
-	settle := driver.anims[len(driver.anims)-1]
 	parts := test.WidgetRenderer(popup).Objects()[0].(*fyne.Container).Objects
 	if len(parts) != 4 || parts[1] != popup.Content || !goldEdge(parts[2]) {
 		t.Fatalf("landed, the live popup and its edge should be drawn under the picture: %v", parts)
@@ -88,11 +88,11 @@ func TestPopupPictureFadesOffTheLivePopup(t *testing.T) {
 	if ghost.Translucency != 0 || ghost.Size() != popup.Size().AddWidthHeight(32, 32) {
 		t.Fatal("the picture should start solid, exactly over the popup")
 	}
-	settle.Tick(0.5)
+	opening.Tick(0.9)
 	if ghost.Translucency <= 0.3 || ghost.Translucency >= 0.7 {
 		t.Fatalf("half way, the picture should be half faded: %v", ghost.Translucency)
 	}
-	settle.Tick(1)
+	opening.Tick(1)
 	if got := test.WidgetRenderer(popup).Objects(); len(got) != 3 || got[1] != popup.Content || !goldEdge(got[2]) {
 		t.Fatal("faded, the popup should draw itself")
 	}
@@ -109,7 +109,7 @@ func TestClosingWhileThePictureFadesOff(t *testing.T) {
 	d := dialog.NewCustomWithoutButtons("Progress", widget.NewLabel("Loading"), w)
 	shell.ShowDialog(d, w)
 	popup := overlayField(w.Canvas().Overlays().Top(), "Content").(*widget.PopUp)
-	driver.anims[len(driver.anims)-1].Tick(1)
+	driver.anims[len(driver.anims)-1].Tick(0.9)
 	shell.CloseDialog(d, w)
 	if got := test.WidgetRenderer(popup).Objects(); len(got) != 3 || got[1] != popup.Content {
 		t.Fatal("closing should put the popup's own drawing back")
@@ -149,25 +149,20 @@ func TestProjectIssueBubblesArriveOnceThePopupIsOpen(t *testing.T) {
 		t.Fatalf("only the popup should be moving as it opens, not %d animations", len(driver.anims))
 	}
 	opening := driver.anims[0]
-	for _, p := range []float32{0.3, 0.7, 1} {
+	for _, p := range []float32{0.3, 0.7, 0.9} {
 		opening.Tick(p)
 		if bubble.Share() != 0 {
 			t.Fatalf("at %v of the opening the bubble should still be covered: %v", p, bubble.Share())
 		}
 	}
+	if len(driver.anims) != 1 {
+		t.Fatalf("the picture should fade within its opening: %d animations", len(driver.anims))
+	}
+	opening.Tick(1)
 	if len(driver.anims) != 2 {
-		t.Fatalf("landed, only the picture should be fading: %d animations", len(driver.anims))
-	}
-	settle := driver.anims[1]
-	settle.Tick(0.5)
-	if bubble.Share() != 0 {
-		t.Fatal("the bubble should wait for the picture to go")
-	}
-	settle.Tick(1)
-	if len(driver.anims) != 3 {
 		t.Fatalf("the bubble should start to arrive as the picture goes: %d animations", len(driver.anims))
 	}
-	arriving := driver.anims[2]
+	arriving := driver.anims[1]
 	if bubble.Share() != 0 {
 		t.Fatalf("the bubble should arrive from the start: %v", bubble.Share())
 	}
@@ -204,7 +199,7 @@ func TestWhenOpenFollowsThePopup(t *testing.T) {
 		t.Fatal("a popup closed while it opens should drop what waits for it")
 	}
 	d = show()
-	driver.anims[len(driver.anims)-1].Tick(1)
+	driver.anims[len(driver.anims)-1].Tick(0.9)
 	if ran != 0 {
 		t.Fatal("the picture still covers the popup")
 	}

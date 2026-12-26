@@ -27,7 +27,7 @@ func NewToast() *Toast {
 
 // toastFade is how long the toast takes to fade in and out: the same as a
 // Delete icon fading with its card.
-const toastFade = 320 * time.Millisecond
+const toastFade = widgets.MotionTime
 
 func (t *Toast) Show(text string) {
 	t.version++

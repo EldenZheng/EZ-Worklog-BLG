@@ -762,20 +762,20 @@ func (k *KanbanUI) SyncActivity() {
 		indicator *loadingIndicator
 		page      *fyne.Container
 	}{{KanbanTabName, k.Activity, k.Root}, {PlannerTabName, k.CalendarActivity, k.CalendarPage}} {
-		if page.indicator == nil {
+		if k.Ui.Tabs != nil && selected != page.name {
+			if page.indicator.Leave() {
+				Relayout(page.page)
+			}
 			continue
 		}
-		active := on && (k.Ui.Tabs == nil || selected == page.name)
-		if !active && !page.indicator.View.Visible() {
-			continue
-		}
+		page.indicator.Follow(func(bool) { reflowPage(page.page) })
 		// Loading counts its requests, as the other tabs' loads do; a save to
 		// GitHub has no count to give.
 		progress := backend.FetchProgress{Stage: stage}
 		if k.Loading && !k.Busy {
 			progress.Done, progress.Total = k.LoadProgress.Done, k.LoadProgress.Total
 		}
-		if page.indicator.ShowProgress(active, progress) {
+		if page.indicator.ShowProgress(on, progress) {
 			Relayout(page.page)
 		}
 	}
@@ -938,7 +938,7 @@ func (k *KanbanUI) calendarBoardItems(b backend.SprintBoard) []backend.SprintCan
 	for _, it := range b.Items {
 		// Support rota issues are not planned work.
 		if it.SprintID == s.ID && !backend.IsSupportIssue(it.Title) {
-			out = append(out, backend.SprintCandidate{it.Key(b.ID), it, s})
+			out = append(out, backend.SprintCandidate{Key: it.Key(b.ID), Item: it, Sprint: s})
 		}
 	}
 	return out

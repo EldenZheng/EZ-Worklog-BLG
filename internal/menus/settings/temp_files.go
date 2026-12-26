@@ -26,17 +26,18 @@ func wrapLabel(text string) *widget.Label {
 }
 
 // tempFold is the sidebar's section that clears out the system's temp folder.
-func tempFold(ui *shell.UI, reflow func(bool)) *fyne.Container {
+func tempFold(ui *shell.UI, rows *storageRows, reflow func(bool)) *fyne.Container {
 	about := wrapLabel("What programs leave behind in this computer's temp folder. You see each item and its size before anything goes. Saved Claude and Codex chats are kept elsewhere and are not touched.")
 	where := wrapLabel(backend.TempFolder())
 	where.Wrapping = fyne.TextWrapBreak
-	return storageFold("Space Management", container.NewVBox(about, where, settingsButton("Find temp files", func() { showTempFiles(ui) })), false, nil, reflow)
+	return storageFold(rows, "Space Management", container.NewVBox(about, where, settingsButton("Find temp files", func() { showTempFiles(ui) })), false, nil, reflow)
 }
 
 // tempChoice is a line of the list: one item, or the small old ones together.
 type tempChoice struct {
 	items []backend.TempItem
 	check *widget.Check
+	view  fyne.CanvasObject
 }
 
 func (c tempChoice) bytes() (n int64) {
@@ -54,6 +55,7 @@ type tempCleaner struct {
 	state   *widget.Label
 	total   *widget.Label
 	list    *fyne.Container
+	hover   *shell.HoverTrack
 	choices []tempChoice
 	cancel  *widget.Button
 	remove  *widget.Button
@@ -62,9 +64,9 @@ type tempCleaner struct {
 }
 
 func showTempFiles(ui *shell.UI) {
-	t := &tempCleaner{ui: ui, state: wrapLabel("Measuring the temp folder…"), total: wrapLabel(""), list: container.NewVBox()}
+	t := &tempCleaner{ui: ui, state: wrapLabel("Measuring the temp folder…"), total: wrapLabel(""), list: container.NewVBox(), hover: shell.NewHoverTrack()}
 	t.total.Hide()
-	t.body = container.NewVBox(gold(t.total), t.state, t.list)
+	t.body = container.NewVBox(gold(t.total), t.state, t.hover.Layer(t.list))
 	t.cancel = settingsButton("Close", func() {
 		if t.stop != nil {
 			t.stop()
@@ -117,6 +119,9 @@ func (t *tempCleaner) scan(result string) {
 
 func (t *tempCleaner) show(items []backend.TempItem, result string) {
 	now := time.Now()
+	for _, c := range t.choices {
+		t.hover.Drop(c.view)
+	}
 	t.choices, t.list.Objects = nil, nil
 	var all int64
 	var small tempChoice
@@ -144,11 +149,12 @@ func (t *tempCleaner) show(items []backend.TempItem, result string) {
 func (t *tempCleaner) add(c tempChoice, name, note string, on bool) {
 	c.check = widget.NewCheck(shorten(name, 52), func(bool) { t.count() })
 	c.check.Checked = on
+	c.view = t.hover.Tick(c.check)
 	t.choices = append(t.choices, c)
 	right := widget.NewLabel(note)
 	right.Alignment = fyne.TextAlignTrailing
 	right.Truncation = fyne.TextTruncateEllipsis
-	t.list.Add(container.NewBorder(nil, nil, shell.GoldTickChoice(c.check), nil, right))
+	t.list.Add(container.NewBorder(nil, nil, c.view, nil, right))
 }
 
 func shorten(name string, most int) string {

@@ -71,7 +71,7 @@ func TestCommitBarStartsAtZeroAndResumesWithoutReset(t *testing.T) {
 	progress, finish := ui.BeginCommitFetch("pending")
 	check := func(want string) {
 		t.Helper()
-		if !bar.View.Visible() || !bar.percent.Visible() || bar.Bar.Running() || bar.percentText.Text != want || bar.Caption.Text == "" {
+		if !bar.View.Visible() || !bar.counting || bar.Bar.Running() || bar.percentText.Text != want || bar.Caption.Text == "" {
 			t.Fatalf("want %s, got %q with caption %q, looping=%t", want, bar.percentText.Text, bar.Caption.Text, bar.Bar.Running())
 		}
 	}
@@ -90,8 +90,8 @@ func TestCommitBarStartsAtZeroAndResumesWithoutReset(t *testing.T) {
 	ui.Tabs.SelectIndex(0)
 	ui.SyncLoading()
 	check("56%")
-	if bar.percent.Value != 0.56 {
-		t.Fatalf("bar resumed at %v", bar.percent.Value)
+	if bar.Bar.at.to != 0.56 {
+		t.Fatalf("bar resumed at %v", bar.Bar.at.to)
 	}
 	composer.Advance(80)
 	check("80%")

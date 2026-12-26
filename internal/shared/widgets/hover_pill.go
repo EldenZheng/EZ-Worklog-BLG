@@ -2,14 +2,13 @@ package widgets
 
 import (
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 )
 
 // HoverDuration is shared by gold hover transitions throughout the app.
-const HoverDuration = 600 * time.Millisecond
+const HoverDuration = MotionTime
 
 // RippleAt, set by the shell, ripples the part of area at pos (in area) of
 // size gold from at (window coordinates), as a click lands on it.

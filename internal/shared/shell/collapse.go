@@ -57,6 +57,10 @@ func (f *Fold) Open() bool { return f.open }
 
 // Set opens or shuts the fold at once, for one not on screen yet.
 func (f *Fold) Set(open bool) {
+	if f.slide != nil {
+		f.slide.Stop()
+		f.slide = nil
+	}
 	f.open, f.share = open, 0
 	if open {
 		f.share = 1
@@ -80,7 +84,7 @@ func (f *Fold) Slide(open bool, relayout func(final bool)) {
 	// Eased at both ends: a card that starts growing at full speed lands its
 	// biggest step on the first frame, the one that also draws the newly
 	// uncovered content, and reads as a jump.
-	duration, curve := foldSlideTime, fyne.AnimationCurve(EaseInOutCubic)
+	duration, curve := time.Duration(foldSlideTime), fyne.AnimationCurve(EaseInOutCubic)
 	if f.Duration > 0 {
 		duration = f.Duration
 	}
@@ -276,6 +280,18 @@ func Repaint(o fyne.CanvasObject) {
 	}
 }
 
+// reflowPage is Reflow for a tab's column, the one its page passes to Relayout,
+// around something in it that is on its way to another size.
+func reflowPage(column *fyne.Container) {
+	if column == nil {
+		return
+	}
+	if p := pageScrolls[column]; p != nil {
+		Reflow(false, p.chain...)
+	}
+	Reflow(false, column)
+}
+
 func reflowScroll(s *container.Scroll) {
 	size := s.Size()
 	s.Content.Resize(s.Content.MinSize().Max(size))
@@ -316,7 +332,7 @@ type Morph struct {
 const morphSlide = 120
 
 // MorphTime is how long a change takes.
-const MorphTime = 440 * time.Millisecond
+const MorphTime = widgets.MotionTime
 
 // Snapshot keeps a picture of what the Morph shows now, to slide out of the way
 // at the next Change. Call it just before changing the content.
@@ -497,7 +513,7 @@ type pageScroll struct {
 }
 
 // pageSettle is how long the view takes to pan up to a page's new foot.
-const pageSettle = 600 * time.Millisecond
+const pageSettle = widgets.MotionTime
 
 var pageScrolls = map[*fyne.Container]*pageScroll{}
 
@@ -589,6 +605,7 @@ func (p *pageScroll) panFrom(extra float32) {
 		}
 		final := done >= 1
 		if final {
+			p.ease = nil
 			p.floor.SetMinSize(fyne.NewSize(0, 0))
 			p.floor.Hide()
 		} else {

@@ -10,6 +10,8 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"worklog/internal/shared/widgets"
 )
 
 // UpdateBadgeText is what the gear says while a newer release is waiting.
@@ -18,7 +20,7 @@ const UpdateBadgeText = "Update Available"
 // How the badge comes and goes: the gold lights behind the gear first, then
 // the capsule grows to the left to show its text.
 const (
-	updateBadgeDuration = 620 * time.Millisecond
+	updateBadgeDuration = widgets.MotionTime
 	updateBadgeLight    = 0.3 // share of the way spent lighting the gear
 	updateBadgeLead     = 14  // space before the text, inside the capsule
 )
@@ -147,6 +149,9 @@ func (b *updateBadge) Set(show bool) {
 			return
 		}
 		b.progress = from + (to-from)*done
+		if done >= 1 {
+			b.anim = nil
+		}
 		b.paint()
 		if b.relayout != nil {
 			b.relayout(done == 1)
@@ -212,7 +217,7 @@ func (b *updateBadge) spread(at fyne.Position) {
 	size := b.Size()
 	reach := max(at.X, size.Width-at.X)
 	var anim *fyne.Animation
-	anim = fyne.NewAnimation(420*time.Millisecond, func(done float32) {
+	anim = fyne.NewAnimation(widgets.MotionTime, func(done float32) {
 		if b.rippling != anim {
 			return
 		}
@@ -225,6 +230,7 @@ func (b *updateBadge) spread(at fyne.Position) {
 		b.ripple.FillColor = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: uint8(0x70 * (1 - done))}
 		b.ripple.Show()
 		if done >= 1 {
+			b.rippling = nil
 			b.ripple.Hide()
 		}
 		b.ripple.Refresh()

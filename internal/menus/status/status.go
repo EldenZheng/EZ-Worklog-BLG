@@ -470,11 +470,9 @@ func DrawDayPanel(ui *shell.UI) {
 	// A day opened, or the tab opened on one, arrives from the top down, piece
 	// after piece, its bar filling in as it comes.
 	if !ui.Fetching(shell.StatusCacheKey(ui.CalMonth)) {
-		body = ui.Arrival("statusday", ui.SelDay).Reveal(body, shell.ArriveDelays(len(body)), func(i int, share float32) {
-			if i == 2 {
-				ui.MeterShare("detail", share)
-			}
-		})
+		arrive, delays := ui.Arrival("statusday", ui.SelDay), shell.ArriveDelays(len(body))
+		arrive.FillMeters(ui, []string{"detail"}, delays[2:3])
+		body = arrive.Reveal(body, delays, nil)
 	}
 	inner.Objects = body
 	ui.DayPanel.Objects = []fyne.CanvasObject{inner}

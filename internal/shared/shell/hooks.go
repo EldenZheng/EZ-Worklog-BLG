@@ -62,9 +62,13 @@ var Hooks struct {
 	// PlannedLines lists what a day's planned minutes are made of.
 	PlannedLines  func(*UI, string, []backend.WorklogItem, []backend.Row) []PlannedLine
 	RenderPending func(*UI)
-	// AgentSettingsChanged brings open chats in line with Settings.
+	// AgentSettingsChanged brings open chats in line with Settings, and
+	// ChatListsChanged Settings with what was saved from a chat.
 	AgentSettingsChanged func(*UI)
-	SetSupport           func(*UI, bool, ...string)
+	ChatListsChanged     func(*UI)
+	// EditSavedPath opens Settings' form for a new file button.
+	EditSavedPath func(ui *UI, path string)
+	SetSupport    func(*UI, bool, ...string)
 	// FillWorklog opens Log Work with its form filled in from a chat.
 	FillWorklog func(*UI, WorklogDraft)
 	// StartSession opens the form that starts a chat with an AI agent about

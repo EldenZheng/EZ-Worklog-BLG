@@ -107,7 +107,7 @@ func beginFilterFade(button fyne.CanvasObject) *filterFade {
 	if !animationsOn() {
 		return nil
 	}
-	layer := closingLayers[c]
+	layer := motionLayer(c)
 	if layer == nil || c.Overlays().Top() != nil {
 		return nil
 	}

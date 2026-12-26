@@ -46,10 +46,73 @@ func agentHome(env, folder string) string {
 func claudeHome() string { return agentHome("CLAUDE_CONFIG_DIR", ".claude") }
 func codexHome() string  { return agentHome("CODEX_HOME", ".codex") }
 
-// AgentSessions lists the conversations held in cfg's repo folders, newest
-// first. Only the start and end of each file are read, so it stays quick with
-// hundreds of long ones.
+// AgentSessions lists the conversations held in cfg's repo folders and chat
+// folders, newest first. Of those in a chat folder, one held in the temp folder
+// is left out: programs run agents there for work of their own.
 func AgentSessions(cfg Config) []AgentSession {
+	folders := ChatFolders(cfg)
+	return agentSessions(func(dir string) string {
+		if repo := AgentRepo(cfg.RepoFolders, dir); repo != "" || inTempFolder(dir) {
+			return repo
+		}
+		return AgentRepo(folders, dir)
+	})
+}
+
+// ChatFolders are the folders besides the repo folders whose chats are listed:
+// the user's home folder, where a terminal opens, until Settings names others.
+// They are for chats alone. No clone is looked for in them, and no commit there
+// is rewritten.
+func ChatFolders(cfg Config) []string {
+	if cfg.ChatFolders != nil {
+		return cfg.ChatFolders
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	return []string{home}
+}
+
+// ProjectFolder is the folder of the project dir is in: the top of its git
+// clone, a worktree's own clone, or dir itself where there is no repository. One
+// kept in the user's home folder, for its settings, is not a project.
+func ProjectFolder(dir string) string {
+	dir = filepath.Clean(plainPath(dir))
+	slashed := filepath.ToSlash(dir) + "/"
+	if i := strings.Index(slashed, "/"+worktreeFolder+"/"); i > 0 {
+		dir = filepath.Clean(dir[:i])
+	}
+	home, _ := os.UserHomeDir()
+	for at := dir; ; at = filepath.Dir(at) {
+		if home != "" && sameStoragePath(at, home) || at == filepath.Dir(at) {
+			return dir
+		}
+		if _, err := os.Stat(filepath.Join(at, ".git")); err == nil {
+			return at
+		}
+	}
+}
+
+// IsClone says dir is in a git repository.
+func IsClone(dir string) bool {
+	_, err := os.Stat(filepath.Join(ProjectFolder(dir), ".git"))
+	return err == nil
+}
+
+// ProjectName is what a project's folder is called: its last part, or for a
+// whole drive the drive.
+func ProjectName(folder string) string {
+	if folder == filepath.Dir(folder) {
+		return folder
+	}
+	return filepath.Base(folder)
+}
+
+// agentSessions lists the conversations held in the folders repoOf names, ""
+// leaving one out. Only the start and end of each file are read, so it stays
+// quick with hundreds of long ones.
+func agentSessions(repoOf func(dir string) string) []AgentSession {
 	type job struct {
 		agent, path string
 		info        os.FileInfo
@@ -91,9 +154,9 @@ func AgentSessions(cfg Config) []AgentSession {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			if j.agent == AgentClaude {
-				found[i] = readClaudeSession(j.path, cfg.RepoFolders)
+				found[i] = readClaudeSession(j.path, repoOf)
 			} else {
-				found[i] = readCodexSession(j.path, cfg.RepoFolders, names)
+				found[i] = readCodexSession(j.path, repoOf, names)
 			}
 			if s := found[i]; s != nil {
 				s.Agent, s.Path, s.Updated = j.agent, j.path, j.info.ModTime()
@@ -267,7 +330,7 @@ func issueNamedLater(agent string, f *os.File) string {
 	return found
 }
 
-func readClaudeSession(path string, folders []string) *AgentSession {
+func readClaudeSession(path string, repoOf func(dir string) string) *AgentSession {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -282,7 +345,7 @@ func readClaudeSession(path string, folders []string) *AgentSession {
 		}
 		if s.Dir == "" && rec.Cwd != "" {
 			s.Dir = plainPath(rec.Cwd)
-			if s.Repo = AgentRepo(folders, s.Dir); s.Repo == "" {
+			if s.Repo = repoOf(s.Dir); s.Repo == "" {
 				outside = true
 				return false
 			}
@@ -341,7 +404,7 @@ func codexNames() map[string]string {
 	return names
 }
 
-func readCodexSession(path string, folders []string, names map[string]string) *AgentSession {
+func readCodexSession(path string, repoOf func(dir string) string, names map[string]string) *AgentSession {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -364,7 +427,7 @@ func readCodexSession(path string, folders []string, names map[string]string) *A
 				return false
 			}
 			dir := plainPath(rec.Payload.Cwd)
-			repo := AgentRepo(folders, dir)
+			repo := repoOf(dir)
 			// A sub-agent's source is an object naming its parent.
 			if repo == "" || bytes.HasPrefix(bytes.TrimSpace(rec.Payload.Source), []byte("{")) {
 				return false

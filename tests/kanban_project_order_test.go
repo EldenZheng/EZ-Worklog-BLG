@@ -170,7 +170,11 @@ func TestOrderedBoardsHandlesUnknownBoards(t *testing.T) {
 }
 
 func TestLegendSlot(t *testing.T) {
-	spans := []shell.ChipSpan{{"a", 0, 100}, {"b", 110, 210}, {"c", 220, 320}}
+	spans := []shell.ChipSpan{
+		{ID: "a", Left: 0, Right: 100},
+		{ID: "b", Left: 110, Right: 210},
+		{ID: "c", Left: 220, Right: 320},
+	}
 	for _, tc := range []struct {
 		drag string
 		x    float32

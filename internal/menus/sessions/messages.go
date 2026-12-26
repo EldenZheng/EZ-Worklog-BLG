@@ -3,11 +3,10 @@ package sessions
 import (
 	"fmt"
 	"image/color"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -61,53 +60,52 @@ func (l indent) natural() float32 {
 }
 
 func (l indent) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	x := max(size.Width*l.left, size.Width-l.natural())
+	x := min(max(size.Width*l.left, size.Width-l.natural()), max(size.Width-objects[0].MinSize().Width, 0))
 	objects[0].Move(fyne.NewPos(x, 0))
 	objects[0].Resize(fyne.NewSize(size.Width-x, size.Height))
 }
 
 // picture is an image in a saved message, small; a click opens it in full.
-func picture(p backend.ChatPicture) fyne.CanvasObject {
+func picture(ui *shell.UI, p backend.ChatPicture) fyne.CanvasObject {
 	small := canvas.NewImageFromImage(p.Small)
 	small.FillMode = canvas.ImageFillContain
 	size := p.Small.Bounds().Size()
-	small.SetMinSize(fyne.NewSize(pictureHeight*float32(size.X)/float32(max(size.Y, 1)), pictureHeight))
-	return shell.NewCardTappable(small, func() {
-		path, err := p.File()
-		if err != nil {
-			fyne.LogError("Cannot open the image", err)
-			return
-		}
-		shell.OpenLink((&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}).String())
-	})
+	width := pictureHeight * float32(size.X) / float32(max(size.Y, 1))
+	small.SetMinSize(fyne.NewSize(min(width, 2*pictureHeight), pictureHeight))
+	return ui.ImageButton(small, p)
 }
 
 const pictureHeight = 96
 
-func userBubble(m backend.ChatMessage, images []string) fyne.CanvasObject {
+func userBubble(ui *shell.UI, m backend.ChatMessage, images []string) fyne.CanvasObject {
 	bg := canvas.NewRectangle(color.NRGBA{R: widgets.LogoGold.R, G: widgets.LogoGold.G, B: widgets.LogoGold.B, A: 40})
 	bg.CornerRadius = shell.CellCornerRadius
 	body := container.NewVBox()
 	natural := float32(0)
 	if len(images) > 0 {
-		row := container.NewHBox()
+		row := container.New(&chatWrapRow{})
 		for _, path := range images {
-			row.Add(thumbnail(path, pictureHeight))
+			row.Add(thumbnail(ui, path, pictureHeight))
 		}
 		body.Add(row)
-		natural = row.MinSize().Width
+		natural = 1.5 * pictureHeight * float32(len(images))
 	} else if len(m.Pictures) > 0 {
-		row := container.NewHBox()
+		row := container.New(&chatWrapRow{})
 		for _, p := range m.Pictures {
-			row.Add(picture(p))
+			image := picture(ui, p)
+			row.Add(image)
+			natural += image.MinSize().Width
 		}
 		body.Add(row)
-		natural = row.MinSize().Width
 	}
 	if lost := m.Images - len(m.Pictures); len(images) == 0 && lost > 0 {
 		attached := caption(fmt.Sprintf("%d image%s no longer here", lost, shell.Plural(lost)), true)
 		natural = max(natural, 200)
 		body.Add(muted(attached))
+	}
+	if m.Earlier != "" {
+		natural = max(natural, 200)
+		body.Add(muted(caption("Sent with the earlier chat", true)))
 	}
 	var lines []string
 	if m.Text != "" {
@@ -133,9 +131,34 @@ func (c *codeBlock) Visual() fyne.CanvasObject {
 }
 func (*codeBlock) Update(fyne.CanvasObject) {}
 
-// answer is what the agent wrote, as Markdown, with a button to copy it. log,
-// when set, makes a worklog of it.
-func answer(text string, log func()) fyne.CanvasObject {
+// agentBubble stands what the agent wrote on black, so an answer is told from
+// the panel, the steps and the notes around it. side is at its right, clear of
+// the text at every width; foot, when set, below it.
+func agentBubble(body, side, foot fyne.CanvasObject) fyne.CanvasObject {
+	bg := canvas.NewRectangle(bubbleInk())
+	bg.CornerRadius = shell.CellCornerRadius
+	return container.NewStack(bg, container.NewPadded(container.NewBorder(nil, foot, nil, container.NewVBox(side), body)))
+}
+
+// bubbleInk is an agent's bubble: black, or white where the text is dark.
+func bubbleInk() color.Color {
+	if shell.DarkSurface(theme.Current(), fyne.CurrentApp().Settings().ThemeVariant()) {
+		return color.Black
+	}
+	return color.White
+}
+
+// writingBubble is the answer still being written: the bubble it will stand in,
+// with the copy button's room kept, so its lines break where they will.
+func writingBubble(text *widget.Label) fyne.CanvasObject {
+	room := canvas.NewRectangle(color.Transparent)
+	room.SetMinSize(shell.NewFadeIconButton(theme.ContentCopyIcon(), nil).MinSize())
+	return agentBubble(text, room, nil)
+}
+
+// answer is what the agent wrote, as Markdown, with a button to copy it, and
+// below it the buttons that do something with it, if any.
+func answer(text string, buttons ...fyne.CanvasObject) fyne.CanvasObject {
 	copied := shell.NewFadeIconButton(theme.ContentCopyIcon(), func() { fyne.CurrentApp().Clipboard().SetContent(text) })
 	body := shell.RemarkBody(text, nil)
 	for i, s := range body.Segments {
@@ -143,12 +166,12 @@ func answer(text string, log func()) fyne.CanvasObject {
 			body.Segments[i] = &codeBlock{*code}
 		}
 	}
-	// The gutter keeps the copy button off the text, at every width.
-	view := container.NewBorder(nil, nil, nil, container.NewVBox(copied), body)
-	if log == nil {
-		return view
+	if len(buttons) == 0 {
+		return agentBubble(body, copied, nil)
 	}
-	return container.NewVBox(view, container.NewHBox(widget.NewButton("Create worklog", log)))
+	// In line with the text, whose own inset a button does not have.
+	inset := layout.NewCustomPaddedLayout(0, theme.InnerPadding()-theme.Padding(), theme.InnerPadding(), 0)
+	return agentBubble(body, copied, container.New(inset, container.New(&chatWrapRow{}, buttons...)))
 }
 
 func noteLine(text string) fyne.CanvasObject {
@@ -209,20 +232,23 @@ func (s *steps) draw() {
 
 // thread is a chat's messages, oldest first.
 type thread struct {
+	ui  *shell.UI
 	box *fyne.Container
 	// run is the steps still being added to; a message ends it.
 	run      *steps
 	relayout func(final bool, chain ...fyne.CanvasObject)
 	// log makes a worklog of an answer; link is the issue the user last named.
 	// Nil where none is offered.
-	log    func(answer, link string)
-	link   string
-	asked  bool // the user's last message asked for a worklog
-	logged bool // the last answer was one
+	log func(answer, link string)
+	// keep offers to save the files and folders an answer names, nil when they
+	// all are.
+	keep  func(paths []string) fyne.CanvasObject
+	link  string
+	asked bool // the user's last message asked for a worklog
 }
 
-func newThread(relayout func(final bool, chain ...fyne.CanvasObject), log func(answer, link string)) *thread {
-	return &thread{box: container.NewVBox(), relayout: relayout, log: log}
+func newThread(relayout func(final bool, chain ...fyne.CanvasObject)) *thread {
+	return &thread{box: container.NewVBox(), relayout: relayout}
 }
 
 func (t *thread) add(m backend.ChatMessage, images []string) {
@@ -241,16 +267,21 @@ func (t *thread) add(m backend.ChatMessage, images []string) {
 		if link := backend.LastIssueURL(m.Text); link != "" {
 			t.link = link
 		}
-		t.box.Add(read(userBubble(m, images)))
+		t.box.Add(read(userBubble(t.ui, m, images)))
 	case backend.RoleAgent:
-		var log func()
-		// A worklog, or a new version of the one before it.
-		if t.log != nil && (t.asked || t.logged) && looksLikeWorklog(m.Text) {
-			t.logged = true
+		var buttons []fyne.CanvasObject
+		// Only an answer to a message that asks for a worklog is one: another
+		// that lists points is the agent talking about the work.
+		if t.log != nil && t.asked && looksLikeWorklog(m.Text) {
 			link := t.link
-			log = func() { t.log(m.Text, link) }
+			buttons = append(buttons, widget.NewButton("Create worklog", func() { t.log(m.Text, link) }))
 		}
-		t.box.Add(read(answer(m.Text, log)))
+		if t.keep != nil && len(m.Paths) > 0 {
+			if b := t.keep(m.Paths); b != nil {
+				buttons = append(buttons, b)
+			}
+		}
+		t.box.Add(read(answer(m.Text, buttons...)))
 	default:
 		if strings.TrimSpace(m.Text) != "" {
 			t.box.Add(read(noteLine(m.Text)))
@@ -258,11 +289,10 @@ func (t *thread) add(m backend.ChatMessage, images []string) {
 	}
 }
 
-// readingTheme sets the messages a size up from the app's text, in a font
-// picked for reading (Settings > EZ Chats, Segoe UI unless it names another),
-// with more room between their lines: a long answer at the app's own size and
-// font, its lines close together, was hard going.
-type readingTheme struct{ fyne.Theme }
+// readingTheme sets the messages a size up from the app's text, in a
+// terminal's font, with more room between their lines: a long answer at the
+// app's own size and font, its lines close together, was hard going.
+type readingTheme struct{ chatTheme }
 
 func (t readingTheme) Size(name fyne.ThemeSizeName) float32 {
 	switch name {
@@ -274,8 +304,24 @@ func (t readingTheme) Size(name fyne.ThemeSizeName) float32 {
 	return t.Theme.Size(name)
 }
 
-func (t readingTheme) Font(style fyne.TextStyle) fyne.Resource {
-	if f := chatFont.Load().font(style); f != nil {
+// WorklogWrapSpacing is what the patched Fyne leaves between the lines one
+// paragraph wraps onto; nothing, as Fyne does, in the rest of the app (see
+// _fynepatch/widget/worklog_wrap_spacing.go).
+func (readingTheme) WorklogWrapSpacing() float32 { return 4 }
+
+// writingTheme sets the message box in the messages' font, with a terminal's
+// block cursor.
+type writingTheme struct{ chatTheme }
+
+// WorklogBlockCursor is read by the patched Fyne (see
+// _fynepatch/widget/worklog_block_cursor.go).
+func (writingTheme) WorklogBlockCursor() bool { return true }
+
+// chatTheme is the app's theme in the chats' font.
+type chatTheme struct{ fyne.Theme }
+
+func (t chatTheme) Font(style fyne.TextStyle) fyne.Resource {
+	if f := chatFont().font(style); f != nil {
 		return f
 	}
 	return t.Theme.Font(style)
@@ -285,21 +331,18 @@ func (t readingTheme) Font(style fyne.TextStyle) fyne.Resource {
 // in; nil leaves the app's (see _fynepatch/widget/worklog_text_font.go). Fyne
 // alone draws an override's font but measures in the app's, which broke lines
 // in the wrong places.
-func (readingTheme) WorklogTextFont(style fyne.TextStyle) fyne.Resource {
-	return chatFont.Load().font(style)
+func (chatTheme) WorklogTextFont(style fyne.TextStyle) fyne.Resource {
+	return chatFont().font(style)
 }
 
-// WorklogWrapSpacing is what the patched Fyne leaves between the lines one
-// paragraph wraps onto; nothing, as Fyne does, in the rest of the app (see
-// _fynepatch/widget/worklog_wrap_spacing.go).
-func (readingTheme) WorklogWrapSpacing() float32 { return 4 }
-
 // readingSize is the messages' text size.
-func readingSize() float32 { return readingTheme{theme.Current()}.Size(theme.SizeNameText) }
+func readingSize() float32 {
+	return readingTheme{chatTheme{theme.Current()}}.Size(theme.SizeNameText)
+}
 
 // readingWidthOf is how wide a line of plain text is in the messages.
 func readingWidthOf(text string) float32 {
-	size, _ := fyne.CurrentApp().Driver().RenderedTextSize(text, readingSize(), fyne.TextStyle{}, chatFont.Load().font(fyne.TextStyle{}))
+	size, _ := fyne.CurrentApp().Driver().RenderedTextSize(text, readingSize(), fyne.TextStyle{}, chatFont().font(fyne.TextStyle{}))
 	return size.Width
 }
 
@@ -307,7 +350,7 @@ func readingWidthOf(text string) float32 {
 // override's theme to what it holds when it is refreshed, so one around the
 // whole thread missed every message added after.
 func read(message fyne.CanvasObject) *container.ThemeOverride {
-	return container.NewThemeOverride(message, readingTheme{theme.Current()})
+	return container.NewThemeOverride(message, readingTheme{chatTheme{theme.Current()}})
 }
 
 // face is a font the messages are set in, read from its files.
@@ -315,15 +358,26 @@ type face struct {
 	regular, bold, italic, boldItalic fyne.Resource
 }
 
-// chatFont is the font the messages are set in, nil for the app's own. faces
-// are those read so far, by name, so the files are read once.
-var (
-	chatFont atomic.Pointer[face]
-	faces    = map[string]*face{}
-)
+// heavy is a variable font drawn bold, from the file that holds its every
+// weight (see _fynepatch/internal/painter/worklog_font_weight.go). Fyne tells
+// fonts apart by name.
+type heavy struct{ fyne.Resource }
+
+func (h heavy) Name() string         { return "bold " + h.Resource.Name() }
+func (heavy) WorklogWeight() float32 { return 700 }
+
+// chatFont is the font the chats are set in, its files read once: a terminal's,
+// or nil for the app's own where there is none.
+var chatFont = sync.OnceValue(func() *face {
+	font, ok := backend.TerminalFont()
+	if !ok {
+		return nil
+	}
+	return readFace(font)
+})
 
 // font is the file for text of that style, nil where the app's font is used:
-// for code, symbols, and every style when no font is picked.
+// for code, symbols, and every style where there is no terminal's font.
 func (f *face) font(style fyne.TextStyle) fyne.Resource {
 	if f == nil || style.Monospace || style.Symbol {
 		return nil
@@ -337,20 +391,6 @@ func (f *face) font(style fyne.TextStyle) fyne.Resource {
 		return f.italic
 	}
 	return f.regular
-}
-
-// useChatFont sets the messages in the font Settings names, and says whether
-// that changed it.
-func useChatFont(name string) bool {
-	var picked *face
-	if font, ok := backend.ChatFontNamed(name); ok {
-		var known bool
-		if picked, known = faces[font.Name]; !known {
-			picked = readFace(font)
-			faces[font.Name] = picked
-		}
-	}
-	return chatFont.Swap(picked) != picked
 }
 
 // readFace reads a font's files; nil when its regular face cannot be read, and
@@ -371,6 +411,11 @@ func readFace(font backend.ChatFont) *face {
 	if f.regular == nil {
 		return nil
 	}
-	f.bold, f.italic, f.boldItalic = load(font.Bold), load(font.Italic), load(font.BoldItalic)
+	if font.Bold == font.Regular {
+		f.bold = heavy{f.regular}
+	} else {
+		f.bold = load(font.Bold)
+	}
+	f.italic, f.boldItalic = load(font.Italic), load(font.BoldItalic)
 	return f
 }

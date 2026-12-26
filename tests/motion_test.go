@@ -49,8 +49,8 @@ func TestCardFeedbackPreservesFillAndImmediateAction(t *testing.T) {
 	card := shell.NewCardTappable(bg, func() { calls++ })
 	card.Resize(fyne.NewSize(340, 152))
 	card.MouseIn(nil)
-	if card.Feedback.Animation.Duration != 180*time.Millisecond {
-		t.Fatal("ordinary issue card feedback should keep its original 180ms speed")
+	if card.Feedback.Animation.Duration != 600*time.Millisecond {
+		t.Fatal("issue card feedback should take 600 ms")
 	}
 	card.Feedback.Animation.Tick(1)
 	card.Tapped(nil)
@@ -72,7 +72,7 @@ func TestCardFeedbackPreservesFillAndImmediateAction(t *testing.T) {
 	}
 }
 
-func TestIssueBubbleHoverKeepsOriginalSpeedWhileFiltersStaySlower(t *testing.T) {
+func TestIssueBubbleAndFilterHoverShareTheSameDuration(t *testing.T) {
 	base := test.NewApp()
 	shell.ReleaseBubble()
 	d := &collectDriver{Driver: base.Driver()}
@@ -80,13 +80,13 @@ func TestIssueBubbleHoverKeepsOriginalSpeedWhileFiltersStaySlower(t *testing.T) 
 	defer func() { fyne.SetCurrentApp(base); base.Quit() }()
 	issue := shell.HoverBubble(shell.OrgPalette[0], canvas.NewText("Issue", shell.OrgPalette[0]))
 	issue.MouseIn(nil)
-	if len(d.anims) != 1 || d.anims[0].Duration != 180*time.Millisecond {
-		t.Fatal("shared worklog, Kanban, meeting, list and calendar bubbles must return to 180ms")
+	if len(d.anims) != 1 || d.anims[0].Duration != 600*time.Millisecond {
+		t.Fatal("shared issue bubbles should take 600 ms")
 	}
 	filter := shell.NewFilterTappable(canvas.NewText("Org", shell.OrgPalette[0]), nil)
 	filter.MouseIn(nil)
 	if filter.Feedback.Animation.Duration != 600*time.Millisecond {
-		t.Fatal("org filters must retain their separate 600ms motion")
+		t.Fatal("org filters should take 600 ms")
 	}
 }
 

@@ -1,70 +1,82 @@
 package shell
 
 import (
+	"image/color"
+	"math"
+
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
 
 // BusyButton is a button whose work takes a moment, such as Send test. While it works, its label says so and
-// the app's thin gold loading bar runs along its foot, so a press is plain to
-// see on the card itself.
+// the app's thin gold loading bar fades in along its foot, so a press is plain to
+// see on the card itself. Shorter words leave it as wide as it was, so what
+// stands beside it does not move at the press.
 type BusyButton struct {
 	*widget.Button
 	View  fyne.CanvasObject
-	bar   *widget.ProgressBarInfinite
+	bar   *LoadBar
+	width *canvas.Rectangle
 	label string
 }
 
 // NewBusyButton is a plain button that can show it is working.
 func NewBusyButton(label string) *BusyButton {
-	return newBusyButton(label, func(b *widget.Button) fyne.CanvasObject { return b })
+	return newBusyButton(label, func(b *widget.Button) fyne.CanvasObject { return b }, theme.Size(theme.SizeNameButtonRadius))
 }
 
 // NewBusyConfirmButton is NewBusyButton in the role of ConfirmButton.
-func NewBusyConfirmButton(label string) *BusyButton { return newBusyButton(label, ConfirmButton) }
+func NewBusyConfirmButton(label string) *BusyButton {
+	return newBusyButton(label, ConfirmButton, pillRadius)
+}
 
-func newBusyButton(label string, role func(*widget.Button) fyne.CanvasObject) *BusyButton {
-	b := &BusyButton{Button: widget.NewButton(label, nil), bar: widget.NewProgressBarInfinite(), label: label}
-	b.bar.Stop()
+func newBusyButton(label string, role func(*widget.Button) fyne.CanvasObject, radius float32) *BusyButton {
+	b := &BusyButton{Button: widget.NewButton(label, nil), bar: NewLoadBar(busyBarHeight),
+		width: canvas.NewRectangle(color.Transparent), label: label}
 	b.bar.Hide()
-	inset := theme.InputRadiusSize()
-	slim := container.NewThemeOverride(b.bar, slimBarTheme{Theme: RadioTheme{Theme: theme.Current()}})
-	foot := container.NewBorder(nil, container.New(layout.NewCustomPaddedLayout(0, 2, inset, inset), slim), nil, nil)
-	b.View = container.NewStack(role(b.Button), foot)
+	b.View = container.NewStack(role(b.Button), container.New(busyFoot{radius: radius}, b.bar), b.width)
 	return b
+}
+
+const (
+	// busyBarHeight is how thick the bar in a button is, and busyBarLift how far
+	// it stands off the button's edge.
+	busyBarHeight = 5
+	busyBarLift   = 2
+)
+
+// busyFoot lays the bar along the foot of a button with corners of radius, in
+// from its ends as far as the corners round off there, so it stays inside.
+type busyFoot struct{ radius float32 }
+
+func (l busyFoot) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
+
+func (l busyFoot) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	r := min(l.radius, size.Height/2)
+	up := max(r-busyBarLift, 0)
+	inset := max(r-float32(math.Sqrt(float64(r*r-up*up))), theme.InputRadiusSize())
+	for _, o := range objects {
+		o.Move(fyne.NewPos(inset, size.Height-busyBarLift-busyBarHeight))
+		o.Resize(fyne.NewSize(max(size.Width-2*inset, 0), busyBarHeight))
+	}
 }
 
 // Busy shows the button working, with text as its label, or puts it back.
 func (b *BusyButton) Busy(on bool, text string) {
 	if on {
+		b.width.SetMinSize(fyne.NewSize(b.View.MinSize().Width, 0))
 		b.Disable()
 		b.SetText(text)
-		b.bar.Show()
-		b.bar.Start()
+		b.bar.FadeIn()
 		return
 	}
-	b.bar.Stop()
-	b.bar.Hide()
+	b.bar.FadeOut()
+	b.width.SetMinSize(fyne.Size{})
 	b.SetText(b.label)
 	b.Enable()
-}
-
-// slimBarTheme draws the loading bar as thin as the app's loading strip.
-type slimBarTheme struct{ fyne.Theme }
-
-func (t slimBarTheme) Size(name fyne.ThemeSizeName) float32 {
-	switch name {
-	case theme.SizeNameInnerPadding, theme.SizeNamePadding:
-		return 0
-	case theme.SizeNameText:
-		return 4
-	case theme.SizeNameInputRadius:
-		return 2
-	}
-	return t.Theme.Size(name)
 }
 
 // Label is what it says while it is not working.

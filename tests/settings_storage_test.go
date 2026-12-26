@@ -352,12 +352,14 @@ func TestPreferredBackupFolderSurvivesSettingsSaveClearAndReopen(t *testing.T) {
 		}
 	})
 	tapStoragePopupButton(t, popup, "Reallocate")
-	tapButton(t, view, "Save settings")
+	greeting := settingsField(t, view, backend.DefaultEmailGreeting)
+	greeting.SetText("Hello,")
+	greeting.FocusLost()
 	openStorageAction(t, ui, view, "Clear backup")
 	tapStoragePopupButton(t, ui.Win.Canvas().Overlays().Top(), "Clear backup")
 	saved, ok := ui.Store.LoadConfig()
 	if !ok || saved.ArchiveDir != destination {
-		t.Fatal("clearing the file or saving settings lost the preferred folder")
+		t.Fatal("clearing the file or saving a setting lost the preferred folder")
 	}
 	fresh := &shell.UI{Store: ui.Store, Win: ui.Win, Cfg: saved, HasCfg: true}
 	view = settings.BuildSettingsTab(fresh)

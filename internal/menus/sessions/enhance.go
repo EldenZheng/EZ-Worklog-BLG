@@ -54,7 +54,9 @@ func (p *page) checkSource() {
 }
 
 // idle says the chat's agent has nothing to do.
-func (c *chat) idle() bool { return !c.working && len(c.waiting) == 0 && len(c.queued) == 0 }
+func (c *chat) idle() bool {
+	return !c.working && len(c.waiting) == 0 && (len(c.queued) == 0 || c.wait != nil)
+}
 
 const rebuildLabel = "Close and rebuild"
 
@@ -219,6 +221,16 @@ func lostByClosing(ui *shell.UI) (title, what string) {
 	if n := Working(ui); n > 0 {
 		title = backend.OrDefault(title, "Chats still working")
 		losing = append(losing, fmt.Sprintf("%d chat(s) are still working. Closing stops them where they are; the conversations are kept.", n))
+	}
+	waits := 0
+	for _, c := range held(ui) {
+		if c.wait != nil {
+			waits++
+		}
+	}
+	if waits > 0 {
+		title = backend.OrDefault(title, "Chats waiting for a limit")
+		losing = append(losing, fmt.Sprintf("%d chat(s) will continue when their usage limit resets. Closing cancels that; each keeps a button to continue.", waits))
 	}
 	return title, strings.Join(losing, "\n\n")
 }

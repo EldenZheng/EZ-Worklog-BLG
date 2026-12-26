@@ -4,7 +4,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -274,8 +273,6 @@ type popupOpening struct {
 	// drawn is what the popup draws in place of its own drawing, nil when it
 	// draws itself.
 	drawn *fyne.Container
-	// settling fades the picture off the live popup once it has landed.
-	settling *fyne.Animation
 	// waiting runs once the popup draws itself (see WhenOpen).
 	waiting []func()
 }
@@ -350,7 +347,7 @@ func pictureFrom(c fyne.Canvas, shot image.Image, at popupBounds, radius float32
 	// and its size.
 	x, y := c.PixelCoordinateForPosition(at.pos)
 	w, h := c.PixelCoordinateForPosition(fyne.NewPos(at.size.Width, at.size.Height))
-	picture := copyPixels(shot, image.Rect(x, y, x+w, y+h), pictureMargin)
+	picture := copyPixels(c, shot, image.Rect(x, y, x+w, y+h), pictureMargin)
 	if picture == nil {
 		return popupPicture{}
 	}
@@ -397,34 +394,20 @@ func (s *popupShadow) fit(f popupBounds, at fyne.Position, k, shown float32) {
 	s.rect.Refresh()
 }
 
-// landed says the popup at share p of its opening stands within a quarter of a
-// pixel of its place, where the live popup takes over: there the swap cannot be
-// seen to jump, and the picture, scaled a hair short of its size and so a
-// little soft, gives way to the sharp popup sooner.
-func (o *popupOpening) landed(p float32) bool {
-	end := o.end()
-	f := grownFrame(o.origin, end, o.start, p)
-	off := max(abs32(f.pos.X-end.pos.X), abs32(f.pos.Y-end.pos.Y),
-		abs32(f.size.Width-end.size.Width), abs32(f.size.Height-end.size.Height))
-	return off*pixelScale(o.popup.Canvas) < 0.25
-}
-
 // end is the picture's frame at full size, in the window.
 func (o *popupOpening) end() popupBounds {
 	return o.picture.frame
 }
 
-// show draws the popup at share p of its opening, and once it has landed the
-// popup itself.
-func (o *popupOpening) show(p float32) {
+// show grows the picture and then fades it into the live popup.
+func (o *popupOpening) show(p, fade float32) {
 	if o.draw == nil {
 		return
 	}
-	if p >= 1 || o.landed(p) {
-		o.land()
+	if p >= 1 {
+		o.land(fade)
 		return
 	}
-	o.stopSettling()
 	o.showPicture(p)
 	if o.drawn != o.surface {
 		o.put(o.surface)
@@ -442,6 +425,9 @@ func (o *popupOpening) put(surface *fyne.Container) {
 	o.drawn = surface
 	if surface == nil {
 		o.draw(nil)
+		o.draw = nil
+		o.picture = popupPicture{}
+		o.ghost, o.shadow, o.clip, o.content, o.surface = nil, nil, nil, nil, nil
 		waiting := o.waiting
 		o.waiting = nil
 		for _, then := range waiting {
@@ -468,61 +454,30 @@ func whenPopupOpen(popup *widget.PopUp, then func()) {
 	then()
 }
 
-// popupSettleTime is how long a popup's picture takes to fade off the live
-// popup once it has landed.
-const popupSettleTime = 180 * time.Millisecond
-
-// popupHandoverTime is popupSettleTime for a popup whose contents wait for it
-// (WhenOpen): nothing in it has changed since its picture was painted, so the
-// picture need only hide its own softness, and the wait is kept short.
-const popupHandoverTime = 80 * time.Millisecond
-
 // land hands the popup over to itself once it stands in its place. The picture
 // fades off the live popup instead of vanishing in one frame: it was painted
 // before the popup was first shown, and since then a caption may
 // have come in or a field taken the focus, all of which would show as a jump.
 // Both carry the gold edge, the popup's own under the picture's, so the outline
 // holds still throughout; over it, the two would add up to a brighter line.
-func (o *popupOpening) land() {
-	if o.settling != nil || o.drawn == nil {
-		return
-	}
-	card, edge := popupCard(o.popup)
-	if o.ghost == nil || card == nil || edge == nil || !animationsOn() {
+func (o *popupOpening) land(fade float32) {
+	if fade >= 1 {
 		o.put(nil)
 		return
 	}
-	at, end := o.popup.Position(), o.end()
-	o.ghost.Move(end.pos.Subtract(at))
-	resizeOnGPU(o.ghost, end.size)
-	o.put(container.NewWithoutLayout(card, o.popup.Content, edge, o.ghost))
-	from := o.ghost.Translucency
-	fade := popupSettleTime
-	if len(o.waiting) > 0 {
-		fade = popupHandoverTime
-	}
-	var settle *fyne.Animation
-	settle = fyne.NewAnimation(fade, func(f float32) {
-		if o.settling != settle {
+	if o.drawn == o.surface {
+		card, edge := popupCard(o.popup)
+		if card == nil || edge == nil {
+			o.put(nil)
 			return
 		}
-		o.ghost.Translucency = from + (1-from)*float64(f)
-		repaint(o.popup.Canvas, o.ghost)
-		if f >= 1 {
-			o.settling = nil
-			o.put(nil)
-		}
-	})
-	o.settling = settle
-	settle.Start()
-}
-
-// stopSettling stops a picture fading off the live popup.
-func (o *popupOpening) stopSettling() {
-	if o.settling != nil {
-		o.settling.Stop()
-		o.settling = nil
+		end := o.end()
+		o.ghost.Move(end.pos.Subtract(o.popup.Position()))
+		resizeOnGPU(o.ghost, end.size)
+		o.put(container.NewWithoutLayout(card, o.popup.Content, edge, o.ghost))
 	}
+	o.ghost.Translucency = float64(fade)
+	repaint(o.popup.Canvas, o.ghost)
 }
 
 // finish puts the popup's own drawing back at once: for a popup closing, or
@@ -531,7 +486,6 @@ func (o *popupOpening) finish() {
 	if o.draw == nil {
 		return
 	}
-	o.stopSettling()
 	o.waiting = nil
 	o.put(nil)
 }
@@ -609,7 +563,7 @@ func captureArea(c fyne.Canvas, pos fyne.Position, size fyne.Size) *image.RGBA {
 	}
 	x0, y0 := c.PixelCoordinateForPosition(pos)
 	x1, y1 := c.PixelCoordinateForPosition(pos.Add(size))
-	return copyPixels(c.Capture(), image.Rect(x0, y0, x1, y1), 0)
+	return copyPixels(c, c.Capture(), image.Rect(x0, y0, x1, y1), 0)
 }
 
 // whole says the area at pos and size is all on c.
@@ -621,16 +575,18 @@ func whole(c fyne.Canvas, pos fyne.Position, size fyne.Size) bool {
 	return pos.X >= 0 && pos.Y >= 0 && pos.X+size.Width <= bounds.Width && pos.Y+size.Height <= bounds.Height
 }
 
-// copyPixels copies area out of shot, a picture of a whole window, with a clear
+// copyPixels copies area out of shot, a picture of the whole of c, with a clear
 // margin of so many pixels round it, or nil when shot has not got all of it.
-func copyPixels(shot image.Image, area image.Rectangle, margin int) *image.RGBA {
+func copyPixels(c fyne.Canvas, shot image.Image, area image.Rectangle, margin int) *image.RGBA {
 	if shot == nil || area.Empty() || !area.In(shot.Bounds()) {
 		return nil
 	}
 	// What the window shows is solid, whatever alpha the screen's own buffer
 	// is left holding: anything drawn part see-through (a hover fill, a soft
 	// edge, a shadow) lowers it there. Copied as it stands, those parts of the
-	// picture let the page show through, and came out too bright besides.
+	// picture let the page show through, and came out too bright besides. Over
+	// Mica that alpha is kept true, and the gaps it marks stay gaps.
+	solid := !micaShows(c)
 	picture := image.NewRGBA(image.Rect(0, 0, area.Dx()+2*margin, area.Dy()+2*margin))
 	rowBytes := area.Dx() * 4
 	rowAt := func(y int) []uint8 {
@@ -640,7 +596,7 @@ func copyPixels(shot image.Image, area image.Rectangle, margin int) *image.RGBA 
 	copyRow := func(y int, from []uint8) {
 		row := rowAt(y)
 		copy(row, from)
-		for x := 3; x < rowBytes; x += 4 {
+		for x := 3; solid && x < rowBytes; x += 4 {
 			row[x] = 0xff
 		}
 	}
@@ -652,7 +608,7 @@ func copyPixels(shot image.Image, area image.Rectangle, margin int) *image.RGBA 
 			start := ((height-1-(area.Min.Y+y))*width + area.Min.X) * 4
 			copyRow(y, pix[start:start+rowBytes])
 		}
-	case *image.NRGBA:
+	case *image.NRGBA: // a test window's, which is always solid
 		for y := 0; y < area.Dy(); y++ {
 			start := s.PixOffset(area.Min.X, area.Min.Y+y)
 			copyRow(y, s.Pix[start:start+rowBytes])
@@ -661,8 +617,11 @@ func copyPixels(shot image.Image, area image.Rectangle, margin int) *image.RGBA 
 		for y := 0; y < area.Dy(); y++ {
 			row := rowAt(y)
 			for x := 0; x < area.Dx(); x++ {
-				r, g, b, _ := shot.At(area.Min.X+x, area.Min.Y+y).RGBA()
-				row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = uint8(r>>8), uint8(g>>8), uint8(b>>8), 0xff
+				r, g, b, a := shot.At(area.Min.X+x, area.Min.Y+y).RGBA()
+				if solid {
+					a = 0xffff
+				}
+				row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = uint8(r>>8), uint8(g>>8), uint8(b>>8), uint8(a>>8)
 			}
 		}
 	}

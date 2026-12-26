@@ -4,13 +4,13 @@ import (
 	"errors"
 	"image/color"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"golang.design/x/clipboard"
@@ -27,7 +27,7 @@ var readClipboardImage = shell.ReadClipboardImage
 // and pasting takes an image as well as text.
 type messageEntry struct {
 	widget.Entry
-	send  func() // nil in a form with a button of its own; Enter is then a new line
+	send  func()
 	image func([]byte)
 	fail  func(error)
 	// escape stops the agent, and says whether there was one to stop.
@@ -35,15 +35,25 @@ type messageEntry struct {
 }
 
 func (e *messageEntry) TypedKey(k *fyne.KeyEvent) {
+	if e.Disabled() {
+		return
+	}
 	if k.Name == fyne.KeyEscape && e.escape != nil && e.escape() {
 		return
 	}
 	if e.send != nil && (k.Name == fyne.KeyReturn || k.Name == fyne.KeyEnter) {
 		driver, ok := fyne.CurrentApp().Driver().(desktop.Driver)
-		if !ok || driver.CurrentKeyModifiers() == 0 {
-			e.send()
-			return
+		mods := fyne.KeyModifier(0)
+		if ok {
+			mods = driver.CurrentKeyModifiers()
 		}
+		switch mods {
+		case 0:
+			e.send()
+		case fyne.KeyModifierShift:
+			e.Entry.TypedKey(k)
+		}
+		return
 	}
 	e.Entry.TypedKey(k)
 }
@@ -76,11 +86,21 @@ func (insertion) SetContent(string) {}
 // buttons that write a prompt or name a saved file. A chat's foot and the form
 // that starts a chat are both built on it.
 type composer struct {
-	ui     *shell.UI
-	entry  *messageEntry
-	images []string
-	thumbs *fyne.Container
-	chips  *fyne.Container
+	ui          *shell.UI
+	entry       *messageEntry
+	box         *container.ThemeOverride // the entry in the chats' font
+	images      []string
+	thumbs      *fyne.Container
+	chips       *shell.Fold
+	chipRows    *fyne.Container
+	chipToggle  *shell.TipCaption
+	arrow       *shell.SpinTriangle // in chipToggle
+	roomy       bool                // the chips start open (see fitChips)
+	form        *fyne.Container     // see view
+	attachments fyne.CanvasObject
+	grow        func()
+	minEntry    float32
+	resizing    bool
 	// facts is what the prompts are filled in with.
 	facts func() backend.PromptFacts
 	// named hears the link given for a prompt that needed one.
@@ -92,19 +112,36 @@ type composer struct {
 }
 
 func newComposer(ui *shell.UI, placeholder string, minRows, maxRows int, facts func() backend.PromptFacts, send, changed func()) *composer {
-	c := &composer{ui: ui, thumbs: container.NewHBox(), chips: container.NewVBox(), facts: facts, changed: changed}
+	c := &composer{ui: ui, thumbs: container.NewHBox(), chipRows: container.NewVBox(), facts: facts, changed: changed}
 	c.entry = &messageEntry{send: send, image: c.addImage, fail: ui.Errf}
 	c.entry.MultiLine = true
 	c.entry.Wrapping = fyne.TextWrapWord
 	c.entry.ExtendBaseWidget(c.entry)
 	c.entry.SetPlaceHolder(placeholder)
 	c.entry.SetMinRowsVisible(minRows)
-	grow := shell.AutoGrow(&c.entry.Entry, minRows, maxRows, c.relayout)
+	c.grow = shell.AutoGrow(&c.entry.Entry, minRows, maxRows, func() {
+		if !c.resizing {
+			c.relayout()
+		}
+	})
 	c.entry.OnChanged = func(string) {
-		grow()
+		c.grow()
 		c.edit()
 	}
+	c.box = container.NewThemeOverride(c.entry, writingTheme{chatTheme{theme.Current()}})
+	c.minEntry = c.box.MinSize().Height
 	c.thumbs.Hide()
+	c.attachments = shell.NoScrollShadow(container.NewHScroll(c.thumbs))
+	c.attachments.Hide()
+	c.chips = shell.NewFold(c.chipRows, false)
+	c.chips.Duration = motionTime
+	c.arrow = shell.NewSpinTriangle(widgets.LogoGold, false)
+	c.chipToggle = shell.NewTipCaption(c.arrow, "Prompts and Files", func() {
+		open := !c.chips.Open()
+		c.arrow.Turn(open)
+		c.chips.Slide(open, func(bool) { c.relayout() })
+		c.focus()
+	})
 	c.drawChips()
 	return c
 }
@@ -126,19 +163,35 @@ func (c *composer) relayout() {
 	}
 }
 
+// composerSection keeps its disclosure and fold when its contents change.
+type composerSection struct {
+	view, body *fyne.Container
+	title      *widget.Label
+	fold       *shell.Fold
+}
+
+func newComposerSection(name string, relayout func()) *composerSection {
+	s := &composerSection{body: container.NewStack(), title: caption(name, false)}
+	s.title.TextStyle.Bold = true
+	head, area := shell.CollapseLine(gold(s.title), nil, s.body, true, motionTime, nil, func(bool) { relayout() })
+	s.fold = area.(*shell.Fold)
+	s.view = container.New(layout.NewCustomPaddedVBoxLayout(theme.Padding()/2), head, divider(), area)
+	return s
+}
+
+// A chat row measures its natural height at the assigned width. Giving the
+// shared wrap layout its previous height would keep a single row stretched
+// after it had wrapped onto several lines.
+type chatWrapRow struct{ widgets.WrapRowLayout }
+
+func (l *chatWrapRow) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	l.WrapRowLayout.Layout(objects, fyne.NewSize(size.Width, 0))
+}
+
 // drawChips lays the prompt and file buttons that belong to the chat's
 // repository. Settings is where they are edited.
 func (c *composer) drawChips() {
 	repo := c.facts().Repo
-	c.chips.Objects = nil
-	line := func(name string, chips []fyne.CanvasObject) {
-		if len(chips) == 0 {
-			return
-		}
-		caption := widget.NewLabel(name)
-		caption.SizeName = theme.SizeNameCaptionText
-		c.chips.Add(container.NewBorder(nil, nil, container.NewVBox(caption), nil, shell.FilterGroup(&widgets.WrapRowLayout{}, chips...)))
-	}
 	var prompts, files []fyne.CanvasObject
 	for _, t := range backend.PromptTemplates(c.ui.Cfg) {
 		if backend.ForRepo(t.Repo, repo) {
@@ -154,11 +207,57 @@ func (c *composer) drawChips() {
 			}))
 		}
 	}
-	line("Prompts", prompts)
-	line("Files", files)
-	c.chips.Refresh()
+	if shell.Hooks.EditSavedPath != nil {
+		files = append(files, shell.NewCardTappable(chip(addPathLabel, widgets.LogoGold), func() { addPath(c.ui) }))
+	}
+	c.chipRows.Objects = nil
+	for _, row := range []struct {
+		name  string
+		chips []fyne.CanvasObject
+	}{{"Prompts", prompts}, {"Files", files}} {
+		if len(row.chips) > 0 {
+			label := widget.NewLabel(row.name)
+			label.SizeName = theme.SizeNameCaptionText
+			c.chipRows.Add(container.NewBorder(nil, nil, container.NewVBox(label), nil,
+				shell.FilterGroup(&chatWrapRow{}, row.chips...)))
+		}
+	}
+	hasChips := len(c.chipRows.Objects) > 0
+	shell.ShowIf(c.chipToggle, hasChips)
+	if !hasChips || c.chips.Open() {
+		shell.ShowIf(c.chips, hasChips)
+	}
+	c.chipRows.Refresh()
 	c.relayout()
 }
+
+// The prompt and file buttons start open in a chat or form at least roomyHeight
+// high, unless they take more than chipShare of it. In a maximised window that
+// is folded on a 1366 x 768 screen and open on a 1920 x 1080 one.
+const (
+	roomyHeight = 700
+	chipShare   = 1.0 / 6
+)
+
+// fitChips opens or folds the prompt and file buttons as the chat or form comes
+// to have the room for them or loses it. In between, the arrow decides.
+func (c *composer) fitChips(width, height float32) {
+	if width <= 0 {
+		return // not laid out yet
+	}
+	c.chipRows.Resize(fyne.NewSize(width, c.chipRows.Size().Height)) // how many lines they wrap onto
+	roomy := height >= roomyHeight && c.chipRows.MinSize().Height <= height*chipShare
+	if roomy == c.roomy {
+		return
+	}
+	c.roomy = roomy
+	c.arrow.Turn(roomy)
+	c.chips.Set(roomy)
+	shell.ShowIf(c.chips, roomy && len(c.chipRows.Objects) > 0)
+}
+
+// addPathLabel is the last of the file buttons, which makes another.
+const addPathLabel = "+ Add"
 
 // chip is a button over the message box, edged like the box itself.
 func chip(text string, ink color.Color) fyne.CanvasObject {
@@ -242,9 +341,10 @@ func (c *composer) drawImages() {
 			c.images = append(append([]string(nil), c.images[:i]...), c.images[i+1:]...)
 			c.drawImages()
 		})
-		c.thumbs.Add(container.NewHBox(thumbnail(path, 72), container.NewVBox(remove)))
+		c.thumbs.Add(container.NewHBox(thumbnail(c.ui, path, 72), container.NewVBox(remove)))
 	}
 	shell.ShowIf(c.thumbs, len(c.images) > 0)
+	shell.ShowIf(c.attachments, c.thumbs.Visible())
 	c.thumbs.Refresh()
 	c.relayout()
 	c.edit()
@@ -285,13 +385,15 @@ func (c *composer) restore(text string, images []string) {
 	c.focus()
 }
 
-func (c *composer) view(right fyne.CanvasObject) fyne.CanvasObject {
-	return container.NewVBox(c.chips, c.thumbs, container.NewBorder(nil, nil, nil, right, c.entry))
+// view is the composer in a form. A chat lays its parts out itself.
+func (c *composer) view() fyne.CanvasObject {
+	c.form = container.NewVBox(c.chips, c.attachments, container.NewBorder(nil, nil, nil, c.chipToggle, c.box))
+	return c.form
 }
 
-func thumbnail(path string, height float32) fyne.CanvasObject {
-	picture := canvas.NewImageFromFile(filepath.Clean(path))
+func thumbnail(ui *shell.UI, path string, height float32) fyne.CanvasObject {
+	picture := canvas.NewImageFromFile(path)
 	picture.FillMode = canvas.ImageFillContain
 	picture.SetMinSize(fyne.NewSize(height*1.5, height))
-	return picture
+	return ui.ImageButton(picture, backend.ChatPictureAt(path))
 }

@@ -264,10 +264,12 @@ type codexChat struct {
 	on     func(ChatEvent)
 	thread string
 
-	mu    sync.Mutex
-	turn  string // the turn running now
-	model string // the one picked here; blank leaves it to Codex
-	sent  map[string]bool
+	mu     sync.Mutex
+	turn   string          // the turn running now
+	over   string          // the one that ended last
+	model  string          // the one picked here; blank leaves it to Codex
+	effort string          // as model
+	sent   map[string]bool // local messages still waiting for their echo
 }
 
 func startCodexChat(o ChatOptions, on func(ChatEvent)) (AgentChat, error) {
@@ -280,6 +282,14 @@ func startCodexChat(o ChatOptions, on func(ChatEvent)) (AgentChat, error) {
 		sandbox = "workspace-write"
 	}
 	params := map[string]any{"cwd": o.Dir, "approvalPolicy": "never", "sandbox": sandbox}
+	// Open on the same model and effort as the first turn. Otherwise a
+	// resumed thread reports the server defaults before the message arrives.
+	if o.Model != "" {
+		params["model"] = o.Model
+	}
+	if o.Effort != "" {
+		params["config"] = map[string]any{"model_reasoning_effort": o.Effort}
+	}
 	temp := codexTempFolder(o.SessionID)
 	if temp == "" {
 		temp, _ = newCodexTempFolder() // without one it puts them where it likes
@@ -292,11 +302,14 @@ func startCodexChat(o ChatOptions, on func(ChatEvent)) (AgentChat, error) {
 		method = "thread/resume"
 		params["threadId"], params["excludeTurns"] = o.SessionID, true
 	}
-	var out struct{ Thread struct{ ID string } }
+	var out struct {
+		Thread struct{ ID string }
+		Effort string `json:"reasoningEffort"`
+	}
 	if err := s.call(method, params, &out); err != nil {
 		return nil, fmt.Errorf("Codex could not open the chat: %w", err)
 	}
-	c := &codexChat{s: s, on: on, thread: OrDefault(out.Thread.ID, o.SessionID), model: o.Model, sent: map[string]bool{}}
+	c := &codexChat{s: s, on: on, thread: OrDefault(out.Thread.ID, o.SessionID), model: o.Model, effort: o.Effort, sent: map[string]bool{}}
 	if temp != "" {
 		_ = os.WriteFile(filepath.Join(temp, chatMark), []byte(c.thread), 0o600)
 	}
@@ -305,6 +318,9 @@ func startCodexChat(o ChatOptions, on func(ChatEvent)) (AgentChat, error) {
 	remote := s.remote
 	s.mu.Unlock()
 	on(ChatEvent{Kind: ChatStarted, Text: c.thread})
+	if effort := OrDefault(o.Effort, out.Effort); effort != "" {
+		on(ChatEvent{Kind: ChatEffort, Text: effort})
+	}
 	if remote {
 		on(ChatEvent{Kind: ChatRemote, On: true})
 	}
@@ -331,9 +347,15 @@ func (c *codexChat) Send(text string, images []string) error {
 	if c.model != "" {
 		params["model"] = c.model
 	}
+	if c.effort != "" {
+		params["effort"] = c.effort
+	}
 	c.mu.Unlock()
 	var out struct{ Turn struct{ ID string } }
 	if err := c.s.call("turn/start", params, &out); err != nil {
+		c.mu.Lock()
+		delete(c.sent, id)
+		c.mu.Unlock()
 		return fmt.Errorf("Codex did not take the message: %w", err)
 	}
 	return nil
@@ -355,6 +377,14 @@ func (c *codexChat) SetModel(model string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.model = model
+	return nil
+}
+
+// SetEffort goes with the next message, as SetModel does.
+func (c *codexChat) SetEffort(effort string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.effort = effort
 	return nil
 }
 
@@ -382,13 +412,23 @@ func (c *codexChat) event(method string, raw json.RawMessage) {
 		Item  codexItem
 		Turn  struct {
 			ID, Status string
-			Error      *struct{ Message string }
+			Error      *struct {
+				Message string
+				Info    json.RawMessage `json:"codexErrorInfo"`
+			}
 		}
-		Error struct{ Message string }
-		Retry bool `json:"willRetry"`
+		TurnID string
+		Error  struct{ Message string }
+		Retry  bool `json:"willRetry"`
 	}
 	if !readLoose(raw, &p) {
 		return
+	}
+	c.mu.Lock()
+	over := p.TurnID != "" && p.TurnID == c.over
+	c.mu.Unlock()
+	if over && method != "item/completed" {
+		return // a command left running reports on itself after its turn's end
 	}
 	switch method {
 	case "turn/started":
@@ -407,32 +447,32 @@ func (c *codexChat) event(method string, raw json.RawMessage) {
 			c.on(ChatEvent{Kind: ChatStatus, Text: "Codex is writing"})
 		}
 	case "item/completed":
-		m, ok := p.Item.message()
-		if !ok {
-			return
-		}
-		if m.Role == RoleUser {
+		if p.Item.ClientID != "" && strings.EqualFold(p.Item.Type, "userMessage") {
 			c.mu.Lock()
 			mine := c.sent[p.Item.ClientID]
+			delete(c.sent, p.Item.ClientID)
 			c.mu.Unlock()
 			if mine {
 				return
 			}
 		}
-		c.on(ChatEvent{Kind: ChatEntry, Message: m})
+		if m, ok := p.Item.message(); ok {
+			m.loadPictures(false)
+			c.on(ChatEvent{Kind: ChatEntry, Message: m})
+		}
 	case "error":
 		if p.Retry {
 			c.on(ChatEvent{Kind: ChatStatus, Text: "Codex is retrying: " + toolLine(p.Error.Message)})
 		}
 	case "turn/completed":
 		c.mu.Lock()
-		c.turn = ""
+		c.turn, c.over = "", p.Turn.ID
 		c.mu.Unlock()
 		end := ChatEvent{Kind: ChatTurnEnd}
 		if p.Turn.Status == "failed" {
 			end.Err = errors.New("Codex could not answer")
-			if p.Turn.Error != nil && p.Turn.Error.Message != "" {
-				end.Err = errors.New(p.Turn.Error.Message)
+			if e := p.Turn.Error; e != nil && e.Message != "" {
+				end.Err, end.Limit = errors.New(e.Message), codexUsedUp(e.Info)
 			}
 		}
 		if p.Turn.Status == "interrupted" {

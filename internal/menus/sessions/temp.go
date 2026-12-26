@@ -17,7 +17,7 @@ import (
 const tempShown = 6
 
 // tempView lists what the chat left in the temp folder, with a way to delete
-// one or all of it.
+// one or all of it, and to keep where one is under Files.
 func (f *figures) tempView(c *chat) fyne.CanvasObject {
 	if len(c.temp) == 0 {
 		return muted(caption("None left by this chat.", true))
@@ -27,7 +27,12 @@ func (f *figures) tempView(c *chat) fyne.CanvasObject {
 		one := []backend.ChatTempFile{item}
 		bin := shell.FadeDeleteIcon(func() { f.clear(c, one) })
 		name := container.NewVBox(layout.NewSpacer(), tip(caption(item.Name, false), item.Name), layout.NewSpacer())
-		box.Add(container.NewBorder(nil, nil, nil, container.NewHBox(container.NewCenter(muted(size(item.Bytes))), container.NewCenter(bin)), name))
+		side := container.NewHBox(container.NewCenter(muted(size(item.Bytes))))
+		if keep := f.keepIcon(item); keep != nil {
+			side.Add(keep)
+		}
+		side.Add(container.NewCenter(bin))
+		box.Add(container.NewBorder(nil, nil, nil, side, name))
 	}
 	if more := len(c.temp) - tempShown; more > 0 {
 		box.Add(muted(caption(fmt.Sprintf("and %d more", more), false)))

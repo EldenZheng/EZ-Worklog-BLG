@@ -287,21 +287,11 @@ func putParentOnBoard(boards []projectItem, parentID string) string {
 	if board == nil {
 		return ""
 	}
-	out, err := Gh([]string{"api", "graphql", "-f",
-		"query=mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
-		"-F", "p=" + board.Project.ID, "-F", "c=" + parentID})
+	item, err := addToProject(board.Project.ID, parentID)
 	if err != nil {
 		return " It could not be added to " + board.Project.Title + ": " + err.Error()
 	}
-	var resp struct {
-		Data struct {
-			Add struct{ Item struct{ ID string } } `json:"addProjectV2ItemById"`
-		}
-	}
-	if json.Unmarshal([]byte(out), &resp) != nil || resp.Data.Add.Item.ID == "" {
-		return " It could not be added to " + board.Project.Title + "."
-	}
-	if _, err := SetStatusDone(board.Project.ID, resp.Data.Add.Item.ID, board.Project.Fields.Nodes); err != nil {
+	if _, err := SetStatusDone(board.Project.ID, item, board.Project.Fields.Nodes); err != nil {
 		return " It could not be marked Done on " + board.Project.Title + ": " + err.Error()
 	}
 	return ""

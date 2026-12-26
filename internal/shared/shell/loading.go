@@ -2,192 +2,150 @@ package shell
 
 import (
 	"fmt"
-	"time"
+	"image/color"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/shared/backend"
 )
 
-// The loading strip lives at the top of a tab as two thin rows: a slim
-// progress bar on top, and a caption plus percentage on the row below. The
-// bar borrows the app's gold primary via radioTheme so it does not read as
-// stock Fyne blue.
+// The loading strip lives at the top of a tab as two thin rows: a slim gold
+// bar on top, and a caption plus percentage on the row below. On a page it folds
+// in and out over BarTime (Follow), so what is under it slides rather than
+// jumps; elsewhere it is there or not.
 type loadingIndicator struct {
-	Bar         *widget.ProgressBarInfinite
-	percent     *widget.ProgressBar
-	bars        *container.ThemeOverride
+	Bar         *LoadBar
 	Caption     *widget.Label
 	percentText *widget.Label
-	View        *fyne.Container
-	// Animation state for smoothing percent transitions. Each new target
-	// starts a fresh animation and cancels the running one so the bar cannot
-	// chase two targets at once.
-	lastProgress                      backend.FetchProgress
-	hasProgress                       bool
-	animCurrent, animTarget, animFrom float64
-	animRunning                       *fyne.Animation
+	View        *Fold
+	active      bool
+	// follow lays the page out around the strip on each frame of its fold.
+	follow func(final bool)
+	// away says its page is not the one open, or was not until now: it is up
+	// at once for work that already ran, rather than folding in.
+	away bool
+
+	// counting says the work tells how far it is, so the percentage shows.
+	counting     bool
+	lastProgress backend.FetchProgress
+	hasProgress  bool
 }
 
-type loadingTheme struct{ fyne.Theme }
-
-func (t loadingTheme) Size(name fyne.ThemeSizeName) float32 {
-	switch name {
-	case theme.SizeNameInnerPadding, theme.SizeNamePadding:
-		return 0
-	case theme.SizeNameText:
-		// Progress widgets size themselves by MeasureText("100%") — a small
-		// text setting is what makes both bars slim.
-		return 6
-	case theme.SizeNameInputRadius:
-		return 3
-	}
-	return t.Theme.Size(name)
-}
+// loadStripHeight is how thick the strip's bar is.
+const loadStripHeight = 8
 
 func NewLoadingIndicator() *loadingIndicator {
-	bar := widget.NewProgressBarInfinite()
-	percent := widget.NewProgressBar()
-	// Suppress the in-bar "50%" label so the finite bar shrinks to the same
-	// slim height as the infinite stripe; the numeric percentage lives in a
-	// separate label on the caption row.
-	percent.TextFormatter = func() string { return "" }
-	percent.Hide()
-
-	// Stack overlays the two bars so switching from infinite to percent does
-	// not shift the row height. radioTheme paints gold; loadingTheme shrinks.
-	bars := container.NewThemeOverride(
-		container.NewStack(bar, percent),
-		loadingTheme{Theme: RadioTheme{Theme: theme.Current()}},
-	)
-	// Fyne starts the infinite animation when the renderer is created. The
-	// theme override triggers renderer creation as a side effect, so stop the
-	// animation after wrapping.
-	bar.Stop()
-
 	caption := widget.NewLabel("")
 	caption.TextStyle = fyne.TextStyle{Italic: true}
 	percentText := widget.NewLabel("")
 	percentText.Alignment = fyne.TextAlignTrailing
+	// The percentage counts up beside the caption, so its room is fixed: the
+	// caption would shift with every digit.
+	room := canvas.NewRectangle(color.Transparent)
+	room.SetMinSize(fyne.NewSize(widget.NewLabel("100%").MinSize().Width, 0))
 	// Caption on the left, percent hugged to the right on the same row below
-	// the bar. Border gives caption a natural width and percentText a natural
-	// width, and the middle stays empty so the row reads as two edges.
-	captionRow := container.NewBorder(nil, nil, nil, percentText, caption)
+	// the bar, so the row reads as two edges.
+	captionRow := container.NewBorder(nil, nil, nil, container.NewStack(room, percentText), caption)
 
-	view := container.NewVBox(bars, captionRow)
-	view.Hide()
-	return &loadingIndicator{Bar: bar, percent: percent, bars: bars, Caption: caption, percentText: percentText, View: view}
+	p := &loadingIndicator{Bar: NewLoadBar(loadStripHeight), Caption: caption, percentText: percentText, away: true}
+	p.Bar.Moved = func(share float32) {
+		if text := fmt.Sprintf("%d%%", int(share*100+0.5)); p.counting && text != percentText.Text {
+			percentText.SetText(text)
+		}
+	}
+	p.View = NewFold(container.NewVBox(p.Bar, captionRow), false)
+	p.View.Duration = BarTime
+	return p
 }
 
-func (p *loadingIndicator) SetActive(active bool) bool {
-	if p == nil || p.View.Visible() == active {
+// Follow has the strip fold in and out, with follow laying the page out around
+// it on each frame.
+func (p *loadingIndicator) Follow(follow func(final bool)) {
+	if p != nil {
+		p.follow = follow
+	}
+}
+
+// Active says work is running, whether or not the strip is all the way in.
+func (p *loadingIndicator) Active() bool { return p != nil && p.active }
+
+// SetActive shows the strip or takes it away at once, and says whether that
+// changed anything.
+func (p *loadingIndicator) SetActive(active bool) bool { return p.show(active, false) }
+
+// Leave takes the strip away with its page, which another took the place of.
+func (p *loadingIndicator) Leave() bool {
+	if p == nil {
 		return false
 	}
-	p.hasProgress = false
-	if active {
-		p.animCurrent = 0
-		p.percent.SetValue(0)
-		p.View.Show()
-		p.percent.Hide()
+	p.away = true
+	return p.show(false, false)
+}
+
+func (p *loadingIndicator) show(active, fold bool) bool {
+	if p == nil || p.active == active && (fold || p.View.Visible() == active) {
+		return false
+	}
+	started := active && !p.active
+	p.active, p.hasProgress = active, false
+	if started {
+		p.counting = false
 		p.percentText.SetText("")
-		// While hidden, Fyne's cache expires the bars' renderers and drops the
-		// theme override with them. Showing the bar first would rebuild it in
-		// stock blue, and a running infinite bar never repaints its colour, so
-		// re-apply the override while the bar is still stopped.
-		p.bars.Refresh()
-		p.Bar.Show()
+		if !p.View.Visible() {
+			p.Bar.Set(0)
+		}
 		p.Bar.Start()
-	} else {
-		p.Bar.Stop()
-		if p.animRunning != nil {
-			p.animRunning.Stop()
-			p.animRunning = nil
+	}
+	if !fold {
+		if active {
+			p.View.Show()
+		} else {
+			p.Bar.Stop()
+			p.View.Hide()
 		}
-		p.percentText.SetText("")
-		p.View.Hide()
+		p.View.Set(active)
+		return true
 	}
-	return true
-}
-
-// animateTo eases the finite bar from its current value toward target over a
-// short duration. A running animation is cancelled first so the widget cannot
-// end up chasing a stale value.
-func (p *loadingIndicator) animateTo(target float64) {
-	if target < 0 {
-		target = 0
-	} else if target > 1 {
-		target = 1
-	}
-	if p.animRunning != nil {
-		p.animRunning.Stop()
-		p.animRunning = nil
-	}
-	p.animFrom = p.animCurrent
-	p.animTarget = target
-	if p.animFrom == p.animTarget {
-		p.percent.SetValue(p.animTarget)
-		return
-	}
-	var anim *fyne.Animation
-	anim = fyne.NewAnimation(250*time.Millisecond, func(f float32) {
-		if p.animRunning != anim {
-			return
+	p.View.Slide(active, func(final bool) {
+		if final && !p.active {
+			p.Bar.Stop()
 		}
-		v := p.animFrom + (p.animTarget-p.animFrom)*float64(f)
-		p.animCurrent = v
-		p.percent.SetValue(v)
+		p.follow(final)
 	})
-	anim.Curve = easeOutQuart
-	p.animRunning = anim
-	anim.Start()
+	return false
 }
 
+// ShowProgress shows how far work is, or, once it is no longer active, takes
+// the strip away. It says whether the page has to be laid out again around it:
+// not when the strip folds, which does that itself.
 func (p *loadingIndicator) ShowProgress(active bool, state backend.FetchProgress) bool {
 	if p == nil {
 		return false
 	}
-	changed := p.SetActive(active)
-	if !active {
-		return changed
-	}
-	if p.hasProgress && p.lastProgress == state {
+	started, resumed := active && !p.active, p.away
+	changed := p.show(active, p.follow != nil && !p.away)
+	p.away = false
+	if !active || p.hasProgress && p.lastProgress == state {
 		return changed
 	}
 	p.lastProgress, p.hasProgress = state, true
-	if state.Total > 0 {
-		frac := float64(state.Done) / float64(state.Total)
-		if frac > 1 {
-			frac = 1
-		}
-		p.Bar.Stop()
-		p.Bar.Hide()
-		p.percent.Show()
-		if changed {
-			// Returning to a running fetch resumes at its current percentage.
-			p.animCurrent = frac
-		}
-		p.animateTo(frac)
-		p.Caption.SetText(state.Stage)
-		p.percentText.SetText(fmt.Sprintf("%d%%", int(frac*100+0.5)))
-	} else {
-		if p.animRunning != nil {
-			p.animRunning.Stop()
-			p.animRunning = nil
-		}
-		p.percent.Hide()
-		if !p.Bar.Visible() {
-			p.bars.Refresh() // same expired-override repaint as setActive
-		}
-		p.Bar.Show()
+	p.counting = state.Total > 0
+	if !p.counting {
 		p.Bar.Start()
-		p.animCurrent = 0
 		p.Caption.SetText(state.Stage + "…")
 		p.percentText.SetText("")
+		return changed
 	}
-	p.View.Refresh()
+	share := float32(state.Done) / float32(state.Total)
+	if started && resumed {
+		p.Bar.Set(share) // back at a page whose work ran on
+	} else {
+		p.Bar.To(share)
+	}
+	p.Caption.SetText(state.Stage)
 	return changed
 }
 
@@ -342,8 +300,20 @@ func (ui *UI) SyncLoading() {
 		{SettingsTabName, ui.SettingsProgress, nil, []string{"profile", "settings-rate", "history-backup"}, ui.ProfileLoading},
 	}
 	for _, page := range pages {
+		if selected != page.name {
+			if page.indicator.Leave() {
+				Relayout(page.body)
+			}
+			continue
+		}
+		page.indicator.Follow(func(bool) {
+			if page.name == LogWorkTabName && page.body != ui.LogBody {
+				reflowPage(ui.LogBody) // the week stands in it
+			}
+			reflowPage(page.body)
+		})
 		active, state := ui.progressFor(page.keys, page.fallback)
-		if page.indicator.ShowProgress(selected == page.name && active, state) {
+		if page.indicator.ShowProgress(active, state) {
 			Relayout(page.body)
 		}
 	}

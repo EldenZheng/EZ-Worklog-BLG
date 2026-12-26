@@ -21,11 +21,11 @@ import (
 )
 
 type currencyForm struct {
-	ui          *shell.UI
-	view        fyne.CanvasObject
-	cur, disp   *shell.GoldSelect
-	show        *widget.Check
-	save, fetch *widget.Button
+	ui        *shell.UI
+	view      fyne.CanvasObject
+	cur, disp *shell.GoldSelect
+	show      *widget.Check
+	fetch     *widget.Button
 }
 
 func openCurrencySettings(t *testing.T, cfg backend.Config) currencyForm {
@@ -44,10 +44,7 @@ func openCurrencySettings(t *testing.T, cfg backend.Config) currencyForm {
 				selects = append(selects, v)
 			}
 		case *widget.Button:
-			switch v.Text {
-			case "Save settings":
-				f.save = v
-			case "Fetch exchange rate":
+			if v.Text == "Fetch exchange rate" {
 				f.fetch = v
 			}
 		case *widget.Check:
@@ -56,9 +53,9 @@ func openCurrencySettings(t *testing.T, cfg backend.Config) currencyForm {
 			}
 		}
 	})
-	if len(selects) != 2 || f.save == nil || f.fetch == nil || f.show == nil {
-		t.Fatalf("missing currency controls: %d dropdowns, save %v, fetch %v, show %v",
-			len(selects), f.save != nil, f.fetch != nil, f.show != nil)
+	if len(selects) != 2 || f.fetch == nil || f.show == nil {
+		t.Fatalf("missing currency controls: %d dropdowns, fetch %v, show %v",
+			len(selects), f.fetch != nil, f.show != nil)
 	}
 	f.cur, f.disp = selects[0], selects[1]
 	return f
@@ -84,7 +81,8 @@ func TestCurrencyDropdownsKeepTheSavedLabel(t *testing.T) {
 	if f.cur.Selected != "MYR" || f.disp.Selected != "IDR" || !f.show.Checked {
 		t.Fatalf("opened on %q, %q, ticked %v", f.cur.Selected, f.disp.Selected, f.show.Checked)
 	}
-	f.save.OnTapped()
+	f.show.SetChecked(false) // saves the three controls together
+	f.show.SetChecked(true)
 	got, _ := f.ui.Store.LoadConfig()
 	if got.Currency != "RM" || got.DisplayCurrency != "IDR" || got.FxRate != 3.8 || *calls != 0 {
 		t.Fatalf("saved %+v after %d fetches", got, *calls)
@@ -106,7 +104,6 @@ func TestChangingACurrencyFetchesItsRate(t *testing.T) {
 	calls := stubRate(t, 0.21)
 	f := openCurrencySettings(t, backend.Config{Currency: "RM", DisplayCurrency: "IDR", FxRate: 3800, FxUpdated: "2026-11-06"})
 	f.disp.SetSelected("USD")
-	f.save.OnTapped()
 	if *calls != 1 || f.ui.Cfg.DisplayCurrency != "USD" || f.ui.Cfg.FxRate != 0.21 {
 		t.Fatalf("after %d fetches: %+v", *calls, f.ui.Cfg)
 	}
@@ -125,9 +122,8 @@ func TestUntickingDisplayInHidesTheConversion(t *testing.T) {
 		t.Fatal("unticked, the dropdown should be disabled")
 	}
 	if f.fetch.Visible() {
-		t.Fatal("Fetch exchange rate should go as soon as it is unticked, before any save")
+		t.Fatal("Fetch exchange rate should go once it is unticked")
 	}
-	f.save.OnTapped()
 	got, _ := f.ui.Store.LoadConfig()
 	if !got.HideConversion || got.DisplayCurrency != "IDR" || *calls != 0 || f.fetch.Visible() {
 		t.Fatalf("saved %+v, %d fetches, fetch visible %v", got, *calls, f.fetch.Visible())
@@ -142,7 +138,6 @@ func TestUntickingDisplayInHidesTheConversion(t *testing.T) {
 	if !f.fetch.Visible() || f.disp.Disabled() {
 		t.Fatal("ticked again, the rate controls and dropdown should be back")
 	}
-	f.save.OnTapped()
 	if f.ui.Cfg.HideConversion || !f.fetch.Visible() {
 		t.Fatalf("hide %v, fetch visible %v", f.ui.Cfg.HideConversion, f.fetch.Visible())
 	}

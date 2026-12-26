@@ -123,8 +123,8 @@ func TestCardDeleteHoverFadesToGold(t *testing.T) {
 	}
 	driver.anims = nil
 	del.MouseIn(&desktop.MouseEvent{})
-	if len(driver.anims) != 1 || driver.anims[0].Duration > shell.SlowFade/2 {
-		t.Fatal("the hover should fade in, and quickly")
+	if len(driver.anims) != 1 || driver.anims[0].Duration != shell.SlowFade {
+		t.Fatal("the hover should fade over 600 ms")
 	}
 	driver.anims[0].Tick(0.25)
 	_, _, _, early := wash.FillColor.RGBA()
@@ -261,8 +261,8 @@ func TestIgnoreHoverFadesLikeDelete(t *testing.T) {
 	wash := view.Objects[0].(*canvas.Rectangle)
 	driver.anims = nil
 	b.MouseIn(&desktop.MouseEvent{})
-	if len(driver.anims) != 1 || driver.anims[0].Duration > shell.SlowFade/2 {
-		t.Fatal("the hover should fade in, and quickly")
+	if len(driver.anims) != 1 || driver.anims[0].Duration != shell.SlowFade {
+		t.Fatal("the hover should fade over 600 ms")
 	}
 	driver.anims[0].Tick(1)
 	gold := color.NRGBAModel.Convert(shell.QuietHoverColor()).(color.NRGBA)

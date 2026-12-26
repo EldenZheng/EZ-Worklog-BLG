@@ -8,6 +8,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -93,6 +94,36 @@ func TestSprintBubblesHaveDirectIssueHyperlink(t *testing.T) {
 	})
 	if !found {
 		t.Fatal("issue link missing from bubble")
+	}
+}
+
+func TestBlackKeepsKanbanIssueColorsOnDarkColumns(t *testing.T) {
+	ui, _, candidate := plannerFixture(t)
+	dark := shell.GoldTheme{Theme: theme.DefaultTheme()}
+	black := dark
+	black.Black = true
+	fyne.CurrentApp().Settings().SetTheme(black)
+	k, board := ui.Kanban, ui.Kanban.Plan.Boards[0]
+	accent := k.Accent(board, candidate.Item)
+	card := kanban.Card(k, board, candidate.Item).(*shell.SprintDragCard)
+	bubble := card.Content.(*shell.HoverArea).Bubble()
+	bg := test.WidgetRenderer(bubble).Objects()[0].(*canvas.Rectangle)
+	base := dark.Color(theme.ColorNameInputBackground, theme.VariantDark)
+	border := dark.Color(theme.ColorNameInputBorder, theme.VariantDark)
+	for _, state := range []struct {
+		hover      bool
+		fill, edge float32
+	}{{false, 0.10, 0.50}, {true, 0.24, 0.65}, {false, 0.10, 0.50}} {
+		bubble.SetHover(state.hover)
+		if bg.FillColor != shell.BlendColor(base, accent, state.fill) ||
+			bg.StrokeColor != shell.BlendColor(border, accent, state.edge) {
+			t.Errorf("hover %v: issue fill %v and edge %v differ from the regular dark theme", state.hover, bg.FillColor, bg.StrokeColor)
+		}
+	}
+	blackBase := black.Color(theme.ColorNameInputBackground, theme.VariantDark)
+	if kanban.KanbanColumnFill("Done") != shell.BlendColor(blackBase, kanban.KanbanStatusColor("Done"), 0.14) ||
+		shell.BubbleFill(accent, false) != shell.BlendColor(blackBase, accent, 0.10) {
+		t.Error("the issue bubble override changed the column or other bubbles")
 	}
 }
 

@@ -30,7 +30,7 @@ In worklog remarks, paste a screenshot with **Ctrl+V** on Windows or **Command+V
 | **Meeting update** | A Thursday-to-Thursday commit calendar beside the local worklog entries for the same eight days, ready for the weekly update. |
 | **Status** | A month calendar; each day fills towards the daily target, coloured by organisation. |
 | **Report** | A payroll period — the 21st to the 20th — as stat tiles, a per-day bar chart, and the split by organisation. |
-| **Settings** | Identity, sources, organisation colours, salary, the menus on the bar and the one the app opens on, local storage breakdown and cleanup, historical GitHub backup, report range and app updates. [Storage guide below](#settings-storage-and-historical-backup). |
+| **Settings** | Identity, sources, organisation colours, salary, the menus on the bar and the one the app opens on, the window background, local storage breakdown and cleanup, historical GitHub backup, report range and app updates. [Storage guide below](#settings-storage-and-historical-backup). |
 | **EZ Chats** | Your Claude Code and Codex conversations, by repository, and a chat with either: paste images, press a button for a saved prompt or file, or carry the chat on in a terminal or from your phone. |
 | **EZ Worklog Enhancement** | The same for the app's own source: ask an agent to change the app, then close and rebuild it from there. Shown only where the source is beside the app, and hidden by a tick in Settings > Menus. |
 | **Kanban** | Issues and pull requests from your configured projects, with sprint dates and estimates. Filter by project or type; drag cards between statuses or onto a sprint to update GitHub. Drag a column's heading, or its check in the column filter (it lifts and follows the pointer), or click the menu icon at the filter's left (up and down per column), to reorder the columns; they slide into place and the order is kept. |
@@ -42,6 +42,11 @@ stays) and picks the menu the app opens on, Log Work unless you change it. A
 menu taken off still opens from elsewhere, such as a card's speech bubble
 opening EZ Chats: it slides onto the bar while it is open and away when you
 leave it.
+
+**Settings > Window** offers **Black** for a solid black window with near-black
+panels. On Windows 11 22H2 and later, **Transparent background** uses Windows
+Mica to tint the gaps between panels with your static wallpaper. Live wallpapers
+and other windows stay hidden. Both options apply the next time the app opens.
 
 Tapping an organisation in the shared Log Work / Log List / Status / Report colour keys hides its work across those views.
 Each key ends with Drafts Logs (yellow) and Planned Issues (purple), which hide
@@ -235,21 +240,36 @@ Click it to unfold the section; the page scrolls along as it opens.
 ### EZ Chats: chats with Claude and Codex
 
 **EZ Chats**, in the middle of the bar, lists every Claude Code and Codex conversation held
-in a clone under Settings > Repo folders, the latest used first. **Repos** groups
-them by repository and **Issues** by the first GitHub issue or pull request you
+in a clone under Settings > Repo folders, the latest used first, and those held in
+the folders under Settings > EZ Chats > **Chat folders**: your home folder, where a
+terminal opens, until you change it. Those folders are for chats alone; no commit
+in them is touched. **Repos** groups them by repository and **Issues** by the first GitHub issue or pull request you
 named in them. Search by chat title, issue title or number, repository or
-branch; **+** starts a new one. A chat opens at its end, with the images you sent;
+branch; **+** starts a new one. A thin gold bar moves along a chat whose agent is
+working, and along the heading of a folded group with one in it. A chat opens at its end, with the images you sent;
 **Load earlier** goes further back. Reading one starts nothing. Messages are set
-a size up, with room between their lines, in Segoe UI on Windows and Verdana
-on a Mac; **Message font** in Settings > EZ Chats picks another the computer
-has, or the app's own.
+a size up, with room between their lines, in a terminal's font: PowerShell's
+Cascadia Mono, or Consolas (VS Code) where it is not installed, and Monaco on a
+Mac. The message box has the same font, and a terminal's solid block cursor.
 
 Sending a message starts the agent's own program (`claude` or `codex`) on the
 account it is signed in with, and carries on that same conversation, so it can
 move between the app and a terminal. Keep it open in one of them at a time.
-**Open in terminal** lets go of it here first.
+**Open in terminal** lets go of it here first. **Close session**, beside it
+while the agent runs here or a terminal may hold the chat, ends both: the agent
+the app runs for it and any terminal still running that conversation (on a Mac,
+the program in Terminal ends and its window stays at the prompt). The
+conversation is kept, and the next message starts it again. One at work is
+asked about first.
 
 - Enter sends, Shift+Enter starts a new line, Ctrl+V pastes an image.
+  Click a thumbnail before or after sending, or in a saved chat, to open it
+  inside Worklog. **Zoom in** enlarges it and **Fit** restores the full view.
+  **Copy image** or Ctrl+C copies the stored picture. Esc closes the viewer.
+  The same controls work in a Log Work remarks preview.
+- On Windows the taskbar shows activity while a chat, fetch or other job
+  runs, even when another tab is open. It clears when the last job finishes.
+  A chat waiting for its usage limit to reset is idle.
 - While the agent works, the button beside the box reads **Stop**, and Esc in
   the box does the same. Once something is written it reads **Queue**: Enter
   and the button queue the message over the box; queued messages go one at a
@@ -263,17 +283,44 @@ move between the app and a terminal. Keep it open in one of them at a time.
   branch and folder filled in. **Files** tell the agent to check a saved file or
   folder. Neither sends. Both are edited in Settings > EZ Chats, for every
   repository or one. A prompt with `{issue_url}` asks for the link in a chat that
-  names no issue or pull request.
-- Ask for a worklog and the answer gets **Create worklog**. It opens Log Work with
+  names no issue or pull request. Both rows start open in a big chat and folded
+  in a small one, such as on a 1366 x 768 screen. The arrow beside **Send** opens
+  and folds them at any size.
+- An answer that says where it put something, such as a backup of your saves, gets
+  **Save path to Files**: the place then has a button under **Files** in every
+  chat. An answer with several asks which to keep. Only places that exist are
+  offered, and of those in the chat's own folder only folders and backups. **+ Add**
+  at the end of the Files row adds any other, starting from a path you copied, and
+  the plus beside a temp file at the right of the chat keeps that one.
+- Ask for a worklog (a message with the word "worklog", such as a Worklog prompt
+  button) and the answer gets **Create worklog**; answers to other messages do
+  not, even when they list points. It opens Log Work with
   the date, minutes, link, time table and points filled in: **Worklog** for an
   issue, **Code Review** for a pull request. Nothing is saved until you press
   **Save draft** or **Save & push** there.
 - **Stop** (or Esc) ends what the agent is doing and keeps the chat.
+- The form that starts a chat picks its **Model** and **Effort** under the agent.
+  Left alone, the chat runs on the agent's own settings.
 - The picker under **Send** changes the model that answers, on the fly: Claude
   switches the chat it has open, Codex uses it from the next message. It lists
-  the models the agent offers once its limits are read. A chat stays with its
-  agent: Claude and Codex each keep their own record of the conversation and
-  cannot read the other's, so to go on with the other one, start a new chat.
+  the models the agent offers once its limits are read. A saved chat goes on with
+  the model it last had, or the newest of its kind once that one is replaced (a
+  chat from Opus 5.5 carries on with Opus 5.6). The one under it sets how
+  hard the model thinks. A saved chat, Claude's or Codex's, resumes with the
+  model and effort recorded for its last turn when both are still available.
+  Only levels the model offers are listed. A pick applies to this chat alone.
+- A chat that runs out of its plan's usage continues by itself once the limit
+  resets, while the app is open. A line under its last message says when, with
+  **Cancel**; what is queued follows. The limits are read again first, so a week
+  that is used up as well is waited for too. A saved chat that stopped this way
+  starts nothing when opened: press **Continue at …** to have it wait. Turn this
+  off in Settings > EZ Chats > **Usage limits**.
+- **Continue with Claude** (or **Codex**) is beside it, to go on with the other
+  agent instead. A chat stays with its agent, as each keeps its own
+  record and cannot open the other's, so the button opens the form for a new chat
+  in the same folder. Pick the model and effort there. The chat so far goes along
+  with the first message: up to its latest 80,000 characters, without the images
+  or what the agent ran, and with anything still in the message box or queue.
 - Three chats work at once unless Settings says otherwise; more wait their turn.
   Four idle Claude chats stay open, at about 200 MB each. Older ones close, which
   also ends their remote control, and start again on the next message.
@@ -285,8 +332,24 @@ changed, the model, and the temp files the chat left, to delete one by one or
 together. Those are the ones in the chat's own folder (Claude's scratch folder and
 background logs, a folder the app gives each Codex chat, pictures you pasted);
 Settings clears the rest of the temp folder. Reading the limits sends no message and uses nothing up.
-They are read when the menu opens, after an answer, and by the refresh button. The
+They are read when the menu opens, after an answer, by the refresh button, when
+you come back to the app, and every 30 seconds while a chat menu is open in front.
+A chat that is running is asked, which takes next to nothing; with none running,
+the agent's program is started for about a second, once a minute. Nothing is read
+while the app is behind another or the column is hidden. The
 bars icon in the chat's heading hides the column; a narrow window leaves it out.
+Under each agent's limits is the version of its program installed here. When a
+newer one is out (on Claude Code's update channel, as its settings name it),
+**Update to …** runs the program's own update (`claude update`, `codex update`).
+Claude Code is a download of over 300 MB, so on a slow connection it takes several
+minutes; the column counts how much of it is here. Codex may fetch itself twice
+(the npm package, then its background service), and the column counts the minutes.
+An update is given an hour. The old Codex npm leaves behind on Windows, over
+400 MB, is deleted once the new one runs, or at the next update if it is in use.
+It waits until none of that agent's chats is working, then closes those the app
+holds, which still run the old version and start again on their next message.
+The app's chats never stop to ask about an update the way a terminal can, so
+this is where to take one. Versions are read hourly, or by the refresh button.
 
 **EZ Worklog Enhancement**, beside EZ Chats, holds the chats about the app itself.
 It shows only when the source (`worklog-go`) is beside the app, and those chats are
@@ -310,7 +373,7 @@ Commit List, Meeting update and Projects. Starting one opens a form with the iss
 in the first message. Pick Claude, Codex or one of the **Other agents** in
 Settings > EZ Chats (another AI coding tool, such as Gemini CLI, run by its
 command), and a repository: the clones the issue's title seems to name come
-first, then every clone, then GitHub, which clones it. The suggestion is a guess,
+first, then every clone, then the chat folders, then GitHub, which clones it. The suggestion is a guess,
 so check it. The agent works in a new git worktree and branch under the clone's
 `.claude/worktrees`, leaving the clone and any unsaved work alone; untick it to
 work in the clone itself. For an issue, the branch is the issue's own,
@@ -325,9 +388,10 @@ clipboard.
 
 > **Know what is on by default.** Agents run any command and change any file
 > without asking, and an issue's comments, which others can write, are part of
-> what they read. Remote control is on too: whoever is signed in to your Claude
-> or ChatGPT account can run commands here through an open chat. Turn either off
-> in Settings > EZ Chats.
+> what they read. Turn that off in Settings > EZ Chats. **Remote control**, in the
+> same place, is off until you tick it: a chat can then be carried on from your
+> phone, and whoever is signed in to your Claude or ChatGPT account can run
+> commands here through an open one.
 
 ### Kanban and local sprint planning
 
@@ -513,6 +577,15 @@ backup scroll behind the Updates bubble, as cards do behind a Kanban column
 heading. The right-hand form scrolls independently, with **Worklog**
 and **Projects** side by side and a gap between them. New storage controls use
 smooth hover feedback and the same button roles as the rest of the app.
+
+**GitHub account** lists the accounts `gh` is signed in to and switches between
+them. Everything the app does on GitHub, in every menu, goes through the active
+one; chats and `gh` in a terminal follow it too. With two or more accounts, the
+one in use also stands on the top bar in every menu, as the same dropdown. It
+turns orange while it is not the account named in **GitHub username** or
+**Worklog owner**, so a forgotten switch shows. Switching back reads the
+worklogs and commits again. The author of your commits and the sign-in
+`git push` uses are git's own settings, and do not change with it.
 
 Use the three-dot control on an organisation colour chip to open its colour
 picker, including advanced custom colours. Colours apply across the app and
@@ -826,7 +899,8 @@ For a targeted refresh, run only `TestReadmeProjectsDemoFrames` and pass
   first two but **not** `project` — that is the scope the board is read and
   written through, so without the refresh the Log work tab still finds commits
   and every push then fails. Confirm with `gh auth status`; all three scopes
-  should be listed.
+  should be listed. Each account has scopes of its own: to add `project` to a
+  second one, switch to it first.
 
 ## Build and run
 
@@ -858,11 +932,13 @@ or a list at its end no longer blocks the page), and glides instead of jumping.
 The wheel code lives in `_fynepatch`, which the tool copies into the Fyne copy;
 the go tool skips folders starting with `_`, so it builds nowhere else.
 On a Mac the wheel keeps Fyne's own speed, since a trackpad already sends a stream
-of small movements.
+of small movements. On Windows it also lets the window be made see-through for
+**Settings > Window > Transparent background**. With that option off, the
+window is solid.
 The tool builds a private copy of the pinned Fyne version under `.build`;
 it does not modify the shared module cache or the project's dependencies.
-A plain `go build` uses Fyne's default cursors, button colours and wheel, and on
-any page where the pointer is over a fold, the wheel does nothing.
+A plain `go build` uses Fyne's default cursors, button colours and wheel, offers
+no Mica, and on any page where the pointer is over a fold, the wheel does nothing.
 
 ### On a Mac
 
@@ -973,13 +1049,18 @@ fill it in. Local files stay on your computer in the data directory and
 optional history-backup folder above; there is no separate Worklog account
 or hosted Worklog server. GitHub remains the source for pushed records.
 
+There is no Save button. A tick or a dropdown is saved as you change it, a text
+field once you leave it (or press Enter in a one-line one), and **Settings saved**
+shows. A value that cannot be used is not saved, and the field says why.
+
 | Field | Notes |
 | --- | --- |
-| GitHub username | Optional. Blank means whoever `gh` is logged in as. |
+| GitHub account | The `gh` account every menu reads and writes GitHub as. |
+| GitHub username | Whose commits to list. Optional. Blank means whoever `gh` is logged in as. |
 | Name on meeting issues | Optional display-name override, also used to recognise your weekly-support rota. Blank derives a name from Worklog owner. |
 | Worklog owner | The value written to the board's *worklog-owner* field, and what Status and Report filter on. |
 | Repos or orgs to scan | Comma-separated. A bare `myorg` scans every repo in the org; `myorg/one-repo` scans just that one. |
-| Worklog project URLs | One per line, e.g. `https://github.com/orgs/myorg/projects/9`. Status and Report read all of them. |
+| Project board URLs | One per line, e.g. `https://github.com/orgs/myorg/projects/9`. Status and Report read all of them. An issue in no project is added to the first one of its organisation when a Worklog is pushed to it. |
 | Board view URLs | Optional saved views for weekly links, one per line. Preserves view parameters; blank uses the configured project URLs. |
 | Meeting / Bulk review repository | Separate `owner/repo` destinations for meeting issues and daily bulk review issues. Required before pushing those kinds. |
 | Base salary per 21 days | Drives the Report tab's rate. A period pays for 21 working days regardless of what the calendar says. |
@@ -997,7 +1078,9 @@ or hosted Worklog server. GitHub remains the source for pushed records.
 
 ### What the board needs
 
-The project the issues sit on must carry worklog fields. The app matches
+The project the issues sit on must carry worklog fields. An issue in no project
+is added to the one under Settings > Project board URLs for its organisation when
+you push to it, and its Worklog goes on that board with it. The app matches
 `worklog` plus `date`, `owner`, `min` and `remark`, case-insensitively, and
 supports names prefixed with `ZZZ (DEPRECATED)`. Populated current fields take
 precedence for reads. Project field writes use project-field IDs; the mirrored
@@ -1067,6 +1150,15 @@ go test -modfile .build/cursors/worklog.mod -tags cursors ./...
 ```
 
 Run `build.ps1` (Windows) or `build.sh` (macOS) first to prepare that module.
+The patches have a few tests of their own, which that command does not reach.
+Run them after changing a patch; this one paints hidden windows and reads back
+where Mica would show:
+
+```
+cd .build/cursors/fyne-v2.8.0
+go test ./internal/driver/glfw -run Worklog
+```
+
 On Windows, if `gcc` is not the first one on `PATH`, point cgo
 at the right one:
 

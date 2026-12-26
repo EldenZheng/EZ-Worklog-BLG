@@ -754,7 +754,7 @@ func ProjectForIssue(cfg Config, owner string) (projectRef, error) {
 			return ref, nil
 		}
 	}
-	return projectRef{}, GhErr("No project board is configured for %s.", owner)
+	return projectRef{}, GhErr("No project board is configured for %s. Add one in Settings, under Project board URLs.", owner)
 }
 
 // fetchOneProject reads every page of one board's worklogs for an owner.
@@ -2348,11 +2348,7 @@ func pushToProject(org, issueURL, contentID string, items []projectItem,
 	span := to - from
 	step := span / 3
 	emit(from, "Adding to board")
-	out, err := Gh([]string{
-		"api", "graphql", "-f",
-		"query=mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
-		"-F", "p=" + proj.ID, "-F", "c=" + contentID,
-	})
+	targetItem, err := addToProject(proj.ID, contentID)
 	// Failing here after the sub-issue was created is exactly the case that
 	// used to lose the URL and, on retry, spawn a duplicate sub-issue with the
 	// next "Part N" title. The URL is folded into the result so applyPushResult
@@ -2363,22 +2359,6 @@ func pushToProject(org, issueURL, contentID string, items []projectItem,
 			Problems: append(problems, "Could not add to project board: "+err.Error()),
 		}, nil
 	}
-	var addResp struct {
-		Data struct {
-			Add struct {
-				Item struct {
-					ID string `json:"id"`
-				} `json:"item"`
-			} `json:"addProjectV2ItemById"`
-		} `json:"data"`
-	}
-	if e := json.Unmarshal([]byte(out), &addResp); e != nil {
-		return PushResult{
-			URL: issueURL, ItemID: "", Notes: notes, FieldsSet: done,
-			Problems: append(problems, fmt.Sprintf("Could not read project item id: %v", e)),
-		}, nil
-	}
-	targetItem := addResp.Data.Add.Item.ID
 
 	emit(from+step, "Setting fields")
 	projectDone, failed, gone := setFields(proj.ID, targetItem, proj.Fields.Nodes, wdate, owner, mins, remarks)
@@ -2398,6 +2378,50 @@ func pushToProject(org, issueURL, contentID string, items []projectItem,
 		URL: issueURL, ItemID: targetItem,
 		FieldsSet: done, Notes: notes, Problems: problems,
 	}, nil
+}
+
+// addToProject puts an issue in a project and returns its item there: the one
+// it has already, when it is in it.
+func addToProject(projectID, contentID string) (string, error) {
+	out, err := Gh([]string{
+		"api", "graphql", "-f",
+		"query=mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
+		"-F", "p=" + projectID, "-F", "c=" + contentID,
+	})
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Data struct {
+			Add struct{ Item struct{ ID string } } `json:"addProjectV2ItemById"`
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		return "", GhErr("could not read the project item id: %v", err)
+	}
+	if resp.Data.Add.Item.ID == "" {
+		return "", GhErr("GitHub did not return the project item.")
+	}
+	return resp.Data.Add.Item.ID, nil
+}
+
+// parentProjects are the projects of a Worklog's parent, whose Worklogs go on
+// the same board. A parent in none is put in the project Settings names for its
+// organisation, which gives it its starting Status, and note says so.
+func parentProjects(cfg Config, org string, parent IssueNode) (projects []projectItem, note string, err error) {
+	if len(parent.ProjectItems.Nodes) > 0 {
+		return parent.ProjectItems.Nodes, "", nil
+	}
+	proj, err := settingsProject(cfg, org)
+	if err != nil {
+		return nil, "", err
+	}
+	projects = []projectItem{{Project: *proj}}
+	if projects[0].ID, err = addToProject(proj.ID, parent.ID); err != nil {
+		// The Worklog can still go on the board without it.
+		return projects, fmt.Sprintf("The parent issue could not be added to %s: %v", proj.Title, err), nil
+	}
+	return projects, "The parent issue was in no project, so it was added to " + proj.Title + ".", nil
 }
 
 // PushResult is the outcome of writing a worklog to GitHub.
@@ -2478,7 +2502,6 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 		return PushResult{}, err
 	}
 	emit(15, "Reading issue")
-	items := issue.ProjectItems.Nodes
 	var notes, problems []string
 	var targetItem string
 	var proj *project
@@ -2497,6 +2520,16 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 	if mode == "subissue" {
 		body = loggedForBody(body, wdate)
 		var createdURL string
+		// onBoard puts the Worklog on its parent's board and writes its fields.
+		onBoard := func(url, id string, from int) (PushResult, error) {
+			projects, note, err := parentProjects(cfg, o, issue)
+			if err != nil {
+				problems = append(problems, err.Error())
+			} else if note != "" {
+				notes = append(notes, note)
+			}
+			return pushToProject(o, url, id, projects, wdate, owner, mins, remarks, notes, problems, emit, from, 100, cfg.PushMinutesTo)
+		}
 
 		// Creating the sub-issue is the one step that cannot be undone, so a
 		// retry must never repeat it. If a previous attempt on *this entry* got
@@ -2560,7 +2593,7 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 			notes = append(notes, fmt.Sprintf(
 				"Reused sub-issue #%d from an earlier attempt on this entry.", existing.Number))
 			emit(25, "Reusing sub-issue")
-			return pushToProject(o, existing.URL, existing.ID, items, wdate, owner, mins, remarks, notes, problems, emit, 25, 100, cfg.PushMinutesTo)
+			return onBoard(existing.URL, existing.ID, 25)
 		}
 
 		// Numbered only if the day already has one on this issue, so a normal
@@ -2610,9 +2643,9 @@ func pushEntry(cfg Config, ref, wdate, owner string, mins int, remarks, issueBod
 			problems = append(problems, "Could not link as sub-issue: "+e.Error())
 		}
 		emit(60, "Setting Worklog issue fields")
-		return pushToProject(o, createdURL, newID, items, wdate, owner, mins, remarks, notes, problems, emit, 70, 100, cfg.PushMinutesTo)
+		return onBoard(createdURL, newID, 70)
 	} else {
-		chosen := pickProject(items)
+		chosen := pickProject(issue.ProjectItems.Nodes)
 		if chosen == nil {
 			board, e := ProjectForIssue(cfg, o)
 			if e != nil {

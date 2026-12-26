@@ -226,5 +226,10 @@ func (barStack) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	for _, i := range []int{1, 0, 2} {
 		objects[i].Move(fyne.Position{})
 		objects[i].Resize(size)
+		// Given the size it has, a container lays nothing out, and the bar moves
+		// its tabs within that size when the button beside them has new words.
+		if layer, ok := objects[i].(*fyne.Container); ok && i != 1 {
+			layer.Layout.Layout(layer.Objects, size)
+		}
 	}
 }

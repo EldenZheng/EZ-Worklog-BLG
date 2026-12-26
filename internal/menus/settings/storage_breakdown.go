@@ -34,9 +34,8 @@ var storageCategoryColours = map[backend.StorageKind]color.NRGBA{
 	backend.StorageOther:          {R: 0xe8, G: 0x79, B: 0xf9, A: 0xff},
 }
 
-func storageBreakdown(ui *shell.UI, cfg backend.Config, usage backend.StorageUsage, open bool, clear func(backend.Config, backend.StorageCategory), toggled func(bool), reflow func(bool)) fyne.CanvasObject {
+func storageBreakdown(ui *shell.UI, rows *storageRows, cfg backend.Config, usage backend.StorageUsage, open bool, clear func(backend.Config, backend.StorageCategory), toggled func(bool), reflow func(bool)) fyne.CanvasObject {
 	var parts []shell.MeterPart
-	rows := newStorageRows()
 	for _, category := range usage.Categories {
 		ink := storageCategoryColours[category.Kind]
 		share := float32(0)
@@ -53,14 +52,12 @@ func storageBreakdown(ui *shell.UI, cfg backend.Config, usage backend.StorageUsa
 		entry := storageLegendEntry(ink, category.Name, fmt.Sprintf("%.1f%%", float64(share)*100), detail)
 		var action fyne.CanvasObject
 		var fade *shell.Fader
-		var del *shell.FadeIconButton
 		if category.CanClear {
 			category := category
 			if category.Bytes > 0 {
 				// The Delete shows only while the row is lit, fading in and out
 				// with the gold hover as on a saved Log Work card.
-				del = shell.FadeDeleteIcon(func() { clear(cfg, category) })
-				fade = shell.NewFader(del)
+				fade = shell.NewFader(rows.trash(func() { clear(cfg, category) }))
 				action = container.NewCenter(fade.View)
 			} else {
 				// Nothing to clear; keep the icon's room so the rows line up.
@@ -73,7 +70,7 @@ func storageBreakdown(ui *shell.UI, cfg backend.Config, usage backend.StorageUsa
 			kept.TextSize = theme.CaptionTextSize()
 			action = container.NewCenter(kept)
 		}
-		rows.add(container.NewBorder(nil, nil, nil, action, entry), fade, del)
+		rows.add(container.NewBorder(nil, nil, nil, action, entry), fade)
 	}
 	caption := widget.NewLabel("Percentages of local data + backups (app executable excluded).")
 	caption.Wrapping = fyne.TextWrapWord
@@ -81,13 +78,13 @@ func storageBreakdown(ui *shell.UI, cfg backend.Config, usage backend.StorageUsa
 	total.Wrapping = fyne.TextWrapWord
 	bar := ui.ProgressBarParts("settings/storage-breakdown", ui.Store.Dir, parts, 6)
 	body := container.NewVBox(goldText(total), bar, caption, rows.View)
-	return storageFold("Data + Backups", body, open, toggled, reflow)
+	return storageFold(rows, "Data + Backups", body, open, toggled, reflow)
 }
 
 // storageFold is a storage section under a gold heading that folds it away
-// and back. The heading lights with the gold hover under the pointer and has
-// its underline on its own line below it.
-func storageFold(title string, body fyne.CanvasObject, open bool, toggled func(bool), reflow func(bool)) *fyne.Container {
+// and back. The heading lights with the gold hover of rows under the pointer
+// and has its underline on its own line below it.
+func storageFold(rows *storageRows, title string, body fyne.CanvasObject, open bool, toggled func(bool), reflow func(bool)) *fyne.Container {
 	header := canvas.NewText(title, widgets.LogoGold)
 	header.TextSize, header.TextStyle.Bold = theme.TextSize()+4, true
 	head, area := shell.CollapseLine(header, nil, body, open, 0, toggled, reflow)
@@ -97,32 +94,39 @@ func storageFold(title string, body fyne.CanvasObject, open bool, toggled func(b
 	pad := theme.Padding()
 	tap.Content = container.New(layout.NewCustomPaddedLayout(pad, pad, pad*2, pad*2), tap.Content)
 	tap.Ripple = true
-	lit := newStorageRows()
-	lit.light(tap, nil)
-	heading := container.NewThemeOverride(container.NewVBox(lit.View, widget.NewSeparator()), chunkySettingsTheme{Theme: theme.Current()})
+	rows.light(tap, nil)
+	heading := container.NewThemeOverride(container.NewVBox(tap, widget.NewSeparator()), chunkySettingsTheme{Theme: theme.Current()})
 	return container.NewVBox(heading, area)
 }
 
-// storageRows is a column of rows with the Projects lists' hover: a soft gold
-// pill fades in behind the row under the pointer and slides from row to row
-// as the pointer moves down. View is what to place.
+// storageRows is a column of rows lit by the page's gold hover, which slides
+// from row to row as the pointer moves down. View is what to place.
 type storageRows struct {
-	View    *fyne.Container
-	rows    *fyne.Container
-	pill    *widgets.HoverPill
-	hovered int
+	View  *fyne.Container
+	h     *hovers
+	rows  []fyne.CanvasObject // what the hovers run between
+	icons []fyne.CanvasObject
 }
 
-func newStorageRows() *storageRows {
-	l := &storageRows{rows: container.NewVBox(), pill: widgets.NewHoverPill(), hovered: -1}
-	l.View = container.New(&storageRowsLayout{l: l}, l.pill.Rect, l.rows)
-	return l
+func newStorageRows(h *hovers) *storageRows { return &storageRows{View: container.NewVBox(), h: h} }
+
+// button is an icon button for a row, and trash its Delete.
+func (l *storageRows) button(b *widget.Button) fyne.CanvasObject {
+	view := l.h.icons.Button(b, nil)
+	l.icons = append(l.icons, view)
+	return view
 }
 
-// add puts content in as a row that lights under the pointer. fade, when set,
-// shows the row's Delete while it is lit; del keeps the row lit while the
-// pointer is on it.
-func (l *storageRows) add(content fyne.CanvasObject, fade *shell.Fader, del *shell.FadeIconButton) {
+func (l *storageRows) trash(tapped func()) *shell.FadeIconButton {
+	b := l.h.icons.Icon(shell.FadeDeleteIcon(tapped))
+	l.icons = append(l.icons, b)
+	return b
+}
+
+// add puts content in as a row that lights under the pointer, and stays lit
+// while the pointer is on an icon in it. fade, when set, shows the row's Delete
+// while it is lit.
+func (l *storageRows) add(content fyne.CanvasObject, fade *shell.Fader) {
 	row := shell.NewTappable(container.New(layout.NewCustomPaddedLayout(0, 0, 4, 4), content), nil)
 	row.Look = desktop.DefaultCursor
 	on := l.light(row, func(in bool) {
@@ -130,63 +134,29 @@ func (l *storageRows) add(content fyne.CanvasObject, fade *shell.Fader, del *she
 			fade.FadeTo(in)
 		}
 	})
-	if del != nil {
-		del.SetHoverParent(on)
-	}
+	shell.AttachHoverChildren(content, on)
+	l.View.Add(row)
 }
 
-// light adds row to the column, lit under the pointer; also, when set, hears
-// the light come and go. It returns the row's hover, for controls on the row
-// that keep it lit.
+// light has row lit under the pointer; also, when set, hears the light come
+// and go. It returns the row's hover, for controls on the row that keep it lit.
 func (l *storageRows) light(row *shell.Tappable, also func(bool)) func(bool) {
-	i := len(l.rows.Objects)
 	on := func(in bool) {
-		l.hover(i, in)
+		l.h.lit.Over(row, in)
 		if also != nil {
 			also(in)
 		}
 	}
 	row.OnHover = on
-	l.rows.Add(row)
+	l.h.lit.Member(row)
+	l.rows = append(l.rows, row)
 	return on
 }
 
-func (l *storageRows) hover(i int, in bool) {
-	switch {
-	case in:
-		l.moveTo(i)
-	case l.hovered == i:
-		l.moveTo(-1)
-	}
-}
-
-func (l *storageRows) moveTo(i int) {
-	if i >= len(l.rows.Objects) {
-		return
-	}
-	l.hovered = i
-	var pos fyne.Position
-	var size fyne.Size
-	if i >= 0 {
-		row := l.rows.Objects[i]
-		pos, size = row.Position(), row.Size()
-	}
-	l.pill.MoveTo(pos, size, i >= 0)
-}
-
-// storageRowsLayout gives the rows the whole area and keeps the pill on the
-// lit row; the pill places itself as it moves.
-type storageRowsLayout struct{ l *storageRows }
-
-func (s *storageRowsLayout) MinSize([]fyne.CanvasObject) fyne.Size { return s.l.rows.MinSize() }
-func (s *storageRowsLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
-	l := s.l
-	l.rows.Move(fyne.Position{})
-	l.rows.Resize(size)
-	if l.hovered >= 0 && l.hovered < len(l.rows.Objects) {
-		row := l.rows.Objects[l.hovered]
-		l.pill.Fit(row.Position(), row.Size())
-	}
+// drop lets go of the rows before the column is drawn anew.
+func (l *storageRows) drop() {
+	l.h.lit.Drop(l.rows...)
+	l.h.icons.Drop(l.icons...)
 }
 
 // storageLegendEntry follows the Projects status legend: a colour square, the

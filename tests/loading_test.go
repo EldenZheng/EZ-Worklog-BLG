@@ -15,7 +15,8 @@ import (
 )
 
 func TestLoadingBarsStopWhenLeavingAndWhenFetchCompletes(t *testing.T) {
-	newMotionTestApp(t)
+	driver := &collectDriver{Driver: newMotionTestApp(t).Driver()}
+	fyne.CurrentApp().(*motionTestApp).driver = driver
 	ui := &shell.UI{WeekStart: "2026-09-07", RepMonth: "2026-09",
 		WeekCommitLoad: map[string]bool{"2026-09-07": true},
 		ProjLoading:    map[string]bool{shell.ReportCacheKey("2026-09"): true},
@@ -49,6 +50,11 @@ func TestLoadingBarsStopWhenLeavingAndWhenFetchCompletes(t *testing.T) {
 	}
 	ui.RateLoading = false
 	ui.SyncLoading()
+	if fold := driver.anims[len(driver.anims)-1]; ui.ReportProgress.Active() || fold.Duration != shell.BarTime {
+		t.Fatal("completed loading must fold the strip away")
+	} else {
+		fold.Tick(1)
+	}
 	if ui.ReportProgress.Bar.Running() || ui.ReportProgress.View.Visible() {
 		t.Fatal("completed loading must stop and hide")
 	}

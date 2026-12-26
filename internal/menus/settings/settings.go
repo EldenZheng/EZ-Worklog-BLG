@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"fmt"
 	"image/color"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,68 +25,12 @@ import (
 
 func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	toast := shell.NewToast()
-	var redrawBubbles func()
-	var refreshStorage func()
-	user := widget.NewEntry()
-	user.SetPlaceHolder("auto-detected from gh — leave blank")
-	owner := widget.NewEntry()
-	owner.SetPlaceHolder("team-alex")
-	// The name a meeting issue is titled with. Left blank it comes off the
-	// worklog owner, which is right for a handle that is a name.
-	dispName := widget.NewEntry()
-	// Folders holding the user's clones, for giving commits their Worklog's
-	// reference (they are rewritten in the clone, then force-pushed).
-	repoFolders := widget.NewMultiLineEntry()
-	repoFolders.SetMinRowsVisible(3)
-	repoFolders.SetPlaceHolder(`D:\code\backend` + "\n" + `D:\code  (a folder of clones)`)
-	repos := widget.NewMultiLineEntry()
-	repos.SetMinRowsVisible(3)
-	repos.SetPlaceHolder("exampleorg  (whole org)\nexampleorg/repository\none per line, or comma-separated")
-	sal := widget.NewEntry()
-	supportPay := widget.NewEntry()
-	newSupportPay := widget.NewEntry()
-	supportMins := widget.NewEntry()
-	newSupportMins := widget.NewEntry()
-	meetingDest := widget.NewEntry()
-	meetingDest.SetPlaceHolder("owner/repository")
-	reviewDest := widget.NewEntry()
-	reviewDest.SetPlaceHolder("owner/repository")
-	boardViews := widget.NewMultiLineEntry()
-	boardViews.SetMinRowsVisible(2)
-	boardViews.SetPlaceHolder("https://github.com/orgs/exampleorg/projects/1/views/1")
-	kanbanFields, readKanbanSources := backend.KanbanSourceEditor(backend.KanbanSources(ui.Cfg))
-	savedCurrency := backend.OrDefault(ui.Cfg.Currency, "RM")
-	cur := currencyPicker(savedCurrency)
-	disp := currencyPicker(backend.OrDefault(ui.Cfg.DisplayCurrency, "USD"))
-	// Unticked, the Report drops its converted figures. A blank currency saved
-	// earlier meant the same thing, so it opens unticked.
-	showDisp := widget.NewCheck("Show", nil)
-	showDisp.SetChecked(!ui.Cfg.HideConversion && strings.TrimSpace(ui.Cfg.DisplayCurrency) != "")
-	if !showDisp.Checked {
-		disp.Disable()
-	}
-	pushMinutes := pushMinutesPicker(ui.Cfg.PushMinutesTo)
-	titleCLI := titleCLIPicker(ui.Cfg.TitleCLI)
-	greeting := widget.NewEntry()
-	greeting.SetPlaceHolder(backend.DefaultEmailGreeting)
-	back := widget.NewEntry()
-	cleanup := widget.NewEntry()
-	cleanup.SetPlaceHolder("Blank keeps everything")
-	// Any number of months, typed in, rather than a few fixed choices.
-	reportRange := widget.NewEntry()
-	reportRange.SetPlaceHolder("1")
-	nextSprints := widget.NewEntry()
-	nextSprints.SetPlaceHolder(strconv.Itoa(backend.DefaultKanbanNextSprints))
-	// One board per org, one per line. Status and Report read the union of
-	// them, so work logged against a second org's project still counts.
-	projURL := widget.NewMultiLineEntry()
-	projURL.SetMinRowsVisible(3)
-	projURL.SetPlaceHolder("https://github.com/orgs/exampleorg/projects/9")
-	msg := widget.NewLabel("")
-
-	// preload
+	var redrawBubbles, refreshStorage func()
+	form := &selfSaving{ui: ui}
 	c := ui.Cfg
-	user.SetText(c.GithubAuthor)
+
+	user := form.line(c.GithubAuthor, "auto-detected from gh — leave blank",
+		func(c *backend.Config, text string) error { c.GithubAuthor = text; return nil })
 	if strings.TrimSpace(c.GithubAuthor) == "" {
 		// Show who gh is logged in as, so the field can stay blank.
 		//
@@ -102,57 +48,169 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 			}
 		}()
 	}
-	owner.SetText(c.WorklogOwner)
-	dispName.SetText(c.DisplayName)
-	dispName.SetPlaceHolder(backend.OrDefault(backend.DisplayName(c), "Your name") + "  — from your worklog owner")
-	repos.SetText(strings.Join(c.Repos, "\n"))
-	repoFolders.SetText(strings.Join(c.RepoFolders, "\n"))
-	// Left blank when unset rather than pre-filled with a number: a figure
-	// already in the box is a figure that gets saved without being read, and
-	// nobody else's salary is a sensible starting guess for yours.
-	if c.BaseSalary != 0 {
-		sal.SetText(strconv.FormatFloat(c.BaseSalary, 'f', -1, 64))
+	owner := form.line(c.WorklogOwner, "team-alex",
+		func(c *backend.Config, text string) error { c.WorklogOwner = text; return nil })
+	// The name a meeting issue is titled with. Left blank it comes off the
+	// worklog owner, which is right for a handle that is a name.
+	nameHint := func() string {
+		return backend.OrDefault(backend.DisplayName(ui.Cfg), "Your name") + "  — from your worklog owner"
 	}
-	if c.SupportSetPay != 0 {
-		supportPay.SetText(strconv.FormatFloat(c.SupportSetPay, 'f', -1, 64))
+	dispName := form.line(c.DisplayName, nameHint(),
+		func(c *backend.Config, text string) error { c.DisplayName = text; return nil })
+	// Folders holding the user's clones, for giving commits their Worklog's
+	// reference (they are rewritten in the clone, then force-pushed).
+	repoFolders := form.lines(3, strings.Join(c.RepoFolders, "\n"), `D:\code\backend`+"\n"+`D:\code  (a folder of clones)`,
+		func(c *backend.Config, text string) error { c.RepoFolders = listed(text, ""); return nil })
+	repos := form.lines(3, strings.Join(c.Repos, "\n"), "exampleorg  (whole org)\nexampleorg/repository\none per line, or comma-separated",
+		func(c *backend.Config, text string) error { c.Repos = listed(text, ","); return nil })
+	// One board per org, one per line. Status and Report read the union of
+	// them, so work logged against a second org's project still counts.
+	projURL := form.lines(3, strings.Join(backend.ProjectURLs(c), "\n"), "https://github.com/orgs/exampleorg/projects/9",
+		func(c *backend.Config, text string) error {
+			urls := listed(text, ", ")
+			if err := projectLines(urls); err != nil {
+				return err
+			}
+			// First line stays the main board so an older build of this app, and
+			// anything reading project_url, still finds the one it expects.
+			c.ProjectURL, c.ExtraProjectURLs = "", nil
+			if len(urls) > 0 {
+				c.ProjectURL, c.ExtraProjectURLs = urls[0], urls[1:]
+			}
+			return nil
+		})
+	boardViews := form.lines(2, strings.Join(c.BoardViewURLs, "\n"), "https://github.com/orgs/exampleorg/projects/1/views/1",
+		func(c *backend.Config, text string) error {
+			urls := listed(text, "")
+			c.BoardViewURLs = urls
+			return projectLines(urls)
+		})
+	boards, kanbanFields := newBoardList(ui, func(sources []backend.KanbanSource) error {
+		return form.save(func(c *backend.Config) error { c.KanbanBoards = sources; return nil })
+	})
+	meetingDest := form.line(c.MeetingRepo, "owner/repository",
+		repoField(func(c *backend.Config) *string { return &c.MeetingRepo }))
+	reviewDest := form.line(c.BulkCodeReviewRepo, "owner/repository",
+		repoField(func(c *backend.Config) *string { return &c.BulkCodeReviewRepo }))
+	greeting := form.line(c.EmailGreeting, backend.DefaultEmailGreeting,
+		func(c *backend.Config, text string) error {
+			// The default is saved as nothing, so a later default reaches it.
+			if text == backend.DefaultEmailGreeting {
+				text = ""
+			}
+			c.EmailGreeting = text
+			return nil
+		})
+
+	// Left blank when unset rather than pre-filled with a number: nobody else's
+	// salary is a sensible starting guess for yours.
+	amount := func(v float64) string {
+		if v == 0 {
+			return ""
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
 	}
-	newSupportPay.SetText(strconv.FormatFloat(c.SupportSetPayFromNov30, 'f', -1, 64))
-	supportMins.SetText(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-29")))
-	newSupportMins.SetText(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-30")))
-	meetingDest.SetText(c.MeetingRepo)
-	greeting.SetText(c.EmailGreeting)
-	reviewDest.SetText(c.BulkCodeReviewRepo)
-	boardViews.SetText(strings.Join(c.BoardViewURLs, "\n"))
-	if c.LookbackDays > 0 {
-		back.SetText(strconv.Itoa(c.LookbackDays))
-	} else {
-		back.SetText("7")
-	}
-	if c.CleanupDays > 0 {
-		cleanup.SetText(strconv.Itoa(c.CleanupDays))
-	}
-	reportRange.SetText(strconv.Itoa(backend.FinishedReportMonths(c)))
-	nextSprints.SetText(strconv.Itoa(backend.KanbanNextSprints(c)))
-	projURL.SetText(strings.Join(backend.ProjectURLs(c), "\n"))
-	if !ui.HasCfg {
-		msg.SetText("Fill this in once to get started.")
+	sal := form.line(amount(c.BaseSalary), "",
+		payField(func(c *backend.Config) *float64 { return &c.BaseSalary }))
+	supportPay := form.line(amount(c.SupportSetPay), "",
+		payField(func(c *backend.Config) *float64 { return &c.SupportSetPay }))
+	newSupportPay := form.line(strconv.FormatFloat(c.SupportSetPayFromNov30, 'f', -1, 64), "",
+		payField(func(c *backend.Config) *float64 { return &c.SupportSetPayFromNov30 }))
+	supportMins := form.line(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-29")), "",
+		shiftField(func(c *backend.Config) *int { return &c.WeekdaySupportMins }))
+	newSupportMins := form.line(strconv.Itoa(c.WeekdaySupportMinutes("2026-11-30")), "",
+		shiftField(func(c *backend.Config) *int { return &c.WeekdayMinsFromNov30 }))
+
+	savedCurrency := backend.OrDefault(c.Currency, "RM")
+	cur := currencyPicker(savedCurrency)
+	disp := currencyPicker(backend.OrDefault(c.DisplayCurrency, "USD"))
+	// Unticked, the Report drops its converted figures. A blank currency saved
+	// earlier meant the same thing, so it opens unticked.
+	showDisp := widget.NewCheck("Show", nil)
+	showDisp.SetChecked(!c.HideConversion && strings.TrimSpace(c.DisplayCurrency) != "")
+	if !showDisp.Checked {
+		disp.Disable()
 	}
 
-	// Live readout of the last fetched rate — sits next to the buttons so the
-	// answer to "did the fetch land" is visible without hunting for the msg
-	// label at the bottom. Rendered in gold so it reads as the same accent as
-	// the Converted receivable figure on the Report tab.
+	pushMinutes := pushMinutesPicker(c.PushMinutesTo)
+	pushMinutes.OnChanged = func(label string) {
+		_ = form.save(func(c *backend.Config) error { c.PushMinutesTo = pushMinutesValue(label); return nil })
+	}
+	titleCLI := titleCLIPicker(c.TitleCLI)
+	titleCLI.OnChanged = func(label string) {
+		_ = form.save(func(c *backend.Config) error { c.TitleCLI = titleCLIValue(label); return nil })
+	}
+
+	lookBack := 7
+	if c.LookbackDays > 0 {
+		lookBack = c.LookbackDays
+	}
+	back := form.line(strconv.Itoa(lookBack), "7", func(c *backend.Config, text string) error {
+		n, err := wholeNumber(text, 1, math.MaxInt32, 7, "enter a number of days, or leave it blank for 7")
+		if err == nil {
+			c.LookbackDays = n
+		}
+		return err
+	})
+	keep := ""
+	if c.CleanupDays > 0 {
+		keep = strconv.Itoa(c.CleanupDays)
+	}
+	cleanup := form.line(keep, "Blank keeps everything", func(c *backend.Config, text string) error {
+		n, err := wholeNumber(text, 1, math.MaxInt32, 0, "enter a number of days, or leave it blank to keep everything")
+		if err == nil {
+			c.CleanupDays = n
+		}
+		return err
+	})
+	// Any number of months, typed in, rather than a few fixed choices. The
+	// default of this one and the next is saved as nothing, so a later default
+	// reaches it.
+	reportRange := form.line(strconv.Itoa(backend.FinishedReportMonths(c)), "1", func(c *backend.Config, text string) error {
+		n, err := wholeNumber(text, 1, backend.MaxReportMonths, 0, fmt.Sprintf("enter a number of months from 1 to %d", backend.MaxReportMonths))
+		if err == nil {
+			c.ReportMonths = n
+			if n == 1 {
+				c.ReportMonths = 0
+			}
+		}
+		return err
+	})
+	nextSprints := form.line(strconv.Itoa(backend.KanbanNextSprints(c)), strconv.Itoa(backend.DefaultKanbanNextSprints), func(c *backend.Config, text string) error {
+		n, err := wholeNumber(text, 1, backend.MaxKanbanNextSprints, 0, fmt.Sprintf("enter a number from 1 to %d", backend.MaxKanbanNextSprints))
+		if err == nil {
+			c.KanbanNextSprints = n
+			if n == backend.DefaultKanbanNextSprints {
+				c.KanbanNextSprints = 0
+			}
+		}
+		return err
+	})
+
+	// Said where Save settings used to be.
+	const savesItself = "Changes save on their own"
+	hint := widget.NewLabel(savesItself)
+	hint.SizeName = theme.SizeNameCaptionText
+	if !ui.HasCfg {
+		hint.SetText("Fill this in once. It saves on its own.")
+	}
+
+	// Live readout of the last fetched rate, under the button that fetches it.
+	// Rendered in gold so it reads as the same accent as the Converted
+	// receivable figure on the Report tab.
 	rateReadout := canvas.NewText("", widgets.LogoGold)
 	rateReadout.TextSize = theme.TextSize()
 	rateReadout.TextStyle = fyne.TextStyle{Bold: true}
-	// With the conversion unticked there is no rate to read or fetch. This follows
-	// the tick rather than the saved setting, so they go as soon as it is unticked.
+	// With the conversion unticked there is no rate to read or fetch.
 	var rate *widget.Button
 	var actions *fyne.Container
+	fetching := false
 	refreshRateReadout := func() {
 		switch {
 		case !showDisp.Checked:
 			rateReadout.Text = ""
+		case fetching:
+			rateReadout.Text = "Fetching the exchange rate…"
 		case ui.Cfg.FxRate > 0:
 			rateReadout.Text = fmt.Sprintf("1 %s = %s %s (%s)",
 				backend.OrDefault(ui.Cfg.Currency, "RM"), shell.CommaAmount(ui.Cfg.FxRate),
@@ -164,238 +222,125 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		shell.ShowIf(rate, showDisp.Checked)
 		actions.Refresh()
 	}
+	pair := func() [2]string {
+		return [2]string{backend.CurrencyCode(ui.Cfg.Currency), backend.OrDefault(ui.Cfg.DisplayCurrency, "USD")}
+	}
+	var fetchRate func()
+	fetchRate = func() {
+		if fetching {
+			return // the fetch under way looks again if the currencies changed
+		}
+		fetching = true
+		refreshRateReadout()
+		_, finish := ui.BeginFetch("settings-rate", "Fetching exchange rate")
+		asked := pair()
+		var r float64
+		var fetchErr error
+		ui.Async(func() error {
+			r, fetchErr = backend.FetchRate(asked[0], asked[1])
+			return nil
+		}, func() {
+			defer finish()
+			fetching = false
+			switch {
+			case pair() != asked: // changed meanwhile
+				if !ui.Cfg.HideConversion {
+					fetchRate()
+				}
+			case fetchErr != nil:
+				ui.Errf(fetchErr)
+			default:
+				ui.Cfg.FxRate, ui.Cfg.FxUpdated = r, shell.Today()
+				if err := ui.Store.SaveConfig(ui.Cfg); err == nil {
+					ui.HasCfg = true
+				}
+			}
+			refreshRateReadout()
+		})
+	}
+	rate = widget.NewButton("Fetch exchange rate", fetchRate)
+	// The three currency controls are one setting: a rate belongs to a pair.
+	saveCurrency := func() {
+		was := ui.Cfg
+		_ = form.save(func(c *backend.Config) error {
+			// The dropdown says MYR where the saved label may say RM. Leaving a label
+			// alone unless another currency is picked keeps the Report reading as it did.
+			c.Currency = cur.Selected
+			if cur.Selected == backend.CurrencyCode(savedCurrency) {
+				c.Currency = savedCurrency
+			}
+			c.DisplayCurrency = disp.Selected
+			c.HideConversion = !showDisp.Checked
+			// Kept after a switch, the rate would print the old pair's figure beside
+			// the new code as if it were converted.
+			if backend.CurrencyCode(c.Currency) != backend.CurrencyCode(was.Currency) ||
+				c.DisplayCurrency != backend.CurrencyCode(was.DisplayCurrency) {
+				c.FxRate, c.FxUpdated = 0, ""
+			}
+			return nil
+		})
+		refreshRateReadout()
+		changed := ui.Cfg.Currency != was.Currency || ui.Cfg.DisplayCurrency != was.DisplayCurrency || ui.Cfg.HideConversion != was.HideConversion
+		if changed && !ui.Cfg.HideConversion && ui.Cfg.FxRate == 0 {
+			fetchRate()
+		}
+	}
+	cur.OnChanged = func(string) { saveCurrency() }
+	disp.OnChanged = func(string) { saveCurrency() }
 	showDisp.OnChanged = func(on bool) {
 		if on {
 			disp.Enable()
 		} else {
 			disp.Disable()
-			msg.SetText("") // it may still be saying what the last fetch found
 		}
-		refreshRateReadout()
+		saveCurrency()
 	}
 
-	save := widget.NewButton("Save settings", func() {
-		salF, err := backend.ParsePaySetting(sal.Text)
-		if err != nil {
-			msg.SetText("Base salary: " + err.Error())
-			return
+	// What a change reaches is brought up to date, and nothing else: Kanban's
+	// boards are fetched again only for a change to them.
+	form.saved = func(was backend.Config) {
+		now := ui.Cfg
+		hint.SetText(savesItself)
+		toast.Show("Settings saved")
+		if was.GithubAuthor != now.GithubAuthor {
+			ui.DrawAccount() // which one is for work may have changed
 		}
-		supportF, err := backend.ParsePaySetting(supportPay.Text)
-		if err != nil {
-			msg.SetText("Support payment before 30 Nov 2026: " + err.Error())
-			return
+		if was.WorklogOwner != now.WorklogOwner {
+			dispName.SetPlaceHolder(nameHint())
 		}
-		newSupportF, err := backend.ParsePaySetting(newSupportPay.Text)
-		if err != nil {
-			msg.SetText("Support payment from 30 Nov 2026: " + err.Error())
-			return
-		}
-		const minutesPerDay = 24 * 60
-		oldMinutes, err := strconv.Atoi(strings.TrimSpace(supportMins.Text))
-		if err != nil || oldMinutes < 1 || oldMinutes > minutesPerDay {
-			msg.SetText("Enter 1 to 1440 whole minutes for weekday support before 30 Nov 2026.")
-			return
-		}
-		newMinutes, err := strconv.Atoi(strings.TrimSpace(newSupportMins.Text))
-		if err != nil || newMinutes < 1 || newMinutes > minutesPerDay {
-			msg.SetText("Enter 1 to 1440 whole minutes for weekday support from 30 Nov 2026.")
-			return
-		}
-		for _, field := range []struct{ name, value string }{
-			{"Meeting repository", meetingDest.Text}, {"Bulk review repository", reviewDest.Text},
-		} {
-			if strings.TrimSpace(field.value) != "" && !backend.ValidRepo(field.value) {
-				msg.SetText(field.name + ": enter owner/repo, or leave blank.")
-				return
+		projects := !slices.Equal(backend.ProjectURLs(was), backend.ProjectURLs(now))
+		if projects || was.WorklogOwner != now.WorklogOwner {
+			ui.ProjItems = nil // reload against the saved project and owner
+			ui.EnsureProjectCache()
+			if refreshStorage != nil {
+				refreshStorage() // each owner and set of projects has its own backup
 			}
 		}
-		views := backend.ConfiguredLines(boardViews.Text)
-		kanbanBoards, kanbanErr := readKanbanSources()
-		if kanbanErr != nil {
-			msg.SetText(kanbanErr.Error())
-			return
-		}
-		for _, view := range views {
-			if _, err := backend.ParseProjectRef(view); err != nil {
-				msg.SetText("Board view URLs: enter a GitHub project or saved view URL on each line.")
-				return
+		if sources := backend.KanbanSources(now); !slices.Equal(backend.KanbanSources(was), sources) {
+			if now.KanbanBoards == nil {
+				boards.show(sources) // it follows the project boards
 			}
-		}
-		backN, _ := strconv.Atoi(strings.TrimSpace(back.Text))
-		if backN < 1 {
-			backN = 7
-		}
-		cleanupN := 0
-		if text := strings.TrimSpace(cleanup.Text); text != "" {
-			n, err := strconv.Atoi(text)
-			if err != nil || n < 1 {
-				msg.SetText("Clean up after: enter a number of days, or leave it blank to keep everything.")
-				return
+			if ui.Kanban != nil {
+				shell.Hooks.KanbanUISourcesChanged(ui.Kanban)
 			}
-			cleanupN = n
+			projects = true
 		}
-		reportN := 0
-		if text := strings.TrimSpace(reportRange.Text); text != "" {
-			n, err := strconv.Atoi(text)
-			if err != nil || n < 1 || n > backend.MaxReportMonths {
-				msg.SetText(fmt.Sprintf("Finished report range: enter a number of months from 1 to %d.", backend.MaxReportMonths))
-				return
-			}
-			reportN = n
-		}
-		nextN := backend.DefaultKanbanNextSprints
-		if text := strings.TrimSpace(nextSprints.Text); text != "" {
-			n, err := strconv.Atoi(text)
-			if err != nil || n < 1 || n > backend.MaxKanbanNextSprints {
-				msg.SetText(fmt.Sprintf("Next sprints shown: enter a number from 1 to %d.", backend.MaxKanbanNextSprints))
-				return
-			}
-			nextN = n
-		}
-		var repoList []string
-		for _, x := range strings.FieldsFunc(repos.Text, func(r rune) bool {
-			return r == '\n' || r == '\r' || r == ','
-		}) {
-			if s := strings.TrimSpace(x); s != "" {
-				repoList = append(repoList, s)
-			}
-		}
-		newCfg := ui.Cfg
-		newCfg.GithubAuthor = strings.TrimSpace(user.Text)
-		newCfg.WorklogOwner = strings.TrimSpace(owner.Text)
-		newCfg.DisplayName = strings.TrimSpace(dispName.Text)
-		newCfg.Repos = repoList
-		newCfg.RepoFolders = nil
-		for _, line := range strings.Split(repoFolders.Text, "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				newCfg.RepoFolders = append(newCfg.RepoFolders, line)
-			}
-		}
-		newCfg.BaseSalary = salF
-		newCfg.SupportSetPay = supportF
-		newCfg.SupportSetPayFromNov30 = newSupportF
-		newCfg.WeekdaySupportMins = oldMinutes
-		newCfg.WeekdayMinsFromNov30 = newMinutes
-		newCfg.MeetingRepo = strings.TrimSpace(meetingDest.Text)
-		newCfg.BulkCodeReviewRepo = strings.TrimSpace(reviewDest.Text)
-		newCfg.BoardViewURLs = views
-		newCfg.KanbanBoards = kanbanBoards
-		// The dropdown says MYR where the saved label may say RM. Leaving a label
-		// alone unless another currency is picked keeps the Report reading as it did.
-		newCfg.Currency = cur.Selected
-		if cur.Selected == backend.CurrencyCode(savedCurrency) {
-			newCfg.Currency = savedCurrency
-		}
-		newCfg.DisplayCurrency = disp.Selected
-		newCfg.HideConversion = !showDisp.Checked
-		// A rate belongs to one pair of currencies. Kept after a switch, it would
-		// print the old pair's figure beside the new code as if it were converted.
-		pairChanged := backend.CurrencyCode(newCfg.Currency) != backend.CurrencyCode(ui.Cfg.Currency) ||
-			newCfg.DisplayCurrency != backend.CurrencyCode(ui.Cfg.DisplayCurrency)
-		if pairChanged {
-			newCfg.FxRate, newCfg.FxUpdated = 0, ""
-		}
-		newCfg.LookbackDays = backN
-		newCfg.CleanupDays = cleanupN
-		newCfg.PushMinutesTo = pushMinutesValue(pushMinutes.Selected)
-		newCfg.TitleCLI = titleCLIValue(titleCLI.Selected)
-		// The default is saved as nothing, so a later default reaches it.
-		newCfg.EmailGreeting = strings.TrimSpace(greeting.Text)
-		if newCfg.EmailGreeting == backend.DefaultEmailGreeting {
-			newCfg.EmailGreeting = ""
-		}
-		newCfg.DefaultMode = "subissue"
-		// One month is the default, saved as nothing.
-		newCfg.ReportMonths = 0
-		if reportN > 1 {
-			newCfg.ReportMonths = reportN
-		}
-		// The default is saved as nothing, so a later default reaches it.
-		newCfg.KanbanNextSprints = 0
-		if nextN != backend.DefaultKanbanNextSprints {
-			newCfg.KanbanNextSprints = nextN
-		}
-		// First line stays the main board so an older build of this app, and
-		// anything reading project_url, still finds the one it expects.
-		var projList []string
-		for _, line := range strings.FieldsFunc(projURL.Text, func(r rune) bool {
-			return r == '\n' || r == '\r' || r == ',' || r == ' '
-		}) {
-			if line = strings.TrimSpace(line); line != "" {
-				projList = append(projList, line)
-			}
-		}
-		newCfg.ProjectURL, newCfg.ExtraProjectURLs = "", nil
-		if len(projList) > 0 {
-			newCfg.ProjectURL, newCfg.ExtraProjectURLs = projList[0], projList[1:]
-		}
-		if err := ui.Store.SaveConfig(newCfg); err != nil {
-			ui.Errf(err)
-			return
-		}
-		ui.Cfg = newCfg
-		if refreshStorage != nil {
-			refreshStorage()
-		}
-		if ui.Kanban != nil {
-			shell.Hooks.KanbanUISourcesChanged(ui.Kanban)
-		}
-		ui.HasCfg = true
-		ui.ProjItems = nil // reload against the saved project and owner
-		ui.EnsureProjectCache()
-		refreshRateReadout()
-		msg.SetText("")
-		if redrawBubbles != nil {
+		if projects || !slices.Equal(was.Repos, now.Repos) {
 			redrawBubbles()
 		}
-		toast.Show("Settings saved")
-		if pairChanged && !newCfg.HideConversion {
-			rate.OnTapped()
-		}
-	})
-
-	rate = widget.NewButton("Fetch exchange rate", func() {
-		if !ui.HasCfg {
-			msg.SetText("Save settings first.")
-			return
-		}
-		msg.SetText("Fetching rate…")
-		_, finish := ui.BeginFetch("settings-rate", "Fetching exchange rate")
-		base := backend.CurrencyCode(ui.Cfg.Currency)
-		disp := backend.OrDefault(ui.Cfg.DisplayCurrency, "USD")
-		var r float64
-		var fetchErr error
-		ui.Async(func() error {
-			v, err := backend.FetchRate(base, disp)
-			r = v
-			fetchErr = err
-			return nil
-		}, func() {
-			defer finish()
-			if fetchErr != nil {
-				ui.Errf(fetchErr)
-				return
-			}
-			ui.Cfg.FxRate = r
-			ui.Cfg.FxUpdated = shell.Today()
-			_ = ui.Store.SaveConfig(ui.Cfg)
-			refreshRateReadout()
-			// The header's readout shows the new rate; the message line under
-			// the page has nothing more to add.
-			msg.SetText("")
-		})
-	})
+	}
 
 	ui.SettingsProgress = shell.NewLoadingIndicator()
 	profileNote := widget.NewLabel("GitHub profile loads when Settings opens.")
 	profileNote.Wrapping = fyne.TextWrapWord
 	ui.ProfileBox = container.NewVBox(profileNote)
+	ui.Account.Changed = func() { profileChanged(ui) }
 
 	// Header row: Worklog / Settings on the left, action buttons on the right
 	// stacked over the exchange rate readout. Border pins the buttons to the
 	// top-right so they render at their own natural height rather than
 	// stretching to match the tall logo block.
-	actionRow := container.NewHBox(layout.NewSpacer(), rate, save)
+	actionRow := container.NewHBox(layout.NewSpacer(), hint, rate)
 	actions = container.NewVBox(actionRow, container.NewHBox(layout.NewSpacer(), rateReadout))
 	refreshRateReadout()
 	header := container.NewBorder(nil, nil, nil, actions, settingsHeading())
@@ -407,9 +352,10 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	sidebarContent := container.NewVBox(
 		shell.Bold("Identity"),
 		goldPanel(ui.ProfileBox),
-		sidebarField("GitHub username (optional — auto from gh)", user),
-		sidebarField("Worklog owner", owner),
-		sidebarField("Display name (optional)", dispName),
+		sidebarField("GitHub account", ui.AccountField()),
+		sidebarField("GitHub username (optional — auto from gh)", user.view),
+		sidebarField("Worklog owner", owner.view),
+		sidebarField("Display name (optional)", dispName.view),
 	)
 
 	// Color chips share the app's org mapping. Their three-dot controls open
@@ -419,19 +365,11 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		bubbleBox.Objects = nil
 		var chips []fyne.CanvasObject
 		var menus []*shell.Tappable
-		var entries []string
-		for _, x := range strings.FieldsFunc(repos.Text, func(r rune) bool {
-			return r == '\n' || r == '\r' || r == ','
-		}) {
-			if s := strings.TrimSpace(x); s != "" {
-				entries = append(entries, s)
-			}
-		}
 		tmp := ui.Cfg
-		tmp.Repos = entries
+		tmp.Repos = listed(repos.Text, ",")
 		tmp.ExtraProjectURLs = append([]string{}, tmp.ExtraProjectURLs...)
 		tmp.ExtraProjectURLs = append(tmp.ExtraProjectURLs, backend.ConfiguredLines(projURL.Text)...)
-		if sources, err := readKanbanSources(); err == nil {
+		if sources, err := boards.read(); err == nil {
 			for _, source := range sources {
 				tmp.ExtraProjectURLs = append(tmp.ExtraProjectURLs, source.URL)
 			}
@@ -467,16 +405,17 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	// read from the same set of orgs, so one bubble legend on the left names
 	// each colour once. The two textareas stack on the right: repos on top,
 	// project boards on the bottom.
+	h := newHovers()
 	fieldsCol := container.NewVBox(
-		shell.LabeledHint("Repos and orgs", "One per line, or comma-separated. A bare org name scans every repo it owns.", repos),
-		shell.LabeledHint("Repo folders", "Your clones, one folder per line: a clone, or a folder of clones (clones nested up to four folders down count too). The app adds each Worklog's reference to its commits there and force-pushes the branch.", repoFolders),
-		shell.LabeledHint("Project board URLs", "One per line. Status and Report read every board on the list, filtered to the worklog owner above.", projURL),
-		shell.LabeledHint("Board view URLs", "Optional saved views for weekly links. Blank uses the project boards above.", boardViews),
-		shell.LabeledHint("Email greeting", "Opens the weekly email Log List's Draft email writes. Blank uses \""+backend.DefaultEmailGreeting+"\".", greeting),
+		shell.LabeledHint("Repos and orgs", "One per line, or comma-separated. A bare org name scans every repo it owns.", repos.view),
+		shell.LabeledHint("Repo folders", "Your clones, one folder per line: a clone, or a folder of clones (clones nested up to four folders down count too). The app adds each Worklog's reference to its commits there and force-pushes the branch.", repoFolders.view),
+		shell.LabeledHint("Project board URLs", "One per line. Status and Report read every board on the list, filtered to the worklog owner above.", projURL.view),
+		shell.LabeledHint("Board view URLs", "Optional saved views for weekly links. Blank uses the project boards above.", boardViews.view),
+		shell.LabeledHint("Email greeting", "Opens the weekly email Log List's Draft email writes. Blank uses \""+backend.DefaultEmailGreeting+"\".", greeting.view),
 		shell.LabeledHint("Kanban boards and filters", "Project URLs are read directly; shared view changes do not affect these filters. Applies to Kanban and Sprint Calendar.", kanbanFields),
 		container.NewGridWithColumns(2,
-			shell.LabeledHint("Meeting repository", "Destination for meeting issues (owner/repo).", meetingDest),
-			shell.LabeledHint("Bulk review repository", "Destination for daily bulk review issues (owner/repo).", reviewDest),
+			shell.LabeledHint("Meeting repository", "Destination for meeting issues (owner/repo).", meetingDest.view),
+			shell.LabeledHint("Bulk review repository", "Destination for daily bulk review issues (owner/repo).", reviewDest.view),
 		),
 	)
 	legendCol := container.NewVBox(
@@ -490,31 +429,31 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 	salarySection := container.NewVBox(
 		settingsTitle("Salary"),
 		container.NewGridWithColumns(3,
-			shell.LabeledHint("Base salary", "Paid per 21 working days.", sal),
-			shell.LabeledHint("Currency", "Currency the salary is paid in.", outlined(cur)),
+			shell.LabeledHint("Base salary", "Paid per 21 working days.", sal.view),
+			shell.LabeledHint("Currency", "Currency the salary is paid in.", outlined(h.lit.Select(cur))),
 			shell.LabeledHint("Display in", "Also show pay in this currency. Untick to hide the conversion.",
-				container.NewBorder(nil, nil, shell.GoldChoice(showDisp), nil, outlined(disp))),
+				container.NewBorder(nil, nil, h.lit.Tick(showDisp), nil, outlined(h.lit.Select(disp)))),
 		),
 	)
 	salarySection.Add(container.NewVBox(pairRows([]fyne.CanvasObject{
-		shell.LabeledHint("Weekend support from 30 Nov 2026", "Payment per set of seven issues in the salary currency. Defaults to 400.", newSupportPay),
-		shell.LabeledHint("Weekday support from 30 Nov 2026", "Minutes per shift for previews and new drafts. Defaults to 270.", newSupportMins),
-		shell.LabeledHint("Weekend support before 30 Nov 2026", "Payment per set completed before this date.", supportPay),
-		shell.LabeledHint("Weekday support before 30 Nov 2026", "Minutes per shift for earlier previews and new drafts. Defaults to 180.", supportMins),
+		shell.LabeledHint("Weekend support from 30 Nov 2026", "Payment per set of seven issues in the salary currency. Defaults to 400.", newSupportPay.view),
+		shell.LabeledHint("Weekday support from 30 Nov 2026", "Minutes per shift for previews and new drafts. Defaults to 270.", newSupportMins.view),
+		shell.LabeledHint("Weekend support before 30 Nov 2026", "Payment per set completed before this date.", supportPay.view),
+		shell.LabeledHint("Weekday support before 30 Nov 2026", "Minutes per shift for earlier previews and new drafts. Defaults to 180.", supportMins.view),
 	})...))
 	worklogFields := []fyne.CanvasObject{
-		shell.LabeledHint("Look back", "Days back the commit sweep scans for unlogged work.", back),
-		shell.LabeledHint("Push minutes to", "Which Worklog field a push fills with its minutes: Worklog Reported(mins), Worklog Approved(mins), or both.", pushMinutes),
-		shell.AILabeledHint("AI for titles", "The AI CLI that Suggest asks for a Worklog title, and Draft email (Log List and each project) for the email's summary, from the ones installed here. It runs on that CLI's own sign-in: Claude Code on a subscription uses your plan, not API credit.", titleCLI),
-		shell.LabeledHint("Clean up after (days)", "Forgets ignored commits, and the commit list on pushed entries, after this many days, or the look back if longer. The entries themselves stay. Blank keeps everything.", cleanup),
+		shell.LabeledHint("Look back", "Days back the commit sweep scans for unlogged work.", back.view),
+		shell.LabeledHint("Push minutes to", "Which Worklog field a push fills with its minutes: Worklog Reported(mins), Worklog Approved(mins), or both.", h.lit.Select(pushMinutes)),
+		shell.AILabeledHint("AI for titles", "The AI CLI that Suggest asks for a Worklog title, and Draft email (Log List and each project) for the email's summary, from the ones installed here. It runs on that CLI's own sign-in: Claude Code on a subscription uses your plan, not API credit.", h.lit.Select(titleCLI)),
+		shell.LabeledHint("Clean up after (days)", "Forgets ignored commits, and the commit list on pushed entries, after this many days, or the look back if longer. The entries themselves stay. Blank keeps everything.", cleanup.view),
 	}
 	projectsSection := container.NewVBox(
 		settingsTitle("Projects"),
-		shell.LabeledHint("Finished report range (months)", "How many months the finished report shows at a time. Its month opens every week since the start.", reportRange),
+		shell.LabeledHint("Finished report range (months)", "How many months the finished report shows at a time. Its month opens every week since the start.", reportRange.view),
 	)
 	kanbanSection := container.NewVBox(
 		settingsTitle("Kanban"),
-		shell.LabeledHint("Next sprints shown", "How many sprints after the current one the sprint list shows. The rest wait under Show More.", nextSprints),
+		shell.LabeledHint("Next sprints shown", "How many sprints after the current one the sprint list shows. The rest wait under Show More.", nextSprints.view),
 	)
 	worklogSection := container.NewVBox(append([]fyne.CanvasObject{settingsTitle("Worklog")},
 		pairRows(worklogFields, projectsSection, kanbanSection)...)...)
@@ -524,16 +463,18 @@ func BuildSettingsTab(ui *shell.UI) fyne.CanvasObject {
 		layout.NewSpacer(),
 		salarySection,
 		worklogSection,
-		menusSection(ui, toast),
-		agentSection(ui, toast),
-		msg,
+		menusSection(ui, toast, h),
 	)
+	if window := windowSection(ui, toast, h); window != nil {
+		mainInner.Add(window)
+	}
+	mainInner.Add(agentSection(ui, toast, h))
 	// Chunky theme bumps input padding so entries and the dropdown read as
 	// larger controls — filling more of the panel — without needing a per-widget
 	// wrapper on each one.
 	// The panel stays on screen; only the fields scroll inside it. Discord
 	// posts have a page of their own, behind the bell beside the gear.
-	mainBubble, _ := shell.ScrollPanel(container.NewThemeOverride(mainInner,
+	mainBubble, _ := shell.ScrollPanel(container.NewThemeOverride(h.layer(mainInner),
 		chunkySettingsTheme{Theme: theme.Current()}))
 
 	// Both columns are wrapped in Stack so their contents render at natural

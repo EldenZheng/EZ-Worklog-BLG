@@ -37,8 +37,7 @@ func rippleWindow(t *testing.T, content fyne.CanvasObject) (fyne.Window, *fyne.C
 func rippleAnim(t *testing.T, driver *collectDriver) *fyne.Animation {
 	t.Helper()
 	for _, a := range driver.anims {
-		// Timed by frames drawn, the ripple waits up to four times its span.
-		if a.Duration == 4*shell.RippleTime {
+		if a.Duration == shell.RippleTime && a.Curve != nil && a.Curve(.5) == .9375 {
 			return a
 		}
 	}
@@ -152,21 +151,15 @@ func TestClickingAMenuTabRipples(t *testing.T) {
 	}
 	var motions []*fyne.Animation
 	for _, a := range driver.anims {
-		if a.Duration == 4*shell.RippleTime {
+		if a.Duration == shell.RippleTime && a.Curve != nil && a.Curve(.5) == .9375 {
 			motions = append(motions, a)
 		}
 	}
 	if len(motions) < 2 {
 		t.Fatalf("Log List should drain and Kanban fill, got %d motions", len(motions))
 	}
-	// The first frame starts the motion; the next, a frame's time later,
-	// carries it on.
 	for _, m := range motions {
-		m.Tick(0)
-	}
-	time.Sleep(40 * time.Millisecond)
-	for _, m := range motions {
-		m.Tick(0.01)
+		m.Tick(m.Curve(0.05))
 	}
 	var spreading *canvas.Rectangle
 	for _, r := range gold() {
@@ -191,9 +184,8 @@ func TestClickingAMenuTabRipples(t *testing.T) {
 	}
 }
 
-// A click that draws a heavy page holds up the frames; the ripple then carries
-// on by one frame's time, not the time lost, so it is still seen.
-func TestARippleOutlastsASlowFrame(t *testing.T) {
+// The animation clock supplies progress independently of the time between draws.
+func TestATabRippleDrawsTheRequestedFrame(t *testing.T) {
 	tabs := shell.NewPillTabs(
 		container.NewTabItem(shell.LogListTabName, widget.NewLabel("log list")),
 		container.NewTabItem(shell.KanbanTabName, widget.NewLabel("kanban")),
@@ -203,7 +195,7 @@ func TestARippleOutlastsASlowFrame(t *testing.T) {
 	test.Tap(tabs.Views[1].(fyne.Tappable))
 	var motion *fyne.Animation
 	for _, a := range driver.anims {
-		if a.Duration == 4*shell.RippleTime {
+		if a.Duration == shell.RippleTime && a.Curve != nil && a.Curve(.5) == .9375 {
 			motion = a
 		}
 	}
@@ -211,8 +203,7 @@ func TestARippleOutlastsASlowFrame(t *testing.T) {
 		t.Fatal("no motion for the tab")
 	}
 	motion.Tick(0)
-	time.Sleep(300 * time.Millisecond) // the page takes its time to draw
-	motion.Tick(0.1)
+	motion.Tick(motion.Curve(0.1))
 	var gold *canvas.Rectangle
 	walkRendered(tabs, func(o fyne.CanvasObject) {
 		if r, ok := o.(*canvas.Rectangle); ok && r.Visible() && sameColor(r.FillColor, widgets.LogoGold) &&
@@ -220,8 +211,8 @@ func TestARippleOutlastsASlowFrame(t *testing.T) {
 			gold = r
 		}
 	})
-	if gold != nil && gold.Size() == tabs.Views[1].Size() {
-		t.Fatal("a slow frame should not carry the ripple to its end")
+	if gold == nil || gold.Size() == tabs.Views[1].Size() {
+		t.Fatal("an early frame should show the ripple partway through")
 	}
 	motion.Tick(1)
 }

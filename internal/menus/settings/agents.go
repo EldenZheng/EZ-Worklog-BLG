@@ -20,12 +20,13 @@ import (
 // PickSavedPath opens the platform's file or folder picker; tests replace it.
 var PickSavedPath = pickSavedPath
 
+// everyRepo is the choice that shows a button in every chat.
 const everyRepo = "Every repository"
 
-// agentSection is Settings for the EZ Chats menu. Each change is saved as it
-// is made, as an org's colour is, and reaches the chats already open.
-func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
-	save := func(change func(*backend.Config)) bool {
+// saver changes the chats' settings: saved as each change is made, as an org's
+// colour is, it reaches the chats already open.
+func saver(ui *shell.UI, saved func()) func(change func(*backend.Config)) bool {
+	return func(change func(*backend.Config)) bool {
 		cfg := ui.Cfg
 		change(&cfg)
 		if err := ui.Store.SaveConfig(cfg); err != nil {
@@ -33,19 +34,34 @@ func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 			return false
 		}
 		ui.Cfg = cfg
-		toast.Show("Settings saved")
+		saved()
 		if shell.Hooks.AgentSettingsChanged != nil {
 			shell.Hooks.AgentSettingsChanged(ui)
 		}
 		return true
 	}
+}
+
+// chatLists are the lists on the settings page that a chat can add to too.
+var chatLists = map[*shell.UI][]*agentList{}
+
+// RedrawChatLists shows what was saved from a chat.
+func RedrawChatLists(ui *shell.UI) {
+	for _, l := range chatLists[ui] {
+		l.draw()
+	}
+}
+
+// agentSection is Settings for the EZ Chats menu.
+func agentSection(ui *shell.UI, toast *shell.Toast, h *hovers) fyne.CanvasObject {
+	save := saver(ui, func() { toast.Show("Settings saved") })
 
 	skip := widget.NewCheck("Skip permission prompts", nil)
 	skip.Checked = !ui.Cfg.AgentLimited
 	skip.OnChanged = func(on bool) { save(func(c *backend.Config) { c.AgentLimited = !on }) }
 	remote := widget.NewCheck("Remote control", nil)
-	remote.Checked = !ui.Cfg.AgentRemoteOff
-	remote.OnChanged = func(on bool) { save(func(c *backend.Config) { c.AgentRemoteOff = !on }) }
+	remote.Checked = ui.Cfg.AgentRemote
+	remote.OnChanged = func(on bool) { save(func(c *backend.Config) { c.AgentRemote = on }) }
 	var counts []string
 	for n := 1; n <= backend.MaxAgentsAtOnce; n++ {
 		counts = append(counts, strconv.Itoa(n))
@@ -58,20 +74,11 @@ func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 		}
 	}
 
-	var fonts []string
-	for _, f := range backend.ChatFonts() {
-		fonts = append(fonts, f.Name)
-	}
-	fonts = append(fonts, backend.ChatFontApp)
-	font := shell.NewGoldSelect(fonts, nil)
-	if f, ok := backend.ChatFontNamed(ui.Cfg.ChatFont); ok {
-		font.SetSelected(f.Name)
-	} else {
-		font.SetSelected(backend.ChatFontApp)
-	}
-	font.OnChanged = func(name string) { save(func(c *backend.Config) { c.ChatFont = name }) }
+	wait := widget.NewCheck("Continue once it resets", nil)
+	wait.Checked = !ui.Cfg.LimitWaitOff
+	wait.OnChanged = func(on bool) { save(func(c *backend.Config) { c.LimitWaitOff = !on }) }
 
-	prompts := &agentList{ui: ui, add: "Add prompt",
+	prompts := &agentList{ui: ui, h: h, add: "Add prompt",
 		names: func() (out [][2]string) {
 			for _, t := range backend.PromptTemplates(ui.Cfg) {
 				out = append(out, [2]string{t.Name, repoNote(t.Repo) + firstWords(t.Text)})
@@ -101,7 +108,7 @@ func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 			list := slices.Delete(append([]backend.PromptTemplate{}, backend.PromptTemplates(ui.Cfg)...), i, i+1)
 			save(func(c *backend.Config) { c.PromptTemplates = list })
 		}}
-	files := &agentList{ui: ui, add: "Add file or folder",
+	files := &agentList{ui: ui, h: h, add: "Add file or folder",
 		names: func() (out [][2]string) {
 			for _, f := range ui.Cfg.SavedPaths {
 				out = append(out, [2]string{f.Name, repoNote(f.Repo) + f.Path})
@@ -110,16 +117,12 @@ func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 		},
 		edit: func(i int, done func()) {
 			list := slices.Clone(ui.Cfg.SavedPaths)
-			var f backend.SavedPath
-			if i >= 0 {
-				f = list[i]
+			if i < 0 {
+				newSavedPath(ui, "", save, done)
+				return
 			}
-			editSavedPath(ui, f, func(f backend.SavedPath) bool {
-				if i >= 0 {
-					list[i] = f
-				} else {
-					list = append(list, f)
-				}
+			editSavedPath(ui, list[i], func(f backend.SavedPath) bool {
+				list[i] = f
 				ok := save(func(c *backend.Config) { c.SavedPaths = list })
 				done()
 				return ok
@@ -129,7 +132,7 @@ func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 			list := slices.Delete(slices.Clone(ui.Cfg.SavedPaths), i, i+1)
 			save(func(c *backend.Config) { c.SavedPaths = list })
 		}}
-	others := &agentList{ui: ui, add: "Add agent",
+	others := &agentList{ui: ui, h: h, add: "Add agent",
 		names: func() (out [][2]string) {
 			for _, a := range ui.Cfg.AgentCommands {
 				out = append(out, [2]string{a.Name, a.Command})
@@ -158,15 +161,49 @@ func agentSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 			save(func(c *backend.Config) { c.AgentCommands = list })
 		}}
 
+	folders := &agentList{ui: ui, h: h, add: "Add folder",
+		gone: "Its chats are no longer listed. They stay where they are, and so does the folder.",
+		names: func() (out [][2]string) {
+			for _, dir := range backend.ChatFolders(ui.Cfg) {
+				out = append(out, [2]string{backend.ProjectName(dir), dir})
+			}
+			return out
+		},
+		edit: func(i int, done func()) {
+			list := slices.Clone(backend.ChatFolders(ui.Cfg))
+			dir := ""
+			if i >= 0 {
+				dir = list[i]
+			}
+			editChatFolder(ui, dir, func(dir string) bool {
+				if i >= 0 {
+					list[i] = dir
+				} else if !slices.ContainsFunc(list, func(had string) bool { return strings.EqualFold(had, dir) }) {
+					list = append(list, dir)
+				}
+				ok := save(func(c *backend.Config) { c.ChatFolders = list })
+				done()
+				return ok
+			})
+		},
+		remove: func(i int) {
+			// Never nil: an emptied list stays empty rather than the home folder
+			// coming back.
+			list := slices.Delete(append([]string{}, backend.ChatFolders(ui.Cfg)...), i, i+1)
+			save(func(c *backend.Config) { c.ChatFolders = list })
+		}}
+
+	chatLists[ui] = append(chatLists[ui], files)
 	section := container.NewVBox(settingsTitle("EZ Chats"))
 	fields := []fyne.CanvasObject{
-		shell.LabeledHint("Permissions", "Claude and Codex run any command and change any file without asking. Unticked, they work inside the chat's folder and refuse the rest. Applies from a chat's next start.", shell.GoldTickChoice(skip)),
-		shell.LabeledHint("Remote", "Chats opened here can be carried on from the Claude or ChatGPT app on your phone, while EZ Worklog is open. Whoever is signed in to those accounts can then run commands on this computer.", shell.GoldTickChoice(remote)),
-		shell.LabeledHint("Chats working at once", "More wait their turn. Each takes about 200 MB, plus whatever it runs.", atOnce),
-		shell.LabeledHint("Message font", "The font the messages in a chat are set in, from those this computer has.", font),
+		shell.LabeledHint("Permissions", "Claude and Codex run any command and change any file without asking. Unticked, they work inside the chat's folder and refuse the rest. Applies from a chat's next start.", h.lit.Tick(skip)),
+		shell.LabeledHint("Remote", "Ticked, chats opened here can be carried on from the Claude or ChatGPT app on your phone while EZ Worklog is open. Whoever is signed in to those accounts can then run commands on this computer.", h.lit.Tick(remote)),
 		shell.LabeledHint("Prompt buttons", "Each writes its text in the message box. {issue_title}, {issue_url}, {repo}, {branch} and {folder} are filled in.", prompts.view()),
-		shell.LabeledHint("File buttons", "Each tells the agent to check that file or folder.", files.view()),
+		shell.LabeledHint("File buttons", "Each tells the agent to check that file or folder. A chat can add one too: + Add over its message box, and Save path to Files under an answer that says where it put something.", files.view()),
+		shell.LabeledHint("Chats working at once", "More wait their turn. Each takes about 200 MB, plus whatever it runs.", h.lit.Select(atOnce)),
+		shell.LabeledHint("Usage limits", "A chat that hits its plan's limit continues by itself when the limit resets, while EZ Worklog is open. It says when, with Cancel beside it. Unticked, it waits for you.", h.lit.Tick(wait)),
 		shell.LabeledHint("Other agents", "AI coding tools besides Claude and Codex, such as Gemini CLI. Each is offered beside them when a chat starts, and opens in a terminal in the repository's folder with the message on the clipboard; its chat is not shown here. Write the whole command, with its own flag for skipping prompts, such as gemini --yolo.", others.view()),
+		shell.LabeledHint("Chat folders", "Folders besides the repo folders whose chats are listed too, with those of the folders inside them. Your home folder, where a terminal opens, is one until you remove it. No commit in them is changed.", folders.view()),
 	}
 	for _, row := range pairRows(fields) {
 		section.Add(row)
@@ -186,11 +223,15 @@ func firstWords(text string) string { return strings.Join(strings.Fields(text), 
 // agentList is a short list the user adds to, edits and removes from.
 type agentList struct {
 	ui     *shell.UI
+	h      *hovers
 	add    string
 	names  func() [][2]string // each line's name and what it is
 	edit   func(i int, done func())
 	remove func(i int)
-	box    *fyne.Container
+	// gone says what removing one leaves, when it is not a button.
+	gone string
+	box  *fyne.Container
+	rows *storageRows
 }
 
 func (l *agentList) view() fyne.CanvasObject {
@@ -200,22 +241,25 @@ func (l *agentList) view() fyne.CanvasObject {
 }
 
 func (l *agentList) draw() {
-	rows := newStorageRows()
+	if l.rows != nil {
+		l.rows.drop()
+	}
+	rows := newStorageRows(l.h)
+	l.rows = rows
 	for i, line := range l.names() {
 		name := widget.NewLabelWithStyle(line[0], fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 		name.Truncation = fyne.TextTruncateEllipsis
 		about := widget.NewLabel(line[1])
 		about.Truncation = fyne.TextTruncateEllipsis
 		about.SizeName = theme.SizeNameCaptionText
-		del := shell.FadeDeleteIcon(func() {
-			l.ui.ConfirmRemoval("Remove "+line[0]+"?", "Only the button goes. The file, folder or program it names is not touched.", "Remove", func() {
+		fade := shell.NewFader(rows.trash(func() {
+			l.ui.ConfirmRemoval("Remove "+line[0]+"?", backend.OrDefault(l.gone, "Only the button goes. The file, folder or program it names is not touched."), "Remove", func() {
 				l.remove(i)
 				l.draw()
 			})
-		})
-		fade := shell.NewFader(del)
-		change := shell.QuietButton(settingsIconButton("", theme.DocumentCreateIcon(), func() { l.edit(i, l.draw) }))
-		rows.add(container.NewBorder(nil, nil, nil, container.NewHBox(container.NewCenter(change), container.NewCenter(fade.View)), tightLines(name, about)), fade, del)
+		}))
+		change := rows.button(widget.NewButtonWithIcon("", theme.DocumentCreateIcon(), func() { l.edit(i, l.draw) }))
+		rows.add(container.NewBorder(nil, nil, nil, container.NewHBox(container.NewCenter(change), container.NewCenter(fade.View)), tightLines(name, about)), fade)
 	}
 	l.box.Objects = nil
 	if len(l.names()) > 0 {
@@ -240,8 +284,12 @@ func repoChoice(ui *shell.UI, repo string) (*shell.GoldSelect, func() string) {
 		clones = backend.LocalClones(cfg)
 		return nil
 	}, func() {
+		var dirs []string
 		for _, c := range clones {
-			if name := filepath.Base(c.Dir); !slices.Contains(options, name) {
+			dirs = append(dirs, c.Dir)
+		}
+		for _, dir := range append(dirs, backend.ChatFolders(cfg)...) {
+			if name := backend.ProjectName(filepath.Clean(dir)); !slices.Contains(options, name) {
 				options = append(options, name)
 			}
 		}
@@ -299,6 +347,20 @@ func editPrompt(ui *shell.UI, t backend.PromptTemplate, save func(backend.Prompt
 	}, shell.Labeled("Name", name), shell.Labeled("Prompt", text), shell.Labeled("Show in", repo))
 }
 
+// EditSavedPath opens the form for a new file button from a chat, on path when
+// it is not "".
+func EditSavedPath(ui *shell.UI, path string) {
+	newSavedPath(ui, path, saver(ui, func() {}), func() { RedrawChatLists(ui) })
+}
+
+func newSavedPath(ui *shell.UI, path string, save func(func(*backend.Config)) bool, done func()) {
+	editSavedPath(ui, backend.SavedPath{Path: path}, func(f backend.SavedPath) bool {
+		ok := save(func(c *backend.Config) { c.SavedPaths = append(slices.Clone(c.SavedPaths), f) })
+		done()
+		return ok
+	})
+}
+
 func editSavedPath(ui *shell.UI, f backend.SavedPath, save func(backend.SavedPath) bool) {
 	name := widget.NewEntry()
 	name.SetText(f.Name)
@@ -307,22 +369,7 @@ func editSavedPath(ui *shell.UI, f backend.SavedPath, save func(backend.SavedPat
 	path.SetText(f.Path)
 	path.SetPlaceHolder(`D:\notes\rules.md, or a folder`)
 	repo, picked := repoChoice(ui, f.Repo)
-	choose := func(label string, file bool) *widget.Button {
-		var b *widget.Button
-		b = settingsButton(label, func() {
-			b.Disable()
-			PickSavedPath(ui, file, func(chosen string, err error) {
-				b.Enable()
-				if err != nil {
-					ui.Errf(err)
-				} else if chosen != "" {
-					path.SetText(chosen)
-				}
-			})
-		})
-		return b
-	}
-	buttons := container.NewHBox(choose("Choose file", true), choose("Choose folder", false))
+	buttons := container.NewHBox(chooseButton(ui, "Choose file", true, path.SetText), chooseButton(ui, "Choose folder", false, path.SetText))
 	editForm(ui, "File button", func() string {
 		// Copy as path, in Explorer, puts quotes round it.
 		next := backend.SavedPath{Name: strings.TrimSpace(name.Text), Path: strings.Trim(strings.TrimSpace(path.Text), `"`), Repo: picked()}
@@ -341,6 +388,43 @@ func editSavedPath(ui *shell.UI, f backend.SavedPath, save func(backend.SavedPat
 		}
 		return ""
 	}, shell.Labeled("Path", container.NewVBox(path, buttons)), shell.Labeled("Name", name), shell.Labeled("Show in", repo))
+}
+
+func editChatFolder(ui *shell.UI, dir string, save func(dir string) bool) {
+	path := widget.NewEntry()
+	path.SetText(dir)
+	path.SetPlaceHolder(`D:\notes`)
+	editForm(ui, "Chat folder", func() string {
+		// Copy as path, in Explorer, puts quotes round it.
+		next := strings.Trim(strings.TrimSpace(path.Text), `"`)
+		if !filepath.IsAbs(next) {
+			return "Give the folder's whole path, from the drive on."
+		}
+		if info, err := os.Stat(next); err != nil || !info.IsDir() {
+			return "There is no such folder: " + next
+		}
+		if !save(filepath.Clean(next)) {
+			return notSaved
+		}
+		return ""
+	}, shell.Labeled("Folder", container.NewVBox(path, container.NewHBox(chooseButton(ui, "Choose folder", false, path.SetText)))))
+}
+
+// chooseButton opens the system's picker and gives chosen what was picked.
+func chooseButton(ui *shell.UI, label string, file bool, chosen func(path string)) *widget.Button {
+	var b *widget.Button
+	b = settingsButton(label, func() {
+		b.Disable()
+		PickSavedPath(ui, file, func(path string, err error) {
+			b.Enable()
+			if err != nil {
+				ui.Errf(err)
+			} else if path != "" {
+				chosen(path)
+			}
+		})
+	})
+	return b
 }
 
 func editAgent(ui *shell.UI, a backend.AgentCommand, save func(backend.AgentCommand) bool) {

@@ -35,6 +35,10 @@ func (s *GoldSelect) MouseIn(e *desktop.MouseEvent) {
 		s.Select.MouseIn(e)
 		return
 	}
+	if s.over != nil {
+		s.over(!s.Disabled())
+		return
+	}
 	if !s.Disabled() && s.fieldHover != nil {
 		s.fieldHover.MoveTo(fyne.Position{}, s.Size(), true)
 	}
@@ -49,6 +53,10 @@ func (s *GoldSelect) MouseOut() {
 		s.Select.MouseOut()
 		return
 	}
+	if s.over != nil {
+		s.over(false)
+		return
+	}
 	if s.fieldHover != nil {
 		s.fieldHover.MoveTo(fyne.Position{}, fyne.Size{}, false)
 	}
@@ -57,6 +65,9 @@ func (s *GoldSelect) FocusGained() { s.fieldFocused = true; s.Select.FocusGained
 func (s *GoldSelect) FocusLost()   { s.fieldFocused = false; s.Select.FocusLost() }
 
 func (s *GoldSelect) CreateRenderer() fyne.WidgetRenderer {
+	if s.Capsule {
+		return newCapsuleSelect(s)
+	}
 	if s.PlainField {
 		// Fyne's own field, with its arrow swapped for the turning triangle.
 		base := s.Select.CreateRenderer()

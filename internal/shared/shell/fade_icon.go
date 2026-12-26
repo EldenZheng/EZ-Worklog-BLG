@@ -2,7 +2,6 @@ package shell
 
 import (
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -13,7 +12,7 @@ import (
 )
 
 // FadeIconButton is a quiet icon button whose hover wash fades in and out
-// over iconHoverFade instead of snapping on, for an icon on a card such as a saved
+// for an icon on a card such as a saved
 // entry's Delete. It keeps the card it sits on lit while the pointer is on it
 // (SetHoverParent), as a HoverButton does.
 type FadeIconButton struct {
@@ -25,12 +24,13 @@ type FadeIconButton struct {
 	parent   func(on bool)
 	// hoverFill is the fill under the pointer; nil is a quiet button's gold.
 	hoverFill func() color.Color
+	// over, when set, lights it in place of its wash (HoverTrack.Icon).
+	over func(on bool)
 }
 
 // NewFadeIconButton is an icon button running tapped on a click.
 func NewFadeIconButton(icon fyne.Resource, tapped func()) *FadeIconButton {
 	b := &FadeIconButton{OnTapped: tapped}
-	b.glow.Duration = iconHoverFade
 	b.icon = canvas.NewImageFromResource(icon)
 	b.icon.FillMode = canvas.ImageFillContain
 	b.wash = canvas.NewRectangle(color.Transparent)
@@ -43,10 +43,6 @@ func NewFadeIconButton(icon fyne.Resource, tapped func()) *FadeIconButton {
 func (b *FadeIconButton) Disabled() bool { return false }
 
 func (b *FadeIconButton) SetHoverParent(f func(on bool)) { b.parent = f }
-
-// iconHoverFade is how long the Delete's gold takes to come and go: gentle,
-// yet quick enough to follow the pointer.
-const iconHoverFade = 300 * time.Millisecond
 
 // paint washes the button level of the way to a quiet button's hover: the
 // theme's gold button colour with the hover tint over it, as Fyne draws it.
@@ -74,19 +70,27 @@ func QuietHoverColor() color.Color {
 }
 
 func (b *FadeIconButton) MouseIn(*desktop.MouseEvent) {
-	b.glow.To(1, b.paint)
 	if b.parent != nil {
 		b.parent(true)
 	}
+	if b.over != nil {
+		b.over(true)
+		return
+	}
+	b.glow.To(1, b.paint)
 }
 
 func (b *FadeIconButton) MouseMoved(*desktop.MouseEvent) {}
 
 func (b *FadeIconButton) MouseOut() {
-	b.glow.To(0, b.paint)
 	if b.parent != nil {
 		b.parent(false)
 	}
+	if b.over != nil {
+		b.over(false)
+		return
+	}
+	b.glow.To(0, b.paint)
 }
 
 func (b *FadeIconButton) Tapped(*fyne.PointEvent) {
@@ -126,12 +130,11 @@ func (r *fadeIconRenderer) Objects() []fyne.CanvasObject {
 func (r *fadeIconRenderer) Destroy() {}
 
 // FadeHover gives a quiet text button the Delete icon's hover: the same gold
-// wash, fading in and out over iconHoverFade instead of snapping on. The
-// button draws no hover of its own; the wash behind it does.
+// wash, fading in and out behind the button.
 func FadeHover(b *HoverButton) fyne.CanvasObject {
 	wash := canvas.NewRectangle(color.Transparent)
 	wash.CornerRadius = theme.Size(theme.SizeNameButtonRadius)
-	glow := &Glow{Duration: iconHoverFade}
+	glow := &Glow{}
 	paint := func(level float32) {
 		c := color.NRGBAModel.Convert(QuietHoverColor()).(color.NRGBA)
 		c.A = uint8(float32(c.A)*max(0, min(1, level)) + 0.5)

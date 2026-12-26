@@ -182,7 +182,10 @@ func TestOrgColorPickerAdvancedResizesSmoothlyAndShrinksBack(t *testing.T) {
 	// The heading's triangle turns alongside; the fold is the other one.
 	var folds []*fyne.Animation
 	for _, anim := range driver.anims {
-		if anim.Duration == widgets.HoverDuration {
+		if anim.Duration != widgets.MotionTime {
+			t.Fatalf("Advanced animation takes %v, want 600 ms", anim.Duration)
+		}
+		if anim.Curve(.25) == shell.EaseInOutCubic(.25) {
 			folds = append(folds, anim)
 		}
 	}

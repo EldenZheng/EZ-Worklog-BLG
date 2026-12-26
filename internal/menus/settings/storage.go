@@ -42,7 +42,9 @@ func storagePanel(ui *shell.UI, scroll *container.Scroll) (fyne.CanvasObject, fu
 	freeText := label("")
 	breakdown := label("")
 	categoryList := container.NewVBox()
-	var panel *fyne.Container
+	h := newHovers()
+	var panel, layered *fyne.Container
+	var categories *storageRows
 	breakdownOpen := false
 	bar := ui.ProgressBarParts("settings/storage", "storage", []shell.MeterPart{{Key: "app", Fill: widgets.LogoGold}}, 6)
 	barCaption := label("App / available space")
@@ -103,9 +105,13 @@ func storagePanel(ui *shell.UI, scroll *container.Scroll) (fyne.CanvasObject, fu
 					ui.ProgressBarParts("settings/storage", "storage", []shell.MeterPart{{Key: "app", Fill: widgets.LogoGold, Weight: float32(fraction)}}, 6)
 					barCaption.SetText(fmt.Sprintf("App / available space · %.3f%%", fraction*100))
 				}
-				content := storageBreakdown(ui, cfg, usage, breakdownOpen, clearCategory,
+				if categories != nil {
+					categories.drop()
+				}
+				categories = newStorageRows(h)
+				content := storageBreakdown(ui, categories, cfg, usage, breakdownOpen, clearCategory,
 					func(open bool) { breakdownOpen = open },
-					func(final bool) { shell.Reflow(final, scroll, panel, categoryList) })
+					func(final bool) { shell.Reflow(final, scroll, layered, panel, categoryList) })
 				categoryList.Objects = []fyne.CanvasObject{content}
 				categoryList.Refresh()
 			}
@@ -302,26 +308,27 @@ func storagePanel(ui *shell.UI, scroll *container.Scroll) (fyne.CanvasObject, fu
 		menu.ShowAtPosition(at.Add(fyne.NewPos(more.Size().Width-menu.Size().Width, more.Size().Height)))
 		shell.AnimateOpening(ui.Win.Canvas())
 	})
-	backupActions := container.NewBorder(nil, nil, nil, shell.QuietButton(more), fetch)
-	goldRefresh := container.NewThemeOverride(shell.QuietButton(refresh), widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: widgets.LogoGold})
+	backupActions := container.NewBorder(nil, nil, nil, h.lit.Button(more, nil), fetch)
+	goldRefresh := h.lit.Button(refresh, widgets.LogoGold)
 	// Storage, Data + Backups and History Backup share one heading: gold,
 	// folding, lit under the pointer, folded at first. Each total is in gold.
 	var storage, history *fyne.Container
 	var storageTop, historyTop fyne.CanvasObject
 	totals := tightLines(goldText(usageText), freeText)
-	storage = storageFold("Storage", container.NewVBox(container.NewBorder(nil, nil, nil, goldRefresh, totals), bar, barCaption, breakdown), false, nil,
-		func(final bool) { shell.Reflow(final, scroll, panel, storageTop, storage) })
+	storage = storageFold(newStorageRows(h), "Storage", container.NewVBox(container.NewBorder(nil, nil, nil, goldRefresh, totals), bar, barCaption, breakdown), false, nil,
+		func(final bool) { shell.Reflow(final, scroll, layered, panel, storageTop, storage) })
 	storageTop = sidebarSectionTop(storage)
 	// Like Data + Backups, History Backup starts folded.
-	history = storageFold("History Backup", container.NewVBox(note, tightLines(goldText(historyTotal), historyText), location, backupActions), false, nil,
-		func(final bool) { shell.Reflow(final, scroll, panel, historyTop, history) })
+	history = storageFold(newStorageRows(h), "History Backup", container.NewVBox(note, tightLines(goldText(historyTotal), historyText), location, backupActions), false, nil,
+		func(final bool) { shell.Reflow(final, scroll, layered, panel, historyTop, history) })
 	historyTop = sidebarSectionTop(history)
 	var temp *fyne.Container
 	var tempTop fyne.CanvasObject
-	temp = tempFold(ui, func(final bool) { shell.Reflow(final, scroll, panel, tempTop, temp) })
+	temp = tempFold(ui, newStorageRows(h), func(final bool) { shell.Reflow(final, scroll, layered, panel, tempTop, temp) })
 	tempTop = sidebarSectionTop(temp)
 	// The status stays outside the fold: it also reports Data + Backups clears.
 	panel = container.NewVBox(tempTop, storageTop, sidebarSectionTop(categoryList), historyTop, status)
+	layered = h.layer(panel)
 	measure()
-	return panel, measure
+	return layered, measure
 }

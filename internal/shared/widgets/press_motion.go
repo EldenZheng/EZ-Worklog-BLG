@@ -7,7 +7,7 @@ import (
 )
 
 // ButtonPressDuration is the complete compression-and-return time.
-const ButtonPressDuration = 600 * time.Millisecond
+const ButtonPressDuration = MotionTime
 
 // ButtonPressCompression is the share of a press spent shrinking; the rest is
 // the return.

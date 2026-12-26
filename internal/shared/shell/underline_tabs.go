@@ -3,7 +3,6 @@ package shell
 import (
 	"image/color"
 	"slices"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -58,7 +57,6 @@ const (
 	tabSidePadding  = float32(14)
 	tabEndPadding   = float32(10)
 	tabLineHeight   = float32(3)
-	tabSlideTime    = 300 * time.Millisecond
 	tabDimmedShare  = 0.45 // how far an unpicked label fades toward the background
 	tabHoveredShare = 0.18
 )
@@ -185,7 +183,7 @@ func (t *UnderlineTabs) slideLine() {
 	// Steady, because picking a tab usually redraws the page under it: the line
 	// sets off once that frame is drawn rather than jumping most of the way.
 	var slide *widgets.Steady
-	slide = widgets.NewSteady(tabSlideTime, func(share float32) {
+	slide = widgets.NewSteady(widgets.MotionTime, func(share float32) {
 		if t.slide != slide {
 			return
 		}

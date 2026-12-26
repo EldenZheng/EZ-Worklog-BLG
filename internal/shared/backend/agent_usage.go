@@ -28,11 +28,13 @@ type AgentPlan struct {
 	Plan   string
 	Limits []AgentLimit
 	// Model is the one a new chat gets, and Window how many tokens it holds.
-	// Claude only: Codex writes its window in each conversation.
+	// Codex writes its window in each conversation.
 	Model  string
 	Window int
 	// Models are those a chat can be switched to, as the agent lists them.
 	Models []AgentModel
+	// Effort is how hard a new chat thinks, as the user's settings have it.
+	Effort string
 }
 
 // AgentModel is a model an agent offers.
@@ -43,6 +45,10 @@ type AgentModel struct {
 	Model string
 	// Default is the agent's own choice.
 	Default bool
+	// Old is one the agent still runs but keeps out of its own list.
+	Old bool
+	// Efforts are the levels of thinking it can be set to, least first.
+	Efforts []string
 }
 
 // FetchAgentPlan asks an agent for its limits. It sends no message, so it uses
@@ -62,8 +68,53 @@ func fetchAgentPlan(agent string) (AgentPlan, error) {
 	return AgentPlan{}, fmt.Errorf("%s does not say its limits", agent)
 }
 
-// claudePlan starts Claude Code for the second it takes to answer.
-func claudePlan() (AgentPlan, error) {
+// ErrNotRunning is what FetchAgentLimits says when it would have to start the
+// agent's program, and may not.
+var ErrNotRunning = errors.New("no chat has the agent running")
+
+// FetchAgentLimits asks an agent for its plan and limits alone, to keep them up
+// to date: the process of a chat when one is running, which costs next to
+// nothing, else one started for it if start allows that. A variable so tests
+// can stand in for it.
+var FetchAgentLimits = fetchAgentLimits
+
+func fetchAgentLimits(agent string, start bool) (AgentPlan, error) {
+	switch agent {
+	case AgentClaude:
+		if plan, err := claudeChatLimits(); err == nil {
+			return plan, nil
+		}
+		if !start {
+			return AgentPlan{}, ErrNotRunning
+		}
+		return askClaude("start", claudeUsage)
+	case AgentCodex:
+		var plan AgentPlan
+		err := withCodex(start, func(s *codexServer) (err error) {
+			plan, err = s.limits()
+			return err
+		})
+		return plan, err
+	}
+	return AgentPlan{}, fmt.Errorf("%s does not say its limits", agent)
+}
+
+// claudeUsage is the ID of the question for the limits.
+const claudeUsage = "usage"
+
+// claudeAsks are the app's questions about the account, by their IDs. Detached,
+// the one for the limits holds up nothing sent to the chat after it.
+var claudeAsks = map[string]map[string]any{
+	"start":     {"subtype": "initialize"},
+	claudeUsage: {"subtype": "get_usage", "skip_behaviors": true, "detached": true},
+	"context":   {"subtype": "get_context_usage", "detail": "summary"},
+	"settings":  {"subtype": "get_settings"},
+}
+
+func claudePlan() (AgentPlan, error) { return askClaude("start", claudeUsage, "context", "settings") }
+
+// askClaude starts Claude Code for the second it takes to answer the asks.
+func askClaude(asks ...string) (AgentPlan, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return AgentPlan{}, err
@@ -84,21 +135,14 @@ func claudePlan() (AgentPlan, error) {
 		return AgentPlan{}, err
 	}
 	defer p.close()
-	for _, ask := range []struct {
-		id      string
-		request map[string]any
-	}{
-		{"start", map[string]any{"subtype": "initialize"}},
-		{"usage", map[string]any{"subtype": "get_usage", "skip_behaviors": true}},
-		{"context", map[string]any{"subtype": "get_context_usage", "detail": "summary"}},
-	} {
-		if err := p.send(map[string]any{"type": "control_request", "request_id": ask.id, "request": ask.request}); err != nil {
+	for _, id := range asks {
+		if err := p.send(map[string]any{"type": "control_request", "request_id": id, "request": claudeAsks[id]}); err != nil {
 			return AgentPlan{}, err
 		}
 	}
 	var plan AgentPlan
 	limit := time.After(planTime)
-	for left := 3; left > 0; left-- {
+	for range asks {
 		select {
 		case line := <-answers:
 			if _, err := plan.readClaude(line); err != nil {
@@ -139,9 +183,11 @@ func (p *AgentPlan) readClaude(line []byte) (string, error) {
 				Models []struct {
 					Value       string
 					DisplayName string
-					Resolved    string `json:"resolvedModel"`
-					Overflow    bool   // an older one, kept out of Claude Code's own list
+					Resolved    string   `json:"resolvedModel"`
+					Overflow    bool     // an older one, kept out of Claude Code's own list
+					Efforts     []string `json:"supportedEffortLevels"`
 				}
+				Applied struct{ Effort string } // what the settings come to
 			}
 		}
 	}
@@ -152,10 +198,10 @@ func (p *AgentPlan) readClaude(line []byte) (string, error) {
 	switch id {
 	case "start":
 		for _, m := range answer.Models {
-			if m.Value == "" || m.Overflow {
+			if m.Value == "" {
 				continue
 			}
-			model := AgentModel{ID: m.Value, Name: OrDefault(m.DisplayName, m.Value), Model: m.Resolved, Default: m.Value == claudeDefaultModel}
+			model := AgentModel{ID: m.Value, Name: OrDefault(m.DisplayName, m.Value), Model: m.Resolved, Default: m.Value == claudeDefaultModel, Old: m.Overflow, Efforts: m.Efforts}
 			if model.Default && m.Resolved != "" {
 				model.Name = "Default (" + ModelName(m.Resolved) + ")"
 			}
@@ -163,7 +209,9 @@ func (p *AgentPlan) readClaude(line []byte) (string, error) {
 		}
 	case "context":
 		p.Model, p.Window = answer.Model, answer.Window
-	case "usage":
+	case "settings":
+		p.Effort = answer.Applied.Effort
+	case claudeUsage:
 		if rec.Response.Subtype == "error" {
 			return id, errors.New(OrDefault(rec.Response.Error, "Claude did not say its limits"))
 		}
@@ -181,36 +229,65 @@ func (p *AgentPlan) readClaude(line []byte) (string, error) {
 	return id, nil
 }
 
-// codexPlan asks the Codex process the chats share, or one of its own when no
-// chat has started it.
-func codexPlan() (AgentPlan, error) {
+// withCodex gives use the Codex process the chats share or, when no chat has
+// started it and start allows it, one of its own.
+func withCodex(start bool, use func(*codexServer) error) error {
 	codexShared.Lock()
 	s := codexShared.server
 	codexShared.Unlock()
 	if s == nil || s.over() {
+		if !start {
+			return ErrNotRunning
+		}
 		own, err := newCodexServer()
 		if err != nil {
-			return AgentPlan{}, err
+			return err
 		}
 		defer own.p.close()
 		s = own
 	}
+	return use(s)
+}
+
+func codexPlan() (AgentPlan, error) {
+	var plan AgentPlan
+	err := withCodex(true, func(s *codexServer) (err error) {
+		if plan, err = s.limits(); err != nil {
+			return err
+		}
+		var models codexModels
+		if s.call("model/list", map[string]any{}, &models) == nil { // an older Codex has no list
+			plan.Models = models.list()
+		}
+		// isDefault in model/list is the recommendation. The user's own
+		// settings can name a different model and reasoning effort.
+		var settings struct {
+			Config struct {
+				Model  string
+				Effort string `json:"model_reasoning_effort"`
+			}
+		}
+		if s.call("config/read", map[string]any{"includeLayers": false, "excludeOrigins": true}, &settings) == nil {
+			plan.Model, plan.Effort = settings.Config.Model, settings.Config.Effort
+		}
+		return nil
+	})
+	return plan, err
+}
+
+func (s *codexServer) limits() (AgentPlan, error) {
 	var out codexLimits
 	if err := s.call("account/rateLimits/read", map[string]any{}, &out); err != nil {
 		return AgentPlan{}, err
 	}
-	plan := out.plan()
-	var models codexModels
-	if err := s.call("model/list", map[string]any{}, &models); err == nil { // an older Codex has no list
-		plan.Models = models.list()
-	}
-	return plan, nil
+	return out.plan(), nil
 }
 
 type codexModels struct {
 	Data []struct {
 		ID, Model, DisplayName string
 		IsDefault, Hidden      bool
+		Efforts                []struct{ ReasoningEffort string } `json:"supportedReasoningEfforts"`
 	}
 }
 
@@ -218,7 +295,13 @@ func (l codexModels) list() []AgentModel {
 	var out []AgentModel
 	for _, m := range l.Data {
 		if id := OrDefault(m.Model, m.ID); id != "" && !m.Hidden {
-			out = append(out, AgentModel{ID: id, Name: OrDefault(m.DisplayName, id), Model: id, Default: m.IsDefault})
+			model := AgentModel{ID: id, Name: OrDefault(m.DisplayName, id), Model: id, Default: m.IsDefault}
+			for _, e := range m.Efforts {
+				if e.ReasoningEffort != "" {
+					model.Efforts = append(model.Efforts, e.ReasoningEffort)
+				}
+			}
+			out = append(out, model)
 		}
 	}
 	return out
@@ -245,11 +328,7 @@ func (l codexLimits) plan() AgentPlan {
 		if w == nil {
 			continue
 		}
-		limit := AgentLimit{Name: windowName(w.WindowDurationMins), Used: w.UsedPercent}
-		if w.ResetsAt > 0 {
-			limit.Resets = time.Unix(w.ResetsAt, 0)
-		}
-		plan.Limits = append(plan.Limits, limit)
+		plan.Limits = append(plan.Limits, AgentLimit{Name: windowName(w.WindowDurationMins), Used: w.UsedPercent, Resets: unixTime(w.ResetsAt)})
 	}
 	return plan
 }
@@ -289,6 +368,9 @@ func planName(plan string) string {
 // ChatUsage is what a conversation's file says of the work in it.
 type ChatUsage struct {
 	Model string
+	// Effort is how hard it was last set to think; "" when the file does not
+	// say, as those of older versions of Claude Code do not.
+	Effort string
 	// Context is how many tokens the agent read for its last answer, and
 	// Window how many it can hold; 0 when the file does not say.
 	Context, Window int
@@ -412,6 +494,7 @@ func (c *chatScan) claude(line []byte) {
 		return
 	}
 	var answer struct {
+		Effort  string
 		Message struct {
 			Model string
 			Usage struct {
@@ -433,7 +516,7 @@ func (c *chatScan) claude(line []byte) {
 		return
 	}
 	m := answer.Message
-	c.u.Model = OrDefault(m.Model, c.u.Model)
+	c.u.Model, c.u.Effort = OrDefault(m.Model, c.u.Model), OrDefault(answer.Effort, c.u.Effort)
 	if size := m.Usage.In + m.Usage.Written + m.Usage.Read + m.Usage.Out; size > 0 {
 		c.u.Context = size
 	}
@@ -458,11 +541,11 @@ func (c *chatScan) codex(line []byte) {
 		return
 	}
 	var rec struct {
-		Timestamp string
-		Payload   struct {
-			Type, Model string
-			Item        codexItem
-			Info        struct {
+		Timestamp, Type string
+		Payload         struct {
+			Type, Model, Effort string
+			Item                codexItem
+			Info                struct {
 				Last struct {
 					Total int `json:"total_tokens"`
 				} `json:"last_token_usage"`
@@ -476,8 +559,13 @@ func (c *chatScan) codex(line []byte) {
 	c.at(rec.Timestamp)
 	p := rec.Payload
 	switch {
-	case turn:
-		c.u.Model = OrDefault(p.Model, c.u.Model)
+	case rec.Type == "turn_context":
+		// An effort missing on a new model must not come from an older one.
+		if p.Model != "" {
+			c.u.Model, c.u.Effort = p.Model, p.Effort
+		} else if p.Effort != "" {
+			c.u.Effort = p.Effort
+		}
 	case p.Type == "token_count":
 		if p.Info.Last.Total > 0 {
 			c.u.Context = p.Info.Last.Total

@@ -2,7 +2,6 @@ package kanban
 
 import (
 	"slices"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -177,7 +176,7 @@ func MoveColumns(k *shell.KanbanUI, order []string) bool {
 // boardColumns is each drawn status column of a board, by status.
 var boardColumns = map[*shell.KanbanUI]map[string]fyne.CanvasObject{}
 
-const columnSlideTime = 320 * time.Millisecond
+const columnSlideTime = shell.MorphTime
 
 // slideColumns moves each column from where it stood (from) to where the new
 // order put it, so a swap is seen rather than jumped.

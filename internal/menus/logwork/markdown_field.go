@@ -187,7 +187,7 @@ func markdownField(entry *RemarkEntry, previewSource func(string) string) fyne.C
 			raw = previewSource(raw)
 		}
 		if entry.ui != nil {
-			preview.Segments = shell.RemarkPreview(raw, entry.ui.Store)
+			preview.Segments = entry.ui.PreviewRemarks(raw)
 		} else {
 			preview.Segments = shell.RemarkSegments(raw)
 		}

@@ -47,7 +47,7 @@ func ScheduledItems(k *shell.KanbanUI) []backend.SprintCandidate {
 					sprint = s
 				}
 			}
-			out = append(out, backend.SprintCandidate{key, it, sprint})
+			out = append(out, backend.SprintCandidate{Key: key, Item: it, Sprint: sprint})
 		}
 	}
 	return out
@@ -745,9 +745,7 @@ type plannerTrayLayout struct {
 
 func (l *plannerTrayLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	l.FloatingHeaderLayout.Layout(objects, size)
-	if bar, ok := any(l.scroll).(interface{ WorklogSetVerticalBarInset(float32) }); ok {
-		bar.WorklogSetVerticalBarInset(objects[1].Size().Height - objects[0].Position().Y)
-	}
+	shell.InsetScrollBar(l.scroll, objects[1].Size().Height-objects[0].Position().Y, 0)
 }
 
 type plannerTrayScrollTheme struct{ fyne.Theme }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -89,7 +88,7 @@ func (b *sprintRefreshButton) turn() {
 	}
 	var spin *fyne.Animation
 	from := b.phase
-	spin = fyne.NewAnimation(600*time.Millisecond, func(p float32) {
+	spin = fyne.NewAnimation(shell.MorphTime, func(p float32) {
 		if b.spin != spin {
 			return
 		}
@@ -115,8 +114,8 @@ func (b *sprintRefreshButton) FinishRefresh() {
 		left++
 	}
 	var settle *fyne.Animation
-	// The quadratic ease starts at the loop's speed and reaches zero at rest.
-	settle = fyne.NewAnimation(time.Duration(float32(1200*time.Millisecond)*left), func(p float32) {
+	// The quadratic ease carries the last angle to rest.
+	settle = fyne.NewAnimation(shell.MorphTime, func(p float32) {
 		if b.spin != settle {
 			return
 		}

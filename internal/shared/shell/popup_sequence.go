@@ -175,7 +175,9 @@ func (p *PopupSequence) present(view fyne.CanvasObject, spinner *sequenceSpinner
 		}
 		p.view.Swap(view, 1, nil)
 		p.easeTo(view.MinSize())
-		trackPopupPresses(p.popup)
+		if motion := motions[p.popup]; motion != nil {
+			motion.trackPresses(view)
+		}
 	})
 }
 
@@ -220,10 +222,6 @@ func (p *PopupSequence) stopSpinner() {
 		return
 	}
 	p.spinner.indicator.Bar.Stop()
-	if a := p.spinner.indicator.animRunning; a != nil {
-		a.Stop()
-		p.spinner.indicator.animRunning = nil
-	}
 	p.spinner = nil
 }
 

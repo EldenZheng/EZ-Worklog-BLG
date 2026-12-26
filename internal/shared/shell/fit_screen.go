@@ -25,10 +25,27 @@ import (
 // popup_motion.go): under any popup still open, over the page.
 func FitScreen(w fyne.Window, content fyne.CanvasObject) {
 	w.SetPadded(false)
-	layer := container.NewWithoutLayout()
-	closingLayers[w.Canvas()] = layer
+	layer := container.New(motionLayerLayout{})
 	page := container.NewScroll(container.NewPadded(content))
 	w.SetContent(container.New(&widthReflow{page: page}, page, layer))
+}
+
+// The overlay is part of the window's content and has no minimum size of its
+// own. Its effects are positioned by their animations.
+type motionLayerLayout struct{}
+
+func (motionLayerLayout) Layout([]fyne.CanvasObject, fyne.Size) {}
+func (motionLayerLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
+
+func motionLayer(c fyne.Canvas) *fyne.Container {
+	if root, ok := c.Content().(*fyne.Container); ok && len(root.Objects) == 2 {
+		if layer, ok := root.Objects[1].(*fyne.Container); ok {
+			if _, ok := layer.Layout.(motionLayerLayout); ok {
+				return layer
+			}
+		}
+	}
+	return nil
 }
 
 // reflowSettle is how long the width must hold before the page is measured
@@ -66,7 +83,12 @@ func (l *widthReflow) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	if l.timer != nil {
 		l.timer.Stop()
 	}
-	l.timer = time.AfterFunc(reflowSettle, func() { fyne.Do(l.page.Refresh) })
+	app := fyne.CurrentApp()
+	l.timer = time.AfterFunc(reflowSettle, func() {
+		if fyne.CurrentApp() == app { // not one quit since, as each test's is
+			fyne.Do(l.page.Refresh)
+		}
+	})
 }
 
 // FitPopup is the same for a popup's content: a popup bigger than the window

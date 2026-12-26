@@ -104,6 +104,7 @@ func (t *Tappable) Tapped(e *fyne.PointEvent) {
 // ---- app state ----
 
 type UI struct {
+	activity activity
 	// arrivals is each view's latest arrival (see Arrival).
 	arrivals  map[string]*arrivalState
 	LogSearch string
@@ -276,7 +277,9 @@ type UI struct {
 	WeekStripProgress                                           *loadingIndicator
 	fetchJobs                                                   map[*fetchJob]bool
 	ProfileBox                                                  *fyne.Container
-	ProfileLoaded, ProfileLoading                               bool
+	ProfileLoaded, ProfileLoading, ProfileStale                 bool
+	// Account is the GitHub account in use, and those there are to switch to.
+	Account AccountState
 	// Update is the Settings sidebar's update panel and what it last learned.
 	Update UpdateState
 }
@@ -529,6 +532,7 @@ func (ui *UI) LoadPending(force bool) {
 
 	var res backend.PendingResult
 	var ferr error
+	reads := ui.Account.reads
 	ui.Async(func() error {
 		res, ferr = ui.Store.FetchPending(ui.Cfg, composer.Phase(pendingWeight))
 		if ferr == nil {
@@ -549,7 +553,7 @@ func (ui *UI) LoadPending(force bool) {
 			return
 		}
 		ui.PendingLoaded = true
-		ui.PendingAt = time.Now()
+		ui.PendingAt = ui.readAt(reads)
 		ui.Pending = res
 		// The complete pending list is usable before draft merge checks
 		// and missing issue titles finish.
@@ -609,6 +613,7 @@ func (ui *UI) LoadWeekCommits(force bool) {
 		commits []backend.Commit
 		errs    []string
 		ferr    error
+		reads   = ui.Account.reads
 	)
 	ui.Async(func() error {
 		commits, errs, ferr = ui.Store.FetchWeekCommits(ui.Cfg, from, to, composer.Phase(commitsWeight))
@@ -624,7 +629,7 @@ func (ui *UI) LoadWeekCommits(force bool) {
 		}
 		ui.WeekCommits[weekStart] = commits
 		ui.WeekCommitErrs[weekStart] = errs
-		ui.WeekCommitAt[weekStart] = time.Now()
+		ui.WeekCommitAt[weekStart] = ui.readAt(reads)
 		// Seed issue titles for the commits' parent issues so bubbles show a
 		// title rather than a bare owner/repo#123. Reuses loadPending's cache
 		// and rides on the same progress job so the strip carries through.
@@ -925,6 +930,7 @@ func (ui *UI) LoadProject(key, fromDate, toDate string, force bool) {
 	progress, finish := ui.BeginFetch(key, "Loading project boards")
 	var items []backend.WorklogItem
 	var err error
+	reads := ui.Account.reads
 	// The error is kept on the month, not shown: Status and Report say it
 	// where the month would be.
 	ui.Async(func() error {
@@ -939,6 +945,9 @@ func (ui *UI) LoadProject(key, fromDate, toDate string, force bool) {
 		return nil
 	}, func() {
 		defer finish()
+		if reads != ui.Account.reads {
+			return // read as another account, and the month is read again
+		}
 		ui.ProjLoading[key] = false
 		ui.ProjErr[key] = err
 		if err == nil {
@@ -1232,6 +1241,9 @@ func (ui *UI) RefreshRate(force bool) {
 		if r <= 0 {
 			return // keep yesterday's rate rather than zeroing the conversion
 		}
+		if base != backend.CurrencyCode(ui.Cfg.Currency) || disp != strings.TrimSpace(ui.Cfg.DisplayCurrency) {
+			return // Settings changed the currencies meanwhile, and fetches theirs
+		}
 		ui.Cfg.FxRate = r
 		ui.Cfg.FxUpdated = Today()
 		_ = ui.Store.SaveConfig(ui.Cfg)
@@ -1273,6 +1285,15 @@ func AfterTyping(f func()) {
 
 // run a slow func off the UI thread, then apply result on the UI thread
 func (ui *UI) Async(work func() error, done func()) {
+	ui.async(work, done, ui.BeginWork())
+}
+
+// Poll refreshes idle status in the background without lighting the taskbar.
+func (ui *UI) Poll(work func() error, done func()) {
+	ui.async(work, done, nil)
+}
+
+func (ui *UI) async(work func() error, done, finish func()) {
 	run := func(f func()) { go f() }
 	apply := fyne.Do
 	if RunAsyncInline {
@@ -1281,6 +1302,9 @@ func (ui *UI) Async(work func() error, done func()) {
 	}
 	run(func() {
 		defer ui.recoverToDialog("background task")
+		if finish != nil {
+			defer apply(finish)
+		}
 		err := work()
 		apply(func() {
 			defer ui.recoverToDialog("UI update")
@@ -1329,7 +1353,7 @@ func (ui *UI) spinner(label string, onCancel func()) (func(backend.FetchProgress
 	// something is running, not a canvas to be filled. A caption too long for
 	// it wraps onto a second line rather than widening the popup.
 	ind.Caption.Wrapping = fyne.TextWrapWord
-	body := ind.View
+	var body fyne.CanvasObject = ind.View
 	if onCancel != nil {
 		body = container.NewVBox(ind.View, DialogButtons(widget.NewButton("Cancel", onCancel)))
 	}
@@ -1394,7 +1418,14 @@ func (ui *UI) recoverToDialog(where string) {
 		return
 	}
 	msg := fmt.Sprintf("panic in %s: %v\n%s", where, r, debug.Stack())
-	_ = os.WriteFile(filepath.Join(DataDir(), "crash.log"),
+	dir := ""
+	if ui.Store != nil {
+		dir = ui.Store.Dir
+	}
+	if dir == "" {
+		dir = DataDir()
+	}
+	_ = os.WriteFile(filepath.Join(dir, "crash.log"),
 		[]byte(time.Now().Format(time.RFC3339)+"\n"+msg+"\n"), 0o644)
 	fyne.Do(func() { ui.Errf(fmt.Errorf("Something went wrong (%s). Details saved to crash.log.", where)) })
 }

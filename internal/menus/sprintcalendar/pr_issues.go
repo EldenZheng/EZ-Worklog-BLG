@@ -26,7 +26,11 @@ func issueLink(k *shell.KanbanUI, it backend.SprintItem) string {
 			k.PRAsked = map[string]bool{}
 		}
 		k.PRAsked[it.URL] = true
-		go lookUpPRIssue(k, it.URL)
+		done := k.Ui.BeginWork()
+		go func() {
+			defer fyne.Do(done)
+			lookUpPRIssue(k, it.URL)
+		}()
 	}
 	return backend.OrDefault(issue.URL, it.URL)
 }

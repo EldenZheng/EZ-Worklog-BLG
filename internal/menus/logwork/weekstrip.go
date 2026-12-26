@@ -585,7 +585,7 @@ const (
 	weekArriveEach = shell.WeekCalendarMotionTime
 	cardFirst      = 200 * time.Millisecond
 	cardArriveStep = 70 * time.Millisecond
-	cardArriveSpan = 520 * time.Millisecond
+	cardArriveSpan = shell.WeekCalendarMotionTime
 )
 
 // WeekColumn is one day of the week strip.

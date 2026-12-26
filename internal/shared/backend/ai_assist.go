@@ -21,18 +21,25 @@ type PullRequestBrief struct {
 }
 
 var viewerLogin struct {
-	sync.Once
+	sync.Mutex
 	login string
 }
 
-// ghLogin is the signed-in GitHub user, asked once.
+// ghLogin is the signed-in GitHub user, asked once for each account.
 func ghLogin() string {
-	viewerLogin.Do(func() {
-		if out, err := Gh([]string{"api", "user", "--jq", ".login"}); err == nil {
-			viewerLogin.login = strings.TrimSpace(out)
-		}
-	})
+	viewerLogin.Lock()
+	defer viewerLogin.Unlock()
+	if viewerLogin.login == "" {
+		viewerLogin.login, _ = GhCurrentUser()
+	}
 	return viewerLogin.login
+}
+
+// ForgetGitHubUser has ghLogin ask again, once gh is on another account.
+func ForgetGitHubUser() {
+	viewerLogin.Lock()
+	defer viewerLogin.Unlock()
+	viewerLogin.login = ""
 }
 
 // FetchPullRequestBrief reads a PR's title, description and changed files,

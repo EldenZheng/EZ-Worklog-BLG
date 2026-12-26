@@ -3,7 +3,6 @@ package shell
 import (
 	"fmt"
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -25,11 +24,8 @@ type PlannerDateTarget struct {
 	StrokeWidth float32
 }
 
-// The active date's thicker outline responds before its tint finishes fading.
-const plannerOutlineResize = 240 * time.Millisecond
-
 func (d *PlannerDateTarget) fade(fill, stroke color.Color, width float32) {
-	fadeFrame(d.Frame, fill, stroke, width, false, plannerOutlineResize)
+	FadeFrame(d.Frame, fill, stroke, width)
 }
 
 // The MEETING bubble is a local-only item that sits in the tray whatever sprint

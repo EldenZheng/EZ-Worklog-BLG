@@ -14,6 +14,7 @@ import (
 	"worklog/internal/menus/logwork"
 	"worklog/internal/menus/projects"
 	"worklog/internal/menus/report"
+	"worklog/internal/menus/settings"
 	"worklog/internal/shared/backend"
 	"worklog/internal/shared/shell"
 	"worklog/internal/shared/widgets"
@@ -24,6 +25,8 @@ func walk(o fyne.CanvasObject, fn func(fyne.CanvasObject)) {
 	fn(o)
 	switch v := o.(type) {
 	case *logwork.RemarkEntry:
+		fn(&v.Entry)
+	case *settings.SavedField:
 		fn(&v.Entry)
 	case *shell.GoldSelect:
 		fn(&v.Select)

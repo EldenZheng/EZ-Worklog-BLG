@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 
 	"worklog/internal/shared/widgets"
 )
@@ -31,7 +32,9 @@ func NewCover(behind color.Color) *Cover {
 }
 
 // PanelColor is a panel's own colour.
-func PanelColor() color.Color { return panelBackground().FillColor }
+func PanelColor() color.Color {
+	return BlendColor(theme.Color(theme.ColorNameBackground), theme.Color(theme.ColorNameForeground), 0.08)
+}
 
 // Lift shows what is underneath, from nothing, over a time.
 func (c *Cover) Lift(over time.Duration) { c.move(1, 0, over, nil) }
@@ -82,6 +85,9 @@ func FadeIn(content fyne.CanvasObject, behind color.Color, over time.Duration) f
 	}
 	cover := NewCover(behind)
 	box := container.NewStack(content, cover.Rect)
-	cover.move(1, 0, over, func() { box.Objects = box.Objects[:1] })
+	cover.move(1, 0, over, func() {
+		box.Objects[1] = nil
+		box.Objects = box.Objects[:1]
+	})
 	return box
 }

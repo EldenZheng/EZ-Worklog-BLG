@@ -818,7 +818,7 @@ func showPushResultDialog(ui *shell.UI, popup *shell.PopupSequence, title string
 		rows = append(rows, wrapped(note))
 	}
 	if !res.Complete() {
-		rows = append(rows, widget.NewLabel(strings.Join(res.Problems, "\n")))
+		rows = append(rows, wrapped(strings.Join(res.Problems, "\n")))
 		rows = append(rows, widget.NewLabel("Push again to finish it, or later from the entry's push button."))
 		showPushFailedDialog(popup, title, container.NewVBox(rows...), repush)
 		return

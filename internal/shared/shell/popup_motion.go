@@ -34,14 +34,12 @@ import (
 // after showing and placing a widget.PopUp. tests/popup_motion_test.go fails on
 // code that opens or closes one some other way.
 
-// Closing takes as long as opening, on the same curve. A popup closed by one of
-// its own buttons first holds still while that button shrinks, then closes the
-// same way, the button springing back as the popup goes.
+// Opening and closing each take one transition. Keyboard dismissal uses its
+// first part for the button press.
 const (
-	popupOpenTime = 600 * time.Millisecond
-	// popupCloseTime is shorter: a popup on its way out should not hold the
-	// eye as long as one arriving.
-	popupCloseTime = 450 * time.Millisecond
+	popupOpenTime  = widgets.MotionTime
+	popupCloseTime = widgets.MotionTime
+	popupGrowth    = 0.8 // the rest of opening fades the picture into the live popup
 	// popupPressHold is how long a popup closed by its own button stands
 	// before it goes: the time a pressed button takes to shrink.
 	popupPressHold = time.Duration(float64(widgets.ButtonPressDuration) * widgets.ButtonPressCompression)
@@ -85,19 +83,19 @@ func EaseInOutCubic(p float32) float32 {
 // backdrop at full strength, the opening, if it is still running, and how far
 // it has got.
 type popupMotion struct {
-	blurRadius float32
-	shade      color.NRGBA
-	modal      bool
-	opening    *fyne.Animation
-	grow       *popupOpening
-	share      float32
+	blurRadius     float32
+	shade          color.NRGBA
+	modal          bool
+	opening        *fyne.Animation
+	grow           *popupOpening
+	share          float32
+	pressed        fyne.CanvasObject
+	restorePresses func()
 }
 
 var (
-	motions             = map[*widget.PopUp]*popupMotion{}
-	dialogPopups        = map[dialog.Dialog]*widget.PopUp{}
-	closingLayers       = map[fyne.Canvas]*fyne.Container{}
-	pressedPopupButtons = map[*widget.PopUp]fyne.CanvasObject{}
+	motions      = map[*widget.PopUp]*popupMotion{}
+	dialogPopups = map[dialog.Dialog]*widget.PopUp{}
 )
 
 func animationsOn() bool { return fyne.CurrentApp().Settings().ShowAnimations() }
@@ -145,18 +143,29 @@ func AnimateStockDialog(win fyne.Window, dismiss ...string) {
 // A dismissal runs immediately, before the native button animation paints its
 // first frame. Remember which action was pressed so the closing picture can
 // finish that button's feedback without delaying writes or the next popup.
-func trackPopupPresses(popup *widget.PopUp) {
-	eachPopupButton(popup, func(button *widget.Button, control fyne.CanvasObject) {
+func (m *popupMotion) trackPresses(content fyne.CanvasObject) {
+	if m.restorePresses != nil {
+		m.restorePresses()
+	}
+	var restores []func()
+	eachPopupButton(content, func(button *widget.Button, control fyne.CanvasObject) {
 		if button.OnTapped == nil {
 			return
 		}
 		action := button.OnTapped
+		restores = append(restores, func() { button.OnTapped = action })
 		button.OnTapped = func() {
-			pressedPopupButtons[popup] = control
-			defer delete(pressedPopupButtons, popup)
+			m.pressed = control
+			defer func() { m.pressed = nil }()
 			action()
 		}
 	})
+	m.restorePresses = func() {
+		for _, restore := range restores {
+			restore()
+		}
+		m.restorePresses = nil
+	}
 }
 
 // ShowInformation is dialog.ShowInformation with the motion.
@@ -204,9 +213,16 @@ func AnimateOpening(c fyne.Canvas) *fyne.Animation {
 	if !animationsOn() {
 		return nil
 	}
-	trackPopupPresses(popup)
+	if old := motions[popup]; old != nil {
+		if old.opening != nil {
+			old.opening.Stop()
+		}
+		old.restorePresses()
+		old.grow.finish()
+	}
 	blur, shade := overlayBackdrop(top)
 	m := &popupMotion{grow: newPopupOpening(c, popup)}
+	m.trackPresses(popup)
 	if blur != nil {
 		m.blurRadius, m.modal = blur.Radius, true
 	}
@@ -216,28 +232,41 @@ func AnimateOpening(c fyne.Canvas) *fyne.Animation {
 	// The blur keeps its radius and fades in from sharp (see setBlurClear).
 	// Ramping the radius instead stepped between kernels of 1, 3 and 5
 	// samples, and the page behind seemed to pulse as the popup opened.
-	step := func(p float32) {
+	step := func(progress float32) {
+		p := min(1, progress/popupGrowth)
+		fade := max(0, (progress-popupGrowth)/(1-popupGrowth))
+		if progress >= 1 {
+			fade = 1
+			m.opening = nil
+		}
+		previous := m.share
 		m.share = p
-		m.grow.show(p)
-		if blur != nil {
+		if blur != nil && (previous != p || progress == 0) {
 			setBlurClear(blur, 1-p)
 		}
-		if shade != nil {
+		if shade != nil && (previous != p || progress == 0) {
 			shade.FillColor = fadeTo(m.shade, p)
 			shade.Refresh()
 		}
+		m.grow.show(p, fade)
 	}
 	// The first frame is the start, not the popup already in place.
 	step(0)
-	m.opening = fyne.NewAnimation(popupOpenTime, step)
-	m.opening.Curve = easeOutCubic
+	opening := fyne.NewAnimation(popupOpenTime, step)
+	opening.Curve = func(p float32) float32 {
+		if p < popupGrowth {
+			return popupGrowth * easeOutCubic(p/popupGrowth)
+		}
+		return p
+	}
+	m.opening = opening
 	motions[popup] = m
-	m.opening.Start()
-	return m.opening
+	opening.Start()
+	return opening
 }
 
 // dropTime is how long a drop-down takes to unfold or fold.
-const dropTime = 240 * time.Millisecond
+const dropTime = widgets.MotionTime
 
 var dropdownOpening = map[*widget.PopUp]*fyne.Animation{}
 var dropdownClosing = map[*widget.PopUp]*fyne.Animation{}
@@ -344,9 +373,12 @@ func FoldPopUp(p *widget.PopUp, r *Reveal) *fyne.Animation {
 func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animation {
 	m := motions[popup]
 	delete(motions, popup)
-	layer := closingLayers[c]
-	if m != nil && m.opening != nil {
-		m.opening.Stop()
+	layer := motionLayer(c)
+	if m != nil {
+		if m.opening != nil {
+			m.opening.Stop()
+		}
+		m.restorePresses()
 	}
 	if above := modalPopupsAbove(c, popup); len(above) > 0 {
 		if m != nil {
@@ -372,7 +404,7 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 	picture, end := shot.image, shot.frame
 	var press *closingButtonPress
 	if share == 1 {
-		press = captureClosingPress(c, end.pos, picture, pressedPopupButtons[popup])
+		press = captureClosingPress(c, end.pos, picture, m.pressed)
 	}
 	m.grow.finish()
 	hide()
@@ -421,8 +453,8 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 	frame(0)
 	layer.Objects = append(layer.Objects, parts...)
 	layer.Refresh()
-	step := func(fade float32) {
-		frame(fade)
+	step := func(fade float32) (fyne.Position, float32) {
+		at, k := frame(fade)
 		repaint(c, ghost)
 		if blur != nil {
 			// The same radius throughout, fading back to sharp, as on opening.
@@ -431,15 +463,10 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 			shade.Refresh()
 		}
 		if fade == 1 {
-			kept := layer.Objects[:0]
-			for _, o := range layer.Objects {
-				if !slices.Contains(parts, o) {
-					kept = append(kept, o)
-				}
-			}
-			layer.Objects = kept
+			layer.Objects = slices.DeleteFunc(layer.Objects, func(o fyne.CanvasObject) bool { return slices.Contains(parts, o) })
 			layer.Refresh()
 		}
+		return at, k
 	}
 	if press != nil && press.shrunk < 1 {
 		// The button shrank under the pointer before the click was let go, so
@@ -449,8 +476,7 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 		feedback := widgets.NewSteady(popupCloseTime, func(p float32) {
 			fade, q := closeCurve(p), 1-p
 			back := press.shrunk + (1-press.shrunk)*(1-q*q*q)
-			step(fade)
-			at, k := frame(fade)
+			at, k := step(fade)
 			press.paint(at, k, back/press.shrunk, ghost.Translucency)
 		})
 		feedback.Start()
@@ -460,8 +486,8 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 		// Closed from the keyboard, the button has not moved yet. The popup
 		// holds, solid, for as long as a button takes to shrink, so the press
 		// is seen; then it shrinks away, the button's return riding with it.
-		hold := float32(popupPressHold) / float32(popupPressHold+popupCloseTime)
-		feedback := widgets.NewSteady(popupPressHold+popupCloseTime, func(p float32) {
+		hold := float32(popupPressHold) / float32(popupCloseTime)
+		feedback := widgets.NewSteady(popupCloseTime, func(p float32) {
 			if p < hold {
 				press.paint(end.pos, 1, widgets.ButtonPressScale(1, widgets.ButtonPressCompression*p/hold), 0)
 				return
@@ -469,14 +495,13 @@ func closeAround(c fyne.Canvas, popup *widget.PopUp, hide func()) *fyne.Animatio
 			out := (p - hold) / (1 - hold)
 			fade := closeCurve(out)
 			scale := widgets.ButtonPressScale(1, widgets.ButtonPressCompression+(1-widgets.ButtonPressCompression)*out)
-			step(fade)
-			at, k := frame(fade)
+			at, k := step(fade)
 			press.paint(at, k, scale, ghost.Translucency)
 		})
 		feedback.Start()
 		return feedback.Animation()
 	}
-	anim := fyne.NewAnimation(popupCloseTime, step)
+	anim := fyne.NewAnimation(popupCloseTime, func(p float32) { step(p) })
 	anim.Curve = closeCurve
 	anim.Start()
 	return anim

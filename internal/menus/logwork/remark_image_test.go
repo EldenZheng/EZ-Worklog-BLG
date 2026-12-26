@@ -53,6 +53,21 @@ func TestPasteRemarkImageAndReopen(t *testing.T) {
 	if err != nil || !bytes.Equal(content, data.Bytes()) {
 		t.Fatalf("reopened screenshot: %v", err)
 	}
+	inline := shell.RunAsyncInline
+	shell.RunAsyncInline = true
+	defer func() { shell.RunAsyncInline = inline }()
+	ui.Win.Resize(fyne.NewSize(700, 480))
+	segment := ui.PreviewRemarks(rows[0]["remarks"])[0]
+	preview := segment.Visual()
+	segment.Update(preview)
+	ui.Win.SetContent(preview)
+	test.Tap(preview.(fyne.Tappable))
+	if c := ui.Win.Canvas(); c.Overlays().Top() == nil || c.Focused() == nil {
+		t.Fatal("a pasted screenshot in Preview did not open")
+	} else {
+		c.Focused().TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
+	}
+	ui.Win.SetContent(e)
 	readClipboardImage = func() ([]byte, error) { return nil, clipboard.ErrNoData }
 	app.Clipboard().SetContent("plain text")
 	e.SetText("")

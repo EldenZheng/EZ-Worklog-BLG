@@ -21,9 +21,7 @@ import (
 // the same way back, its refresh button fading out. The click redraws the
 // whole board (and a sprint still to fetch redraws it again as it lands), so
 // each motion is kept by row and how far it has played, and a row drawn again
-// part way picks the motion up where it stands. It is timed by the frames
-// drawn (see widgets.SteadyGap): the board's redraw holds frames up, and a
-// motion timed by the clock was over before the board was back.
+// part way picks the motion up where it stands.
 
 // selectedInk is the words on a selected row, dark on the gold.
 var selectedInk = color.NRGBA{R: 24, G: 24, B: 24, A: 255}
@@ -34,11 +32,9 @@ const noSprintRow = "\x00no sprint"
 // rowMotion is a row on its way into its selected look, or out of it.
 type rowMotion struct {
 	selecting bool
-	// played is how far the motion has got, timed by the frames drawn; last
-	// is when it was last moved on. owner is the row drawing it now.
-	played time.Duration
-	last   time.Time
-	owner  *selectLook
+	played    time.Duration
+	anim      *fyne.Animation
+	finished  func()
 	// centre is where the ripple spreads from, in the row; at its middle
 	// when the row was not the one clicked.
 	centre    fyne.Position
@@ -79,9 +75,20 @@ func selectRow(k *shell.KanbanUI, key string, at *fyne.Position, change func()) 
 		motions = map[string]*rowMotion{}
 		sprintMotions[k] = motions
 	}
-	now := time.Now()
 	note := func(row string, selecting bool) {
-		m := &rowMotion{selecting: selecting, last: now}
+		if old := motions[row]; old != nil && old.anim != nil {
+			old.anim.Stop()
+			old.anim = nil
+		}
+		m := &rowMotion{selecting: selecting}
+		m.finished = func() {
+			if motions[row] == m {
+				delete(motions, row)
+			}
+			if len(motions) == 0 {
+				delete(sprintMotions, k)
+			}
+		}
 		if row == key && at != nil {
 			m.centre, m.hasCentre = *at, true
 		}
@@ -102,7 +109,11 @@ func motionFor(k *shell.KanbanUI, key string, selected bool) *rowMotion {
 		return nil
 	}
 	if m.selecting != selected || m.played >= shell.RippleTime {
-		delete(sprintMotions[k], key)
+		if m.anim != nil {
+			m.anim.Stop()
+			m.anim = nil
+		}
+		m.finished()
 		return nil
 	}
 	return m
@@ -199,15 +210,10 @@ func (l *selectLook) placeFill(m *rowMotion, spread float32) {
 // play runs m from where it stands to its end. A row drawn again takes the
 // motion over; the old row's frames no longer move it.
 func (l *selectLook) play(m *rowMotion) {
-	m.owner = l
-	step := func(done bool) bool {
-		if m.owner != l {
-			return true
-		}
-		m.played += widgets.SteadyGap(&m.last)
-		if done {
-			m.played = shell.RippleTime
-		}
+	if m.anim != nil {
+		m.anim.Stop()
+	}
+	paint := func() {
 		p := min(float32(m.played)/float32(shell.RippleTime), 1)
 		eased := 1 - (1-p)*(1-p)*(1-p)*(1-p)
 		if m.selecting {
@@ -215,18 +221,23 @@ func (l *selectLook) play(m *rowMotion) {
 		} else {
 			l.paint(m, 1-eased, 1-eased)
 		}
-		return p >= 1
 	}
-	if step(false) {
-		return
-	}
+	paint()
+	from, left := m.played, shell.RippleTime-m.played
 	var anim *fyne.Animation
-	anim = fyne.NewAnimation(4*(shell.RippleTime-m.played), func(p float32) {
-		if step(p >= 1) {
-			anim.Stop()
+	anim = fyne.NewAnimation(left, func(p float32) {
+		if m.anim != anim {
+			return
 		}
+		m.played = from + time.Duration(float64(left)*float64(p))
+		if p >= 1 {
+			m.anim = nil
+			m.finished()
+		}
+		paint()
 	})
 	anim.Curve = fyne.AnimationLinear
+	m.anim = anim
 	anim.Start()
 }
 

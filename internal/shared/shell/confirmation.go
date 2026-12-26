@@ -18,6 +18,14 @@ func (ui *UI) ShowConfirmation(title string, body fyne.CanvasObject, buttons *fy
 	return ui.showConfirmation(title, body, buttons, fyne.Size{})
 }
 
+// showPreview leaves the window's edges visible around a large preview.
+// The preview manages its own scrolling. Its actions stay within reach.
+func (ui *UI) showPreview(title string, preview, footer fyne.CanvasObject) *widget.PopUp {
+	window := ui.Win.Canvas().Size()
+	frame := popupFrame(popupHeading(title), framedPopupPanel(preview, theme.InnerPadding()), footer)
+	return ui.showFramedPopup(frame, fyne.NewSize(window.Width*0.94, window.Height*0.94))
+}
+
 // ShowLongNotice gives multi-section notices a taller reading area, with the
 // same frame and fixed footer as a confirmation. The body scrolls on its own.
 func (ui *UI) ShowLongNotice(title string, body, footer fyne.CanvasObject) *widget.PopUp {

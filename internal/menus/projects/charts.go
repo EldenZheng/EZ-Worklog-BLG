@@ -168,7 +168,7 @@ func whole(arrive *shell.Arrival, set func(share float32)) {
 const (
 	donutSize   = float32(150)
 	donutCutout = float32(0.64)
-	donutSweep  = 1200 * time.Millisecond
+	donutSweep  = widgets.MotionTime
 	// donutGap is the space between two slices, in degrees.
 	donutGap = float32(2.4)
 )

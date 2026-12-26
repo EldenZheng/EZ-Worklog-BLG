@@ -28,6 +28,11 @@ package shell
 //	ChatIcon              gold speech bubble      opening or starting the chat about an
 //	                      (UI.ChatIcon)             issue, on any card of one
 //	QuietButton           no fill                 icon buttons and Back
+//	GoldIconButton        gold icon, faint gold   a gold icon button in a panel head:
+//	                      wash under the pointer    the + that starts a chat, Refresh
+//	HoverTrack.Button     words or icon alone,    a small action repeated on every row of
+//	                      lit by a gold hover       a list (Send now, Edit on a queued message,
+//	                      that slides between them  the pencil on a Settings row)
 //
 // Pick by what happens when it is pressed, not by how important it looks: a
 // local Save is gold even when it is the main button on the screen, and a
@@ -74,10 +79,13 @@ func (t gitHubTheme) Size(name fyne.ThemeSizeName) float32 {
 		return 6
 	}
 	if name == theme.SizeNameButtonRadius {
-		return 100
+		return pillRadius
 	}
 	return t.Theme.Size(name)
 }
+
+// pillRadius rounds the ends of a pill button all the way.
+const pillRadius = 100
 
 // aiIcon is the sparkle on everything that asks the AI Settings names: a large
 // four-pointed star with a small one above it. Themed, so it takes the gold
@@ -256,7 +264,7 @@ type SmallDelete struct {
 }
 
 // smallDeleteFade is how long the Delete takes to fade in or out.
-const smallDeleteFade = 320 * time.Millisecond
+const smallDeleteFade = widgets.MotionTime
 
 // smallDeleteLinger is how long the Delete stays after the pointer leaves
 // before it starts to fade: crossing from a block onto its own link or
@@ -439,6 +447,38 @@ func FadeQuietButton(button *widget.Button) fyne.CanvasObject {
 		b.WorklogSetHoverFade(SlowFade)
 	}
 	return QuietButton(button)
+}
+
+// GoldIconButton is a quiet icon button inked gold, such as the + that starts a
+// chat. Under the pointer, or in focus, it washes a faint gold over the slow
+// fade: a quiet button's usual wash is solid gold, which would hide the icon.
+func GoldIconButton(button *widget.Button) fyne.CanvasObject {
+	return container.NewThemeOverride(FadeQuietButton(button), faintWashTheme{theme.Current(), widgets.LogoGold})
+}
+
+// faintWash is how strongly the buttons with a faintWashTheme wash under the
+// pointer.
+const faintWash = 0.22
+
+// faintWashTheme gives a quiet button a faint gold wash, and its icon or words
+// the colour ink, nil for the text's own.
+type faintWashTheme struct {
+	fyne.Theme
+	ink color.Color
+}
+
+func (t faintWashTheme) Color(name fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
+	switch name {
+	case theme.ColorNameForeground:
+		if t.ink != nil {
+			return t.ink
+		}
+	case theme.ColorNameButton: // what a quiet button blends its hover onto
+		return widgets.WithAlpha(widgets.LogoGold, faintWash)
+	case theme.ColorNameHover, theme.ColorNameFocus:
+		return color.Transparent
+	}
+	return t.Theme.Color(name, v)
 }
 
 // QuietButtonControl applies the quiet role to an extended button while keeping

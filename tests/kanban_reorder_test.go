@@ -43,7 +43,10 @@ func TestReorderItemsMovesAfterOrToTop(t *testing.T) {
 // and knows when the drop would leave it where it is.
 func TestDropSlotUsesOwnProjectCards(t *testing.T) {
 	cards := []kanban.SlotCard{
-		{"p", "a", 0, 40}, {"q", "x", 44, 84}, {"p", "b", 88, 128}, {"p", "c", 132, 172},
+		{BoardID: "p", ItemID: "a", Top: 0, Bottom: 40},
+		{BoardID: "q", ItemID: "x", Top: 44, Bottom: 84},
+		{BoardID: "p", ItemID: "b", Top: 88, Bottom: 128},
+		{BoardID: "p", ItemID: "c", Top: 132, Bottom: 172},
 	}
 	s := kanban.DropSlotFor(cards, "p", "b", 10, 4)
 	if !s.Ok || s.AfterID != "" || !s.InColumn || s.CurrentAfter != "a" || s.Unchanged() {

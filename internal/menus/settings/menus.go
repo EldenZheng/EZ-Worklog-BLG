@@ -13,7 +13,7 @@ import (
 
 // menusSection is Settings for the bar: which menus are on it, and which the
 // app opens on. Each change is saved as it is made and reaches the bar at once.
-func menusSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
+func menusSection(ui *shell.UI, toast *shell.Toast, h *hovers) fyne.CanvasObject {
 	_, source := backend.FindAppSource()
 	var names []string
 	for _, name := range shell.Menus {
@@ -76,13 +76,13 @@ func menusSection(ui *shell.UI, toast *shell.Toast) fyne.CanvasObject {
 			})
 			drawStart()
 		}
-		ticks.Add(shell.GoldTickChoice(tick))
+		ticks.Add(h.lit.Tick(tick))
 	}
 	drawStart()
 	section := container.NewVBox(settingsTitle("Menus"))
 	for _, row := range pairRows([]fyne.CanvasObject{
 		shell.LabeledHint("On the bar", "Unticked menus leave the bar; the gear always stays. One opened from elsewhere, such as a card's chat icon opening EZ Chats, comes back while it is open.", ticks),
-		shell.LabeledHint("Opens on", "The menu shown when the app starts.", start),
+		shell.LabeledHint("Opens on", "The menu shown when the app starts.", h.lit.Select(start)),
 	}) {
 		section.Add(row)
 	}

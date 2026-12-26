@@ -92,7 +92,7 @@ func currentItems(k *shell.KanbanUI) []backend.SprintCandidate {
 		}
 		for _, it := range b.Items {
 			if it.SprintID == s.ID {
-				out = append(out, backend.SprintCandidate{it.Key(b.ID), it, s})
+				out = append(out, backend.SprintCandidate{Key: it.Key(b.ID), Item: it, Sprint: s})
 			}
 		}
 	}
@@ -361,6 +361,13 @@ func Card(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem) fyne.
 	// The worklog card look of Log Work and Status: a darker org tint, and the
 	// org bar down the left sliding in only under the pointer.
 	area := shell.HoverBubble(k.Accent(b, it), CardContents(k, b, it))
+	// Keep the regular dark theme's contrast under the white issue text.
+	// The columns and the other menus keep their own Black surfaces.
+	if t, ok := theme.Current().(shell.GoldTheme); ok && t.Black {
+		t.Black = false
+		area.Bubble().SetBaseColors(t.Color(theme.ColorNameInputBackground, theme.VariantDark),
+			t.Color(theme.ColorNameInputBorder, theme.VariantDark))
+	}
 	// The footer's captions carry their own padding: less below them reads as
 	// even with the top.
 	area.Bubble().TightBottom = true
@@ -442,6 +449,8 @@ func EditorFor(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem, 
 	// The popup covers the page message, so a save started here reports in
 	// the popup too: bar running and buttons off while it is in flight.
 	applyProgress := shell.NewLoadingIndicator()
+	applyProgress.Follow(func(bool) {})
+	applyProgress.ShowProgress(false, backend.FetchProgress{}) // open from here on, so it folds in
 	applyState := widget.NewLabel("")
 	applyState.Wrapping = fyne.TextWrapWord
 	applyState.Hide()
@@ -453,7 +462,7 @@ func EditorFor(k *shell.KanbanUI, b backend.SprintBoard, it backend.SprintItem, 
 			applyStatus.Disable()
 			applySprint.Disable()
 		}, func(err error) {
-			applyProgress.SetActive(false)
+			applyProgress.ShowProgress(false, backend.FetchProgress{})
 			applyState.Show()
 			applyStatus.Enable()
 			applySprint.Enable()

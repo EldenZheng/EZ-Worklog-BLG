@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
-	"fyne.io/fyne/v2/widget"
 
 	"worklog/internal/menus/settings"
 	"worklog/internal/shared/backend"
@@ -112,33 +111,36 @@ func TestSettingsSavePrivateDestinationsAndPay(t *testing.T) {
 		cfg.MeetingRepo: "exampleorg/team-meetings", cfg.BulkCodeReviewRepo: "exampleorg/team-reviews",
 		cfg.BoardViewURLs[0]: "https://github.com/orgs/exampleorg/projects/4/views/5?visibleFields=Title",
 	}
-	var save *widget.Button
-	var newSupportMins *widget.Entry
+	var edited []*settings.SavedField
+	var newSupportMins *settings.SavedField
 	walk(view, func(o fyne.CanvasObject) {
-		if entry, ok := o.(*widget.Entry); ok {
-			if entry.Text == "270" {
-				newSupportMins = entry
-			}
-			if replacement, found := updates[entry.Text]; found {
-				delete(updates, entry.Text)
-				entry.SetText(replacement)
-			}
+		entry, ok := o.(*settings.SavedField)
+		if !ok {
+			return
 		}
-		if button, ok := o.(*widget.Button); ok && button.Text == "Save settings" {
-			save = button
+		if entry.Text == "270" {
+			newSupportMins = entry
+		}
+		if replacement, found := updates[entry.Text]; found {
+			delete(updates, entry.Text)
+			entry.SetText(replacement)
+			edited = append(edited, entry)
 		}
 	})
-	if save == nil || len(updates) != 0 {
+	if len(updates) != 0 {
 		t.Fatalf("configured settings must have editable fields; missing %d fields", len(updates))
 	}
 	newSupportMins.SetText("12.5")
-	save.OnTapped()
+	newSupportMins.FocusLost()
 	if _, exists := ui.Store.LoadConfig(); exists {
-		t.Fatal("fractional support minutes should prevent saving")
+		t.Fatal("fractional support minutes should not be saved")
 	}
 	newSupportMins.SetText("285")
+	for _, field := range edited[1:] {
+		field.FocusLost()
+	}
 	driver := collectMotion(t)
-	save.OnTapped()
+	edited[0].FocusLost()
 	var tick *fyne.Animation
 	for _, anim := range driver.anims {
 		if anim.Duration == widgets.TickTime {
@@ -192,33 +194,24 @@ func TestSettingsCleanUpDays(t *testing.T) {
 	cfg.GithubAuthor = "sample-user"
 	ui := &shell.UI{Store: backend.NewStore(tempDir(t)), Win: a.NewWindow("settings"), Cfg: cfg}
 	view := settings.BuildSettingsTab(ui)
-	var field *widget.Entry
-	var save *widget.Button
-	walk(view, func(o fyne.CanvasObject) {
-		if entry, ok := o.(*widget.Entry); ok && entry.PlaceHolder == "Blank keeps everything" {
-			field = entry
-		}
-		if button, ok := o.(*widget.Button); ok && button.Text == "Save settings" {
-			save = button
-		}
-	})
-	if field == nil || save == nil || field.Text != "" {
-		t.Fatal("the clean up field should be there and start blank")
+	field := settingsField(t, view, "Blank keeps everything")
+	if field.Text != "" {
+		t.Fatal("the clean up field should start blank")
 	}
 	field.SetText("14")
-	save.OnTapped()
+	field.FocusLost()
 	if got, _ := ui.Store.LoadConfig(); got.CleanupDays != 14 {
 		t.Fatalf("saved %d", got.CleanupDays)
 	}
 	for _, bad := range []string{"soon", "-3", "0"} {
 		field.SetText(bad)
-		save.OnTapped()
+		field.FocusLost()
 		if got, _ := ui.Store.LoadConfig(); got.CleanupDays != 14 {
 			t.Fatalf("%q should be refused, saved %d", bad, got.CleanupDays)
 		}
 	}
 	field.SetText("  ")
-	save.OnTapped()
+	field.FocusLost()
 	if got, _ := ui.Store.LoadConfig(); got.CleanupDays != 0 {
 		t.Fatalf("blank should turn clean up off, saved %d", got.CleanupDays)
 	}

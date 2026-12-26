@@ -3,7 +3,6 @@ package widgets
 import (
 	"image/color"
 	"math"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -19,7 +18,7 @@ import (
 // icon, which by then shows the same, to stand alone.
 
 // TickTime is how long a tick takes to draw in or out.
-const TickTime = 600 * time.Millisecond
+const TickTime = MotionTime
 
 // The material check box icon's box and tick, as shares of its 24 point grid.
 var (

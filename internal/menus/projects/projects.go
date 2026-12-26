@@ -156,7 +156,9 @@ func BuildProjectsTab(ui *shell.UI) fyne.CanvasObject {
 	p.tabRow = container.NewStack()
 	p.note = container.NewStack()
 	p.body = container.NewStack()
-	p.root = container.NewBorder(container.NewVBox(p.tabRow, indicator.View), nil, nil, nil, p.body)
+	top := container.NewVBox(p.tabRow, indicator.View)
+	p.root = container.NewBorder(top, nil, nil, nil, p.body)
+	indicator.Follow(func(bool) { shell.Reflow(false, p.root, top) })
 	p.buildTabs()
 	p.draw()
 	return p.root
@@ -1129,7 +1131,7 @@ func (v *view) parents() (fyne.CanvasObject, func() float32) {
 }
 
 // parentMotion is how long a parent issue's tick and bar take to arrive.
-const parentMotion = 600 * time.Millisecond
+const parentMotion = widgets.MotionTime
 
 // countParent counts a parent issue's child issues in the project's figures,
 // or leaves them out, and draws the page again from what was fetched.

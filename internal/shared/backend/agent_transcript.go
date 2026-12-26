@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Who a chat message is from.
@@ -31,6 +32,16 @@ type ChatMessage struct {
 	Images   int
 	Pictures []ChatPicture
 	attached []attachment
+	// Paths are the files and folders an answer names that are there, to be
+	// kept as file buttons (see PathsNamed).
+	Paths []string
+	// Limit says the agent stopped here because its plan's usage ran out, and
+	// Resets when that limit starts over, zero when it does not say.
+	Limit  bool
+	Resets time.Time
+	// Earlier is the chat with another agent that a user's message took along
+	// (see EarlierChat).
+	Earlier string
 }
 
 // attachment is where a saved message keeps an image: in itself, as Claude
@@ -45,9 +56,11 @@ type claudeRecord struct {
 	UUID      string
 	Cwd       string
 	IsMeta    bool
-	Sidechain bool   `json:"isSidechain"`
-	Compact   bool   `json:"isCompactSummary"`
-	Parent    string `json:"parent_tool_use_id"` // set on a sub-agent's own messages
+	Sidechain bool                     `json:"isSidechain"`
+	Compact   bool                     `json:"isCompactSummary"`
+	Parent    string                   `json:"parent_tool_use_id"` // set on a sub-agent's own messages
+	Error     any                      // why there is no answer: "rate_limit" once the plan's usage ran out
+	Quota     struct{ ResetsAt int64 } `json:"quotaLimits"` // of the limit that ran out
 	Message   struct {
 		Model   string
 		Content json.RawMessage
@@ -107,7 +120,9 @@ func (r claudeRecord) messages() []ChatMessage {
 				if strings.HasPrefix(b.Text, "[Request interrupted") {
 					return []ChatMessage{{Role: RoleNote, Text: "Stopped."}}
 				}
-				if t := userText(b.Text); t != "" {
+				text, earlier := takeEarlier(b.Text)
+				m.Earlier = OrDefault(m.Earlier, earlier)
+				if t := userText(text); t != "" {
 					parts = append(parts, t)
 				}
 			case "image":
@@ -128,13 +143,25 @@ func (r claudeRecord) messages() []ChatMessage {
 		switch b.Type {
 		case "text":
 			if t := strings.TrimSpace(b.Text); t != "" {
-				out = append(out, ChatMessage{Role: RoleAgent, Text: t})
+				m := ChatMessage{Role: RoleAgent, Text: t, Limit: r.Error == "rate_limit"}
+				if m.Limit {
+					m.Resets = unixTime(r.Quota.ResetsAt)
+				}
+				out = append(out, m)
 			}
 		case "tool_use":
 			out = append(out, ChatMessage{Role: RoleTool, Tool: b.Name, Text: toolDetail(b.Input)})
 		}
 	}
 	return out
+}
+
+// unixTime is zero for no time.
+func unixTime(seconds int64) time.Time {
+	if seconds <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(seconds, 0)
 }
 
 // toolDetail picks the part of a tool's input that says what it is doing.
@@ -169,7 +196,7 @@ type codexItem struct {
 	ID       string
 	ClientID string `json:"clientId"`
 	Text     string
-	Content  []struct{ Type, Text, Path string }
+	Content  []struct{ Type, Text, Path, URL string }
 	Command  json.RawMessage
 	Changes  json.RawMessage
 	Server   string
@@ -189,13 +216,17 @@ func (it codexItem) message() (ChatMessage, bool) {
 		var parts []string
 		for _, c := range it.Content {
 			if strings.EqualFold(c.Type, "text") {
-				if t := userText(c.Text); t != "" {
+				text, earlier := takeEarlier(c.Text)
+				m.Earlier = OrDefault(m.Earlier, earlier)
+				if t := userText(text); t != "" {
 					parts = append(parts, t)
 				}
 			} else if strings.Contains(strings.ToLower(c.Type), "image") {
 				m.Images++
 				if c.Path != "" {
 					m.attached = append(m.attached, attachment{path: c.Path})
+				} else if data := imageData(c.URL); data != "" {
+					m.attached = append(m.attached, attachment{data: data})
 				}
 			}
 		}
@@ -265,23 +296,33 @@ func readLoose(raw []byte, into any) bool {
 
 // codexMessages is what a line of a saved Codex conversation shows.
 func codexMessages(line []byte) []ChatMessage {
-	// Most lines are the model's own records; skip them unread.
-	if !bytes.Contains(line[:min(len(line), 400)], []byte(`"event_msg"`)) {
+	// Skip model records without decoding them. The type may follow a long
+	// payload, such as a message that contains several image paths.
+	if !bytes.Contains(line, []byte(`"event_msg"`)) {
 		return nil
 	}
 	var rec struct {
+		Type    string
 		Payload struct {
-			Type string
-			Item codexItem
+			Type  string
+			Item  codexItem
+			Error struct {
+				Message string
+				Info    json.RawMessage `json:"codex_error_info"`
+			}
 		}
 	}
-	if !readLoose(line, &rec) {
+	if !readLoose(line, &rec) || rec.Type != "event_msg" {
 		return nil
 	}
 	switch rec.Payload.Type {
 	case "item_completed":
 		if m, ok := rec.Payload.Item.message(); ok {
 			return []ChatMessage{m}
+		}
+	case "task_complete":
+		if e := rec.Payload.Error; codexUsedUp(e.Info) {
+			return []ChatMessage{{Role: RoleNote, Text: e.Message, Limit: true}}
 		}
 	case "turn_aborted":
 		return []ChatMessage{{Role: RoleNote, Text: "Stopped."}}
@@ -321,7 +362,11 @@ func ReadTranscript(s AgentSession, end int64, want int) (messages []ChatMessage
 	chunk, read := int64(transcriptChunk), int64(0)
 	shown := 0
 	var pages [][]ChatMessage // each line's, the latest first
-	for start > 0 && shown < want && read < transcriptMost {
+	// Codex may have embedded a missing local picture one record earlier.
+	// Peek across a chunk or page boundary without consuming the next page.
+	var missing []*attachment
+	more := func() bool { return shown < want || len(missing) > 0 }
+	for start > 0 && more() && read < transcriptMost {
 		from := max(0, start-chunk)
 		raw := make([]byte, start-from)
 		n, _ := f.ReadAt(raw, from)
@@ -338,14 +383,24 @@ func ReadTranscript(s AgentSession, end int64, want int) (messages []ChatMessage
 		}
 		// The latest line first, stopping at enough: a chunk of short messages
 		// holds hundreds.
-		for stop := len(raw); stop > 0 && shown < want; {
+		for stop := len(raw); stop > 0 && more(); {
 			line := bytes.TrimSuffix(raw[:stop], []byte("\n"))
 			stop = bytes.LastIndexByte(line, '\n') + 1
+			if len(missing) > 0 {
+				recoverCodexImages(line[stop:], missing)
+				missing = nil
+				if shown >= want {
+					break
+				}
+			}
 			start = from + int64(stop)
 			if line = line[stop:]; len(line) == 0 {
 				continue
 			}
 			page := transcriptLine(s.Agent, line)
+			if s.Agent == AgentCodex && len(page) == 1 {
+				missing = missingPictures(page[0].attached)
+			}
 			pages = append(pages, page)
 			for _, m := range page {
 				if m.Role != RoleTool {
@@ -357,12 +412,7 @@ func ReadTranscript(s AgentSession, end int64, want int) (messages []ChatMessage
 	slices.Reverse(pages)
 	for _, page := range pages {
 		for _, m := range page {
-			for _, a := range m.attached {
-				if p, ok := a.picture(); ok {
-					m.Pictures = append(m.Pictures, p)
-				}
-			}
-			m.attached = nil
+			m.loadPictures(true)
 			messages = append(messages, m)
 		}
 	}

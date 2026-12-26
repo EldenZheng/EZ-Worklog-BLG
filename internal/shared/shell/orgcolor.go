@@ -446,33 +446,6 @@ func OrgDotIn(fill color.Color) fyne.CanvasObject {
 	return container.NewCenter(d)
 }
 
-// ShareBar is one org's share of a total as a bar in a chosen colour. The
-// report's split is a row of these — a meter each, rather than one stacked bar
-// — and the colour is passed in so a hidden row can be drawn greyed instead of
-// vanishing, which would take the row's size away with it.
-func ShareBar(fill color.Color, mins, total int, height float32) fyne.CanvasObject {
-	track := canvas.NewRectangle(theme.Color(theme.ColorNameInputBackground))
-	track.CornerRadius = height / 2
-	track.SetMinSize(fyne.NewSize(0, height))
-	if total <= 0 || mins <= 0 {
-		return track
-	}
-	w := float32(mins) / float32(total)
-	if w > 1 {
-		w = 1
-	}
-	seg := canvas.NewRectangle(fill)
-	seg.CornerRadius = height / 2
-	seg.SetMinSize(fyne.NewSize(0, height))
-	weights := []float32{w}
-	segs := []fyne.CanvasObject{seg}
-	if rest := 1 - w; rest > 0.001 {
-		weights = append(weights, rest)
-		segs = append(segs, canvas.NewRectangle(color.Transparent))
-	}
-	return container.NewStack(track, container.New(widgets.NewTightRow(weights...), segs...))
-}
-
 // OrgLegend names the colours in play, and doubles as the filter: tapping an
 // org drops its work out of the view, tapping it again brings it back. Without
 // the key the palette is a guess; without the filter, two employers' work can

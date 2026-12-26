@@ -2,7 +2,6 @@ package shell
 
 import (
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -86,7 +85,7 @@ func queueDropMarks(ui *UI) {
 
 // pulsePeriod is one breath of the day under a carried card. Slow enough to read
 // as the day answering, fast enough to answer before the card is let go.
-const pulsePeriod = 700 * time.Millisecond
+const pulsePeriod = widgets.MotionTime
 
 // StartPulse breathes the day the card is being held over between its own colour
 // and the colour it would take if the card were dropped there — green when those
@@ -159,7 +158,7 @@ func (c *DayColumn) FollowHeading() {
 	e.Move(fyne.NewPos(-pad, y-pad))
 	e.Resize(fyne.NewSize(size.Width, max(0, size.Height-y)))
 	e.Show()
-	cover.FillColor = theme.Color(theme.ColorNameBackground)
+	cover.FillColor = WindowBackground()
 	cover.Move(fyne.NewPos(-pad, y-2*pad-1))
 	cover.Resize(fyne.NewSize(size.Width, pad+1))
 	cover.Show()
@@ -182,7 +181,7 @@ func (c *DayColumn) PaintEdge() {
 			fill = color.Transparent
 		}
 		if _, _, _, a := fill.RGBA(); a == 0 {
-			fill = theme.Color(theme.ColorNameBackground)
+			fill = WindowBackground()
 		}
 		c.Clip.FillColor = fill
 		c.Clip.CornerRadius = c.Frame.CornerRadius

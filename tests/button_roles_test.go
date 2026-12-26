@@ -22,8 +22,8 @@ import (
 // Buttons are styled only through the roles in shell/buttons.go. A bare
 // HighImportance button, or the confirm button of a stock Fyne dialog, is
 // painted Fyne's default blue, which matches nothing else in the app. This
-// covers main.go and the shared code as well as the menus: the close prompt in
-// main.go was the one that slipped through when only menus were checked.
+// covers both apps' main.go and the shared code as well as the menus: the close
+// prompt in main.go was the one that slipped through when only menus were checked.
 func TestMenusStyleButtonsThroughShellRoles(t *testing.T) {
 	banned := map[string]string{
 		"widget.HighImportance":    "use shell.GitHubButton / shell.ConfirmButton, or a plain button (local)",
@@ -36,6 +36,7 @@ func TestMenusStyleButtonsThroughShellRoles(t *testing.T) {
 		"dialog.ShowCustomConfirm": "build the buttons with shell.DialogButtons",
 		"dialog.NewForm":           "build the buttons with shell.DialogButtons",
 		"dialog.ShowForm":          "build the buttons with shell.DialogButtons",
+		"widget.NewProgressBar":    "use shell.NewLoadingIndicator, shell.LoadBar or ui.ShareBar, which ease over shell.BarTime",
 	}
 	// The roles themselves, and the tab bar, are where Importance is set.
 	roleFiles := map[string]bool{"buttons.go": true, "confirmation_buttons.go": true, "navigation.go": true}

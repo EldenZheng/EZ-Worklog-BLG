@@ -241,18 +241,25 @@ type Config struct {
 	// The team epics last used to save support slates.
 	WeekendSlateEpic string `json:"weekend_slate_epic,omitempty"`
 	WeekdaySlateEpic string `json:"weekday_slate_epic,omitempty"`
-	// The EZ Chats menu's agents run every command without asking and can be
-	// reached by remote control. Both are saved as "off" switches, so they are
-	// on until the user turns them off.
-	AgentLimited   bool `json:"agent_limited,omitempty"`
-	AgentRemoteOff bool `json:"agent_remote_off,omitempty"`
+	// The EZ Chats menu's agents run every command without asking unless
+	// AgentLimited. Remote control reaches them only once the user turns it on,
+	// since whoever is signed in to the account can then run commands here. It is
+	// written down on or off: a file without it is an older build's (remoteKept).
+	AgentLimited bool `json:"agent_limited,omitempty"`
+	AgentRemote  bool `json:"agent_remote"`
 	// AgentsAtOnce is how many chats work at the same time; zero means
 	// DefaultAgentsAtOnce.
 	AgentsAtOnce int `json:"agents_at_once,omitempty"`
+	// LimitWaitOff leaves a chat that ran out of usage stopped, rather than
+	// having it go on by itself once the limit resets.
+	LimitWaitOff bool `json:"agent_limit_wait_off,omitempty"`
 	// PromptTemplates and SavedPaths are the buttons over a chat's message
 	// box. Null templates means the defaults; an empty list means none.
 	PromptTemplates []PromptTemplate `json:"prompt_templates"`
 	SavedPaths      []SavedPath      `json:"saved_paths,omitempty"`
+	// ChatFolders are folders whose chats are listed beside those of the repo
+	// folders. Null means the user's home folder; an empty list means none.
+	ChatFolders []string `json:"chat_folders"`
 	// AgentCommands are other agents, opened in a terminal.
 	AgentCommands []AgentCommand `json:"agent_commands,omitempty"`
 	// EnhancementOff takes EZ Worklog Enhancement off the bar.
@@ -261,9 +268,11 @@ type Config struct {
 	// the one the app opens on, blank for Log Work.
 	HiddenMenus []string `json:"hidden_menus,omitempty"`
 	StartMenu   string   `json:"start_menu,omitempty"`
-	// ChatFont is the font the chats' messages are set in (ChatFonts), ""
-	// for the first installed, ChatFontApp for the app's own.
-	ChatFont string `json:"chat_font,omitempty"`
+	// Mica shows the wallpaper, blurred and tinted by Windows 11, in the gaps
+	// between panels. It is read as the app starts.
+	Mica bool `json:"mica,omitempty"`
+	// BlackTheme uses opaque black surfaces independently of the desktop theme.
+	BlackTheme bool `json:"black_theme,omitempty"`
 	// ChatFiguresOff hides the limits and figures beside a chat.
 	ChatFiguresOff bool `json:"chat_figures_off,omitempty"`
 }
@@ -344,7 +353,26 @@ func (s *Store) LoadConfig() (Config, bool) {
 	}
 	// Unmarshal over defaults so missing keys keep their fallback.
 	_ = json.Unmarshal(data, &cfg)
+	if remoteKept(data) {
+		cfg.AgentRemote = true
+	}
 	return cfg, true
+}
+
+// remoteKept says a config file from before agent_remote goes on with remote
+// control. Builds up to v2.7.0 had it on for everyone and wrote down only that
+// it was turned off, so such a file holds no choice and counts as off. A
+// computer the app is built on is the exception: its developer keeps it on.
+func remoteKept(data []byte) bool {
+	var file struct {
+		Remote *bool `json:"agent_remote"`
+		Off    bool  `json:"agent_remote_off"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil || file.Remote != nil || file.Off {
+		return false
+	}
+	_, builtHere := FindAppSource()
+	return builtHere
 }
 
 func (s *Store) SaveConfig(cfg Config) error {

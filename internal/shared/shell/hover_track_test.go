@@ -118,3 +118,40 @@ func TestHoverTrackSlidesPastTooltips(t *testing.T) {
 		t.Fatal("the pointer leaving the window should take down the tooltip and the hover")
 	}
 }
+
+// Over a whole page the hover holds only close to the last control, not
+// anywhere between the first and the last. A control taken away lets go of it.
+func TestHoverTrackReachesOnlySoFar(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	track := NewHoverTrack()
+	track.InFront, track.Reach = true, fyne.NewSize(20, 10)
+	first := track.Button(widget.NewButton("First", nil), nil)
+	last := track.Button(widget.NewButton("Last", nil), nil)
+	column := container.New(layout.NewCustomPaddedVBoxLayout(200), first, last)
+	w := test.NewWindow(track.Layer(column))
+	t.Cleanup(w.Close)
+	w.Resize(fyne.NewSize(300, 400))
+	below := func(by float32) *desktop.MouseEvent {
+		return &desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: fyne.NewPos(5, first.Size().Height+by)}}
+	}
+	track.Over(first, true)
+	track.Over(first, false)
+	track.MouseMoved(below(5))
+	if track.current != first {
+		t.Fatal("close by, the last control should stay lit")
+	}
+	track.MouseMoved(below(60))
+	if track.current != nil {
+		t.Fatal("out of reach the hover should let go")
+	}
+	track.MouseMoved(below(5))
+	if track.current != nil {
+		t.Fatal("coming back near a control, without touching it, should not light it")
+	}
+	track.Over(last, true)
+	track.Drop(last)
+	if track.current != nil || len(track.members) != 1 {
+		t.Fatalf("a control taken away leaves %d members, lit %v", len(track.members), track.current)
+	}
+}

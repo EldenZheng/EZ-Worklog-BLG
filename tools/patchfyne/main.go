@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -143,10 +144,16 @@ func run(stage string) error {
 	if err := patchPainter(module.Dir, dependency); err != nil {
 		return err
 	}
+	if err := patchWindow(module.Dir, dependency); err != nil {
+		return err
+	}
 	if err := patchAnimationClock(module.Dir, dependency); err != nil {
 		return err
 	}
-	if err := patchFontScope(module.Dir, dependency); err != nil {
+	if err := patchFonts(module.Dir, dependency); err != nil {
+		return err
+	}
+	if err := patchEntry(module.Dir, dependency); err != nil {
 		return err
 	}
 	if err := patchOverridePrune(module.Dir, dependency); err != nil {
@@ -247,21 +254,52 @@ func patchAnimationClock(source, dependency string) error {
 	return nil
 }
 
-// patchFontScope keys the font cache by the font in use rather than by the
-// theme override around the text (see
-// _fynepatch/internal/painter/worklog_font_scope.go).
-func patchFontScope(source, dependency string) error {
-	const file = "internal/painter/font.go"
+// patchFile makes changes to one file, each to text found in it once.
+func patchFile(source, dependency, file string, changes []replacement) error {
 	code, err := readSource(source, file)
 	if err != nil {
 		return err
 	}
-	const original = "\tscope := \"\"\n\tif o != nil { // for overridden themes get the cache key right\n\t\tscope = cache.WidgetScopeID(o)\n\t}\n"
-	if strings.Count(code, original) != 1 {
-		return fmt.Errorf("review the font cache patch for this Fyne version")
+	for _, change := range changes {
+		if strings.Count(code, change.original) != 1 {
+			return fmt.Errorf("review %s for this Fyne version", change.review)
+		}
+		code = strings.Replace(code, change.original, change.replaced, 1)
 	}
-	code = strings.Replace(code, original, "\tscope := worklogFontScope(style, o)\n", 1)
 	return writePatched(dependency, file, code)
+}
+
+// patchFonts keys the font cache by the font in use rather than by the theme
+// override around the text (see _fynepatch/internal/painter/worklog_font_scope.go),
+// and draws a variable font in the weight asked for (worklog_font_weight.go).
+func patchFonts(source, dependency string) error {
+	return patchFile(source, dependency, "internal/painter/font.go", []replacement{
+		{"var shaper = &shaping.HarfbuzzShaper{}", "var shaper = &worklogShaper{}", "the shared text shaper"},
+		{"\tscope := \"\"\n\tif o != nil { // for overridden themes get the cache key right\n\t\tscope = cache.WidgetScopeID(o)\n\t}\n",
+			"\tscope := worklogFontScope(style, o)\n", "the font cache"},
+		{"\treturn loaded\n", "\treturn worklogWeighted(loaded, data)\n", "the font's weight"},
+	})
+}
+
+// patchEntry lets an entry's theme ask for a terminal's block cursor (see
+// _fynepatch/widget/worklog_block_cursor.go), and finds the letter under the
+// pointer in the font the text is drawn in.
+func patchEntry(source, dependency string) error {
+	if err := patchFile(source, dependency, "widget/selectable.go", []replacement{
+		{"fyne.MeasureText(str, textSize, s.style)", "worklogMeasure(s.provider, str, textSize, s.style)", "the width up to the pointer"},
+		{"fyne.MeasureText(string(text[i]), textSize, s.style)", "worklogMeasure(s.provider, string(text[i]), textSize, s.style)", "the width of the letter under the pointer"},
+	}); err != nil {
+		return err
+	}
+	return patchFile(source, dependency, "widget/entry.go", []replacement{
+		{"\tprovider, placeholder *RichText\n\tcontent               *entryContent\n}",
+			"\tprovider, placeholder *RichText\n\tcontent               *entryContent\n\n\tworklogLetter *canvas.Text // the one under a block cursor\n}", "the entry's fields"},
+		{"\t\tprovider, placeholder, e,\n\t}", "\t\tprovider, placeholder, e, nil,\n\t}", "the entry's renderer"},
+		{"\t\tif settings.ShowAnimations() {\n\t\t\tr.content.entry.cursorAnim.start()\n\t\t} else {\n",
+			"\t\tif settings.ShowAnimations() && !worklogBlock(th) {\n\t\t\tr.content.entry.cursorAnim.start()\n\t\t} else {\n\t\t\tr.content.entry.cursorAnim.stop()\n", "the entry's blinking cursor"},
+		{"\tr.cursor.Move(r.content.entry.CursorPosition())\n",
+			"\tr.cursor.Move(r.content.entry.CursorPosition())\n\tr.worklogBlockCursor()\n", "the entry's cursor"},
+	})
 }
 
 // patchRichText leaves room between the rows a RichText paragraph wraps onto,
@@ -271,12 +309,7 @@ func patchFontScope(source, dependency string) error {
 // It also sets and measures the text in its theme's own font when the theme
 // names one (_fynepatch/widget/worklog_text_font.go).
 func patchRichText(source, dependency string) error {
-	const file = "widget/richtext.go"
-	code, err := readSource(source, file)
-	if err != nil {
-		return err
-	}
-	for _, change := range []replacement{
+	return patchFile(source, dependency, "widget/richtext.go", []replacement{
 		{"\t\t\tyPos += lineSpacing\n\t\t}\n",
 			"\t\t\tyPos += lineSpacing\n\t\t} else if row < len(bounds)-1 { // Worklog: a paragraph's own rows\n\t\t\tyPos += worklogWrapSpacing(th)\n\t\t}\n", "the rich text's row spacing"},
 		{"\t\t\theight += lineSpacing\n\t\t}\n",
@@ -295,13 +328,9 @@ func patchRichText(source, dependency string) error {
 		// font is set where the renderer, which always knows it, fills the text.
 		{"\t\t\t\tto, _ := codeInlineText(obj)\n\t\t\t\tto.Text = txt\n",
 			"\t\t\t\tto, _ := codeInlineText(obj)\n\t\t\t\tto.Text = txt\n\t\t\t\tto.FontSource = worklogFontSource(r.obj, to.TextStyle)\n", "the rich text's text objects"},
-	} {
-		if strings.Count(code, change.original) != 1 {
-			return fmt.Errorf("review %s for this Fyne version", change.review)
-		}
-		code = strings.Replace(code, change.original, change.replaced, 1)
-	}
-	return writePatched(dependency, file, code)
+		{"size, _ = fyne.CurrentApp().Driver().RenderedTextSize(string(measureText), text.size(), text.Style.TextStyle, nil)",
+			"size = worklogMeasure(t, string(measureText), text.size(), text.Style.TextStyle)", "the rich text's width up to a column"},
+	})
 }
 
 // patchOverridePrune lets the cache forget the theme records of overrides no
@@ -341,9 +370,10 @@ func patchOverridePrune(source, dependency string) error {
 	return nil
 }
 
-// patchScrollBarInset lets a floating header cover a scroll's content while
-// its native scrollbar starts below the header, and keeps a scroll's edge
-// shades in the scroll's theme when they show again
+// patchScrollBarInset lets a floating header or footer cover a scroll's content
+// while its native scrollbar runs between them
+// (_fynepatch/internal/widget/worklog_scrollbar_inset.go), and keeps a scroll's
+// edge shades in the scroll's theme when they show again
 // (_fynepatch/internal/widget/worklog_scroll_shadow.go).
 func patchScrollBarInset(source, dependency string) error {
 	const file = "internal/widget/scroller.go"
@@ -352,9 +382,9 @@ func patchScrollBarInset(source, dependency string) error {
 		return err
 	}
 	for _, change := range []replacement{
-		{"scrollEndTimer *time.Timer", "scrollEndTimer *time.Timer\n\tworklogScrollBarTop float32", "the scroll inset field"},
+		{"scrollEndTimer *time.Timer", "scrollEndTimer *time.Timer\n\tworklogScrollBarTop, worklogScrollBarBottom float32", "the scroll inset fields"},
 		{"r.vertArea.Resize(fyne.NewSize(r.vertArea.MinSize().Width, size.Height))\n\t\tr.vertArea.Move(fyne.NewPos(scrollerSize.Width-r.vertArea.Size().Width, 0))",
-			"barTop := min(r.scroll.worklogScrollBarTop, max(0, size.Height-r.vertArea.MinSize().Height))\n\t\tr.vertArea.Resize(fyne.NewSize(r.vertArea.MinSize().Width, size.Height-barTop))\n\t\tr.vertArea.Move(fyne.NewPos(scrollerSize.Width-r.vertArea.Size().Width, barTop))", "the inset scrollbar layout"},
+			"barTop, barHeight := r.scroll.worklogBarSpan(size.Height, r.vertArea.MinSize().Height)\n\t\tr.vertArea.Resize(fyne.NewSize(r.vertArea.MinSize().Width, barHeight))\n\t\tr.vertArea.Move(fyne.NewPos(scrollerSize.Width-r.vertArea.Size().Width, barTop))", "the inset scrollbar layout"},
 		{"cache.Renderer(r.vertArea).Layout(scrollSize)", "cache.Renderer(r.vertArea).Layout(r.vertArea.Size())", "the scrollbar area refresh"},
 		{"scrollBarSize := th.Size(theme.SizeNameScrollBar)\n\tif scrollLength < contentLength {",
 			"scrollBarSize := th.Size(theme.SizeNameScrollBar)\n\ttrackLength := scrollLength\n\tif r.area.orientation == scrollBarOrientationVertical {\n\t\ttrackLength = r.area.Size().Height\n\t}\n\tif scrollLength < contentLength {", "the inset thumb track"},
@@ -519,12 +549,33 @@ var pictureChanges = []struct{ file, original, replaced string }{
 	{"internal/painter/gl/texture.go", "\treturn p.imgToTexture(tex, img.ScaleMode)\n", "\treturn p.worklogImageTexture(img, tex)\n"},
 }
 
-// patchPainter makes the blurChanges and the pictureChanges, which share a
-// file.
+// backdropChanges let a rectangle filled with the window's own background show
+// what is behind a window that can be seen through (see
+// _fynepatch/internal/painter/gl/worklog_see_through.go).
+var backdropChanges = []struct{ file, original, replaced string }{
+	{"internal/painter/gl/draw.go", "\tr, g, b, a := getFragmentColor(fill)\n",
+		"\tp.worklogUncover(fill)\n\tr, g, b, a := getFragmentColor(fill)\n"},
+}
+
+// patchWindow lets a window ask for Mica behind it before it is made, and hear
+// the pointer leave it (see worklog_mica_windows.go and worklog_pointer.go in
+// _fynepatch/internal/driver/glfw).
+func patchWindow(source, dependency string) error {
+	return patchFile(source, dependency, "internal/driver/glfw/window_desktop.go", []replacement{
+		{"\tlastWalkedTime time.Time\n}", "\tlastWalkedTime time.Time\n\n\tworklogMica bool // it asked for Mica behind it\n}", "the window's fields"},
+		{"\tglfw.WindowHint(glfw.AutoIconify, glfw.False)\n\tinitWindowHints()\n",
+			"\tglfw.WindowHint(glfw.AutoIconify, glfw.False)\n\tinitWindowHints()\n\tw.worklogAskForMica()\n", "what a window is made with"},
+		{"\t\tw.canvas.Painter().Init()\n", "\t\tw.canvas.Painter().Init()\n\t\tw.worklogShowMica()\n", "the window's painter"},
+		{"\twin.SetCursorPosCallback(w.mouseMoved)\n", "\twin.SetCursorPosCallback(w.mouseMoved)\n\twin.SetCursorEnterCallback(w.worklogPointer)\n", "what a window hears of the pointer"},
+	})
+}
+
+// patchPainter makes the blurChanges, the pictureChanges and the
+// backdropChanges, which share a file.
 func patchPainter(source, dependency string) error {
 	files := map[string]string{}
 	var order []string
-	for _, c := range append(blurChanges, pictureChanges...) {
+	for _, c := range slices.Concat(blurChanges, pictureChanges, backdropChanges) {
 		code, seen := files[c.file]
 		if !seen {
 			var err error

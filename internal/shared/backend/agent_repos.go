@@ -100,7 +100,7 @@ func SuggestClones(clones []LocalClone, title, issueURL string) []LocalClone {
 			// One word alone ("supplier") is too common; "supplier applet" is not.
 			score = 100
 		}
-		if strings.EqualFold(c.Repo, own) {
+		if own != "" && strings.EqualFold(c.Repo, own) {
 			score += 50
 		}
 		if score == 0 {

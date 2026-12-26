@@ -21,9 +21,6 @@ import (
 	"worklog/internal/shared/widgets"
 )
 
-// hoverFade is how long a hover change takes to blend in or out.
-const hoverFade = 180 * time.Millisecond
-
 // mixColor is a between a and b by share (0 is a, 1 is b), alpha included.
 func MixColor(a, b color.Color, share float32) color.Color {
 	x := color.NRGBAModel.Convert(a).(color.NRGBA)
@@ -37,14 +34,13 @@ func MixColor(a, b color.Color, share float32) color.Color {
 type Glow struct {
 	level float32
 	anim  *fyne.Animation
-	// Duration, when set, replaces the quick hover fade, as SlowFade does
-	// for the gentler highlights.
+	// Duration can override the duration of a fade.
 	Duration time.Duration
 }
 
 // SlowFade is how long the gentle highlights (outlines, a Delete's hover)
 // take to fade in or out.
-const SlowFade = 600 * time.Millisecond
+const SlowFade = widgets.MotionTime
 
 // Level is how far lit it is now, 0 to 1.
 func (g *Glow) Level() float32 { return g.level }
@@ -55,14 +51,14 @@ func (g *Glow) To(target float32, paint func(level float32)) { g.to(target, pain
 func (g *Glow) to(target float32, paint func(level float32)) {
 	if g.anim != nil {
 		g.anim.Stop()
+		g.anim = nil
 	}
 	from := g.level
-	length := hoverFade
+	length := widgets.MotionTime
 	if g.Duration > 0 {
 		length = g.Duration
 	}
-	if !animationsOn() {
-		g.anim = nil
+	if from == target || !animationsOn() {
 		g.level = target
 		paint(target)
 		return
@@ -73,6 +69,9 @@ func (g *Glow) to(target float32, paint func(level float32)) {
 			return
 		}
 		g.level = from + (target-from)*done
+		if done >= 1 {
+			g.anim = nil
+		}
 		paint(g.level)
 	})
 	anim.Curve = fyne.AnimationEaseInOut
@@ -378,6 +377,7 @@ type StripeBubble struct {
 	// brings padding of its own, as Kanban's footer captions do.
 	TightBottom bool
 	accent      color.Color
+	base, edge  color.Color // optional colours under the accent
 	bg          *canvas.Rectangle
 	stripe      *canvas.Rectangle
 	hover       Glow
@@ -409,11 +409,6 @@ func (b *StripeBubble) SetMatch(on bool) {
 	b.match.to(target, func(float32) { b.paint(b.hover.level) })
 }
 
-// MatchFill is the tint of a bubble lit in gold as a match.
-func MatchFill() color.Color {
-	return BlendColor(theme.Color(theme.ColorNameInputBackground), widgets.LogoGold, 0.34)
-}
-
 // Matched reports whether the bubble is edged in gold, or on its way to it.
 func (b *StripeBubble) Matched() bool { return b.matched }
 
@@ -426,17 +421,25 @@ const bubbleRadius = 10
 // BubbleFill and BubbleStroke are a bubble's tint and edge at rest and under
 // the pointer. The lighter pair is the Sprint Calendar's bubble.
 func BubbleFill(accent color.Color, hovered bool) color.Color {
+	return bubbleFill(theme.Color(theme.ColorNameInputBackground), accent, hovered)
+}
+
+func bubbleFill(base, accent color.Color, hovered bool) color.Color {
 	if hovered {
-		return BlendColor(theme.Color(theme.ColorNameInputBackground), accent, 0.24)
+		return BlendColor(base, accent, 0.24)
 	}
-	return BlendColor(theme.Color(theme.ColorNameInputBackground), accent, 0.10)
+	return BlendColor(base, accent, 0.10)
 }
 
 func BubbleStroke(accent color.Color, hovered bool) color.Color {
+	return bubbleStroke(theme.Color(theme.ColorNameInputBorder), accent, hovered)
+}
+
+func bubbleStroke(edge, accent color.Color, hovered bool) color.Color {
 	if hovered {
-		return BlendColor(theme.Color(theme.ColorNameInputBorder), accent, 0.65)
+		return BlendColor(edge, accent, 0.65)
 	}
-	return BlendColor(theme.Color(theme.ColorNameInputBorder), accent, 0.5)
+	return BlendColor(edge, accent, 0.5)
 }
 
 func NewStripeBubble(accent color.Color, body fyne.CanvasObject) *StripeBubble {
@@ -452,14 +455,24 @@ func NewStripeBubble(accent color.Color, body fyne.CanvasObject) *StripeBubble {
 	return b
 }
 
+// SetBaseColors changes the surface under the tint, including during a hover.
+func (b *StripeBubble) SetBaseColors(base, edge color.Color) {
+	b.base, b.edge = base, edge
+	b.paint(b.hover.level)
+}
+
 func (b *StripeBubble) paint(level float32) {
-	b.bg.FillColor = MixColor(BubbleFill(b.accent, false), BubbleFill(b.accent, true), level)
-	b.bg.StrokeColor = MixColor(BubbleStroke(b.accent, false), BubbleStroke(b.accent, true), level)
+	base, edge := b.base, b.edge
+	if base == nil || edge == nil {
+		base, edge = theme.Color(theme.ColorNameInputBackground), theme.Color(theme.ColorNameInputBorder)
+	}
+	b.bg.FillColor = MixColor(bubbleFill(base, b.accent, false), bubbleFill(base, b.accent, true), level)
+	b.bg.StrokeColor = MixColor(bubbleStroke(edge, b.accent, false), bubbleStroke(edge, b.accent, true), level)
 	b.stripe.FillColor = MixColor(color.Transparent, b.accent, level)
 	// A match is lit as a held card is, in gold: the gold tint, a gold edge
 	// and the gold bar slid in.
 	if m := b.match.level; m > 0 {
-		b.bg.FillColor = MixColor(b.bg.FillColor, MatchFill(), m)
+		b.bg.FillColor = MixColor(b.bg.FillColor, BlendColor(base, widgets.LogoGold, 0.34), m)
 		b.bg.StrokeColor = MixColor(b.bg.StrokeColor, widgets.LogoGold, m)
 		b.stripe.FillColor = MixColor(b.stripe.FillColor, widgets.LogoGold, m)
 	}
@@ -977,7 +990,7 @@ type Wipe struct {
 
 // NewWipe wraps content to be uncovered after delay.
 func NewWipe(content fyne.CanvasObject, delay time.Duration) *Wipe {
-	return NewWipeFor(content, delay, 280*time.Millisecond)
+	return NewWipeFor(content, delay, widgets.MotionTime)
 }
 
 // NewWipeFor is NewWipe taking span to uncover.

@@ -309,9 +309,13 @@ func (p *WorklogDatePicker) Refresh() {
 		firstDay := 7 + firstWd
 		days := grid.Objects[firstDay:]
 		arrive := p.motion.Arrival("picker", p.Month)
-		days = arrive.Reveal(days, shell.GridDelays(len(days), 7, firstWd), func(i int, share float32) {
-			p.motion.MeterShare(strconv.Itoa(i+1), share)
-		})
+		meters := make([]string, len(days))
+		for i := range meters {
+			meters[i] = strconv.Itoa(i + 1)
+		}
+		delays := shell.GridDelays(len(days), 7, firstWd)
+		arrive.FillMeters(&p.motion, meters, delays)
+		days = arrive.Reveal(days, delays, nil)
 		grid.Objects = append(grid.Objects[:firstDay], days...)
 	}
 	p.Grid.Objects = []fyne.CanvasObject{grid}

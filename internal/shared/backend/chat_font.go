@@ -6,20 +6,18 @@ import (
 	"runtime"
 )
 
-// ChatFont is a font the chat's messages can be set in, by its files. Bold,
+// ChatFont is a font the chats' messages can be set in, by its files. Bold,
 // Italic and BoldItalic are "" where the font has no such face; the regular one
-// stands in.
+// stands in. Bold is Regular again for a font with every weight in that file.
 type ChatFont struct {
 	Name                              string
 	Regular, Bold, Italic, BoldItalic string
 }
 
-// ChatFontApp is the choice that sets the messages in the app's own font.
-const ChatFontApp = "App font"
-
-// chatFontsFor are the fonts offered, most readable first, with the names of
-// their files on that system. Each is one the system ships with.
-func chatFontsFor(goos string) (dirs []string, fonts []ChatFont) {
+// terminalFonts are the fonts of that system's terminals, the first one wanted
+// first, by the names of their files: Cascadia Mono in Windows Terminal, where
+// PowerShell runs, Consolas in VS Code's, and Monaco on a Mac.
+func terminalFonts(goos string) (dirs []string, fonts []ChatFont) {
 	switch goos {
 	case "windows":
 		dirs = []string{filepath.Join(OrDefault(os.Getenv("WINDIR"), `C:\Windows`), "Fonts")}
@@ -27,28 +25,20 @@ func chatFontsFor(goos string) (dirs []string, fonts []ChatFont) {
 			dirs = append(dirs, filepath.Join(local, "Microsoft", "Windows", "Fonts"))
 		}
 		fonts = []ChatFont{
-			{"Segoe UI", "segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"},
-			{"Verdana", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"},
-			{"Tahoma", "tahoma.ttf", "tahomabd.ttf", "", ""},
-			{"Calibri", "calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf"},
-			{"Arial", "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"},
+			{"Cascadia Mono", "CascadiaMono.ttf", "CascadiaMono.ttf", "", ""},
+			{"Consolas", "consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"},
 		}
 	case "darwin":
-		dirs = []string{"/System/Library/Fonts/Supplemental", "/Library/Fonts"}
-		fonts = []ChatFont{
-			{"Verdana", "Verdana.ttf", "Verdana Bold.ttf", "Verdana Italic.ttf", "Verdana Bold Italic.ttf"},
-			{"Tahoma", "Tahoma.ttf", "Tahoma Bold.ttf", "", ""},
-			{"Arial", "Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf"},
-		}
+		dirs = []string{"/System/Library/Fonts/Supplemental", "/Library/Fonts", "/System/Library/Fonts"}
+		fonts = []ChatFont{{"Monaco", "Monaco.ttf", "", "", ""}}
 	}
 	return dirs, fonts
 }
 
-// ChatFonts are the fonts offered for the messages that are installed here,
-// with the full paths of their files. The first is the one used unless
-// Settings names another.
-func ChatFonts() []ChatFont {
-	dirs, fonts := chatFontsFor(runtime.GOOS)
+// TerminalFont is the terminal's font the chats are set in, with the full paths
+// of its files. False where none is installed: the app's own is used then.
+func TerminalFont() (ChatFont, bool) {
+	dirs, fonts := terminalFonts(runtime.GOOS)
 	find := func(name string) string {
 		if name == "" {
 			return ""
@@ -61,26 +51,9 @@ func ChatFonts() []ChatFont {
 		}
 		return ""
 	}
-	var found []ChatFont
 	for _, f := range fonts {
-		if f.Regular = find(f.Regular); f.Regular == "" {
-			continue
-		}
-		f.Bold, f.Italic, f.BoldItalic = find(f.Bold), find(f.Italic), find(f.BoldItalic)
-		found = append(found, f)
-	}
-	return found
-}
-
-// ChatFontNamed is the installed font Settings picked, the first installed when
-// it picked none, and false for the app's own font or one no longer installed.
-func ChatFontNamed(name string) (ChatFont, bool) {
-	if name == ChatFontApp {
-		return ChatFont{}, false
-	}
-	fonts := ChatFonts()
-	for _, f := range fonts {
-		if name == "" || f.Name == name {
+		if f.Regular = find(f.Regular); f.Regular != "" {
+			f.Bold, f.Italic, f.BoldItalic = find(f.Bold), find(f.Italic), find(f.BoldItalic)
 			return f, true
 		}
 	}

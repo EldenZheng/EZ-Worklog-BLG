@@ -168,16 +168,17 @@ func TestSettingsScreenshots(t *testing.T) {
 	picker := settings.OrgColorPicker(ui, "bigledger", shell.OrgColor(ui.Cfg, "bigledger"), nil)
 	captureSprintPNG(t, w, filepath.Join(dir, "settings-color-picker.png"))
 	picker.Hide()
-	var save *widget.Button
+	field := settingsField(t, w.Content(), "Blank keeps everything")
+	field.SetText("soon")
+	field.FocusLost()
 	walk(w.Content(), func(o fyne.CanvasObject) {
-		if b, ok := o.(*widget.Button); ok && b.Text == "Save settings" {
-			save = b
+		if s, ok := o.(*container.Scroll); ok && hasRenderedText(s.Content, "Worklog") {
+			s.ScrollToOffset(fyne.NewPos(0, field.Position().Y+1350))
 		}
 	})
-	if save == nil {
-		t.Fatal("save button missing")
-	}
-	save.OnTapped()
+	captureSprintPNG(t, w, filepath.Join(dir, "settings-refused.png"))
+	field.SetText("14")
+	field.FocusLost()
 	captureSprintPNG(t, w, filepath.Join(dir, "settings-saved.png"))
 }
 

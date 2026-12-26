@@ -23,7 +23,7 @@ import (
 func TestSprintIssuesScrollbarReachesTheBottomBelowTheHeader(t *testing.T) {
 	ui, _, issue := plannerFixture(t)
 	k := ui.Kanban
-	if _, patched := any(shell.PlannerScroll(k.CalendarIssueClip)).(interface{ WorklogSetVerticalBarInset(float32) }); !patched {
+	if _, patched := any(shell.PlannerScroll(k.CalendarIssueClip)).(interface{ WorklogSetVerticalBarInset(top, bottom float32) }); !patched {
 		t.Skip("uses the app scrollbar inset")
 	}
 	for i := range 24 {
@@ -197,7 +197,7 @@ func TestSprintCalendarSidebarAndDropColorsWithTopProgressMeters(t *testing.T) {
 	if headPos.X+trayHeading.Size().Width != scrollPos.X+trayScroll.Size().Width || headPos.Y+trayHeading.Size().Height <= scrollPos.Y {
 		t.Fatal("the heading should fill the tray's original width and overlap the cards")
 	}
-	if _, patched := any(trayScroll).(interface{ WorklogSetVerticalBarInset(float32) }); patched {
+	if _, patched := any(trayScroll).(interface{ WorklogSetVerticalBarInset(top, bottom float32) }); patched {
 		barTop := scrollPos.Y
 		for _, object := range test.WidgetRenderer(trayScroll).Objects() {
 			if _, bar := object.(fyne.Tappable); bar && object.Size().Height > 0 {
@@ -243,6 +243,7 @@ func TestSprintCalendarSidebarAndDropColorsWithTopProgressMeters(t *testing.T) {
 		t.Fatal("an available date should have a gold outline and tint")
 	}
 	at := fyne.CurrentApp().Driver().AbsolutePositionForObject(target.Object).Add(fyne.NewPos(10, 80))
+	before := target.Frame.StrokeWidth
 	driver.anims = nil
 	tray.HighlightDates(&at)
 	for _, anim := range driver.anims {
@@ -250,11 +251,11 @@ func TestSprintCalendarSidebarAndDropColorsWithTopProgressMeters(t *testing.T) {
 			anim.Tick(0.4)
 		}
 	}
-	if target.Frame.StrokeWidth != 4 || sameColor(target.Frame.FillColor, widgets.WithAlpha(widgets.LogoGold, 0.25)) {
-		t.Fatal("the outline should reach full width after 240 ms while the gold tint is still fading")
+	if target.Frame.StrokeWidth <= before || target.Frame.StrokeWidth >= 4 || sameColor(target.Frame.FillColor, widgets.WithAlpha(widgets.LogoGold, 0.25)) {
+		t.Fatal("the outline and gold tint should interpolate together")
 	}
 	shell.SettleFades()
-	if target.Frame.StrokeColor != widgets.LogoGold || target.Frame.FillColor != widgets.WithAlpha(widgets.LogoGold, 0.25) {
+	if target.Frame.StrokeWidth != 4 || target.Frame.StrokeColor != widgets.LogoGold || target.Frame.FillColor != widgets.WithAlpha(widgets.LogoGold, 0.25) {
 		t.Fatal("the active target should deepen the gold tint")
 	}
 	tray.MouseOut()

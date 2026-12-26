@@ -122,7 +122,7 @@ func (p *page) slideSection(panel fyne.CanvasObject, open, final bool) {
 
 // sectionSlide is how long a section under the charts takes to fold open or
 // shut, the page panning along with it.
-const sectionSlide = 600 * time.Millisecond
+const sectionSlide = shell.MorphTime
 
 // foldSection is a panel under the charts whose gold heading folds its body
 // away and back, as Log Work's Saved locally does. open keeps whether it is
@@ -317,7 +317,7 @@ func (v *view) issueList() section {
 	header := container.NewStack()
 	viewBody := container.NewVBox(header, widget.NewSeparator(), rows)
 	slide := shell.NewMorph(viewBody)
-	slide.Duration = 600 * time.Millisecond
+	slide.Duration = shell.MorphTime
 	var shown []Item
 	mode := shell.NewUnderlineTabs([]string{"Issues", "Gantt"}, nil)
 	mode.Selected = "Issues"

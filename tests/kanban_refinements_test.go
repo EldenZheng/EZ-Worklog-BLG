@@ -120,7 +120,7 @@ func TestSprintRefreshSpinsOnClickWithoutHoverAndSurvivesRedraw(t *testing.T) {
 				}
 				var settle *fyne.Animation
 				for _, animation := range driver.animations {
-					if animation.Duration > 450*time.Millisecond && animation.Duration < 500*time.Millisecond && animation.Curve(.5) == .75 {
+					if animation.Duration == 600*time.Millisecond && animation.Curve(.5) == .75 {
 						settle = animation
 					}
 				}

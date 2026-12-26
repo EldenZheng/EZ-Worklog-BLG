@@ -2,9 +2,12 @@ package tests
 
 import (
 	"errors"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +16,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -37,6 +41,8 @@ type stubAgent struct {
 	closed  bool
 	refuse  error
 	models  []string // those it was switched to
+	efforts []string // as models
+	remotes []bool   // as models
 }
 
 func (s *stubAgent) Send(text string, images []string) error {
@@ -46,10 +52,17 @@ func (s *stubAgent) Send(text string, images []string) error {
 	s.sent, s.images = append(s.sent, text), append(s.images, images...)
 	return nil
 }
-func (s *stubAgent) Stop() error          { s.stopped = true; return nil }
-func (s *stubAgent) SetRemote(bool) error { return nil }
+func (s *stubAgent) Stop() error { s.stopped = true; return nil }
+func (s *stubAgent) SetRemote(on bool) error {
+	s.remotes = append(s.remotes, on)
+	return nil
+}
 func (s *stubAgent) SetModel(m string) error {
 	s.models = append(s.models, m)
+	return nil
+}
+func (s *stubAgent) SetEffort(e string) error {
+	s.efforts = append(s.efforts, e)
 	return nil
 }
 func (s *stubAgent) Close() { s.closed = true }
@@ -93,16 +106,45 @@ func sessionsPage(t *testing.T) (*shell.UI, *[]*stubAgent, string) {
 		`{"type":"session_meta","payload":{"id":"22222222-bbbb","cwd":"`+slashed+`","source":"vscode"}}`,
 		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"How does stock work?"}]}}}`)
 
+	agents, w := stubAgents(t)
+	ui := &shell.UI{Store: backend.NewStore(tempDir(t)), Win: w, CalMonth: "2026-12", RepMonth: "2026-12"}
+	ui.Cfg = backend.Config{RepoFolders: []string{repos}, SavedPaths: []backend.SavedPath{
+		{Name: "Team rules", Path: clone}, {Name: "Stock notes", Path: clone, Repo: "stock-applet"}}}
+	assemble.BuildAllTabs(ui)
+	w.SetContent(ui.Tabs)
+	w.Resize(fyne.NewSize(1300, 800))
+	ui.Tabs.SelectName(shell.SessionsTabName)
+	sessions.Open(ui)
+	return ui, agents, clone
+}
+
+// stubAgents puts stub agents in the place of Claude and Codex, with a window
+// for the page that chats with them.
+func stubAgents(t *testing.T) (*[]*stubAgent, fyne.Window) {
+	t.Helper()
 	var agents []*stubAgent
 	start, inline, fetch := backend.StartAgentChat, shell.RunAsyncInline, backend.FetchIssueInfo
-	plan, installed := backend.FetchAgentPlan, backend.InstalledAgents
+	plan, installed, versions, update := backend.FetchAgentPlan, backend.InstalledAgents, backend.FetchAgentVersions, backend.UpdateAgent
+	limits := backend.FetchAgentLimits
+	backend.FetchAgentLimits = func(string, bool) (backend.AgentPlan, error) { return backend.AgentPlan{}, backend.ErrNotRunning }
 	backend.InstalledAgents = func() []string { return backend.Agents }
+	backend.FetchAgentVersions = func(agent string) backend.AgentVersions {
+		if agent == backend.AgentCodex {
+			return backend.AgentVersions{Installed: "0.179.0", Latest: "0.179.0"}
+		}
+		return backend.AgentVersions{Installed: "2.1.353", Latest: "2.1.355"}
+	}
+	backend.UpdateAgent = func(agent string, _ backend.UpdateProgress) (string, error) {
+		t.Fatalf("%s was updated", agent)
+		return "", nil
+	}
 	backend.FetchAgentPlan = func(agent string) (backend.AgentPlan, error) {
 		if agent == backend.AgentCodex {
 			return backend.AgentPlan{Plan: "Plus", Limits: []backend.AgentLimit{{Name: "5 hours", Used: 92, Resets: time.Now().Add(time.Hour)}, {Name: "Week", Used: 28, Resets: time.Now().Add(80 * time.Hour)}}}, nil
 		}
 		return backend.AgentPlan{Plan: "Pro", Model: "claude-opus-5-5", Window: 1000000,
-			Models: []backend.AgentModel{{ID: "default", Name: "Default (Opus 5.5)", Model: "claude-opus-5-5", Default: true}, {ID: "haiku", Name: "Haiku", Model: "claude-haiku-5-5"}},
+			Models: []backend.AgentModel{{ID: "default", Name: "Default (Opus 5.5)", Model: "claude-opus-5-5", Default: true, Efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+				{ID: "haiku", Name: "Haiku", Model: "claude-haiku-5-5", Efforts: []string{"low", "high"}}}, Effort: "xhigh",
 			Limits: []backend.AgentLimit{{Name: "5 hours", Used: 78, Resets: time.Now().Add(time.Hour)}, {Name: "Week", Used: 50, Resets: time.Now().Add(80 * time.Hour)}}}, nil
 	}
 	backend.FetchIssueInfo = func(ref string) (backend.IssueInfo, error) {
@@ -116,21 +158,13 @@ func sessionsPage(t *testing.T) (*shell.UI, *[]*stubAgent, string) {
 	shell.RunAsyncInline = true
 	a := test.NewApp()
 	a.Settings().SetTheme(shell.GoldTheme{Theme: theme.DefaultTheme()})
-	w := a.NewWindow("t")
-	ui := &shell.UI{Store: backend.NewStore(tempDir(t)), Win: w, CalMonth: "2026-12", RepMonth: "2026-12"}
-	ui.Cfg = backend.Config{RepoFolders: []string{repos}, SavedPaths: []backend.SavedPath{
-		{Name: "Team rules", Path: clone}, {Name: "Stock notes", Path: clone, Repo: "stock-applet"}}}
-	assemble.BuildAllTabs(ui)
-	w.SetContent(ui.Tabs)
-	w.Resize(fyne.NewSize(1300, 800))
 	t.Cleanup(func() {
 		backend.StartAgentChat, shell.RunAsyncInline, backend.FetchIssueInfo = start, inline, fetch
-		backend.FetchAgentPlan, backend.InstalledAgents = plan, installed
+		backend.FetchAgentPlan, backend.InstalledAgents, backend.FetchAgentLimits = plan, installed, limits
+		backend.FetchAgentVersions, backend.UpdateAgent = versions, update
 		a.Quit()
 	})
-	ui.Tabs.SelectName(shell.SessionsTabName)
-	sessions.Open(ui)
-	return ui, &agents, clone
+	return &agents, a.NewWindow("t")
 }
 
 func shows(ui *shell.UI, text string) bool {
@@ -234,7 +268,7 @@ func snapshot(t *testing.T, ui *shell.UI, name string) {
 }
 
 // A saved chat opens at its end; a message starts its agent, resuming that
-// conversation without prompts and with remote control on.
+// conversation without prompts and out of remote control's reach.
 func TestSessionsOpenAndAnswer(t *testing.T) {
 	ui, agents, clone := sessionsPage(t)
 	if !shows(ui, "Fix the sales total") || !shows(ui, "How does stock work?") {
@@ -254,7 +288,7 @@ func TestSessionsOpenAndAnswer(t *testing.T) {
 		t.Fatalf("%d agents started", len(*agents))
 	}
 	s := (*agents)[0]
-	if s.options.SessionID != "11111111-aaaa" || s.options.Limited || !s.options.Remote || s.options.Dir != filepath.ToSlash(clone) && s.options.Dir != clone {
+	if s.options.SessionID != "11111111-aaaa" || s.options.Limited || s.options.Remote || s.options.Dir != filepath.ToSlash(clone) && s.options.Dir != clone {
 		t.Errorf("started with %+v", s.options)
 	}
 	if len(s.sent) != 1 || s.sent[0] != "And with two lines?" {
@@ -279,10 +313,9 @@ func TestSessionsOpenAndAnswer(t *testing.T) {
 		y := fyne.CurrentApp().Driver().AbsolutePositionForObject(o).Y
 		return y, y + o.Size().Height
 	}
-	if box, _ := at("Prompts"); true {
-		if _, end := at("Running Bash"); end > box {
-			t.Errorf("the last line ends at %.0f, behind the message box at %.0f", end, box)
-		}
+	box := fyne.CurrentApp().Driver().AbsolutePositionForObject(messageBox(t, ui).(fyne.CanvasObject)).Y
+	if _, end := at("Running Bash"); end > box {
+		t.Errorf("the last line ends at %.0f, behind the message box at %.0f", end, box)
 	}
 	snapshot(t, ui, "sessions-working")
 	pressButton(t, ui, "Stop")
@@ -394,6 +427,19 @@ func TestSessionsCreateWorklog(t *testing.T) {
 	snapshot(t, ui, "sessions-worklog")
 	if !has() {
 		t.Fatal("the worklog has no Create worklog button")
+	}
+	// An answer to a message that asks for none is not a worklog, however it
+	// is written.
+	send("what is left now?", "- Ship it.\n- Tell the team.")
+	offers := 0
+	findObject(ui.Win.Canvas().Content(), func(o fyne.CanvasObject) bool {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Create worklog" {
+			offers++
+		}
+		return false
+	})
+	if offers != 1 {
+		t.Errorf("%d answers offer a worklog, want the one asked for", offers)
 	}
 	pressButton(t, ui, "Create worklog")
 	if ui.Tabs.Selected().Text != shell.LogWorkTabName {
@@ -648,10 +694,209 @@ func TestChatModelIsChanged(t *testing.T) {
 	}
 }
 
+// The model and effort can be picked in the form, before the chat starts, even
+// when the agent says its models only once the form is open.
+func TestNewChatStartsOnTheModelPicked(t *testing.T) {
+	ui, agents, clone := sessionsPage(t)
+	issueRemote(t, clone)
+	known, _ := backend.FetchAgentPlan(backend.AgentClaude)
+	backend.FetchAgentPlan = func(string) (backend.AgentPlan, error) { return backend.AgentPlan{}, nil }
+	readLimitsAgain(t, ui)
+	shell.Hooks.StartSession(ui, shell.SessionIssue{Title: "Sales applet: total is wrong", URL: "https://github.com/acme/tracker/issues/42"})
+	picker := func(named string) *shell.GoldSelect {
+		s, _ := findObject(ui.Win.Canvas().Overlays().Top(), func(o fyne.CanvasObject) bool {
+			s, ok := o.(*shell.GoldSelect)
+			return ok && s.PlaceHolder == named
+		}).(*shell.GoldSelect)
+		return s
+	}
+	if picker("Model") != nil || picker("Effort") != nil {
+		t.Error("the form offers models before any are known")
+	}
+	backend.FetchAgentPlan = func(agent string) (backend.AgentPlan, error) {
+		if agent == backend.AgentCodex {
+			return backend.AgentPlan{Models: []backend.AgentModel{{ID: "gpt-x", Name: "GPT X", Model: "gpt-x", Default: true, Efforts: []string{"low"}}}}, nil
+		}
+		return known, nil
+	}
+	readLimitsAgain(t, ui)
+	if model, effort := picker("Model"), picker("Effort"); model == nil || effort == nil ||
+		model.Selected != "Default (Opus 5.5)" || effort.Selected != "Extra high effort" {
+		t.Fatalf("the form shows %+v and %+v", model, effort)
+	}
+	time.Sleep(50 * time.Millisecond)
+	snapshot(t, ui, "sessions-start-model")
+
+	// Another agent has models of its own, and forgets what was picked.
+	agent := picker("Pick an agent")
+	picker("Effort").SetSelected("Max effort")
+	agent.SetSelected(backend.AgentLabel(backend.AgentCodex))
+	if got := picker("Model").Options; !slices.Equal(got, []string{"GPT X"}) {
+		t.Errorf("Codex offers %q", got)
+	}
+	agent.SetSelected(backend.AgentLabel(backend.AgentClaude))
+	if got := picker("Effort").Selected; got != "Extra high effort" {
+		t.Errorf("back on Claude at %q", got)
+	}
+
+	// A model that cannot think at the level picked drops it.
+	picker("Effort").SetSelected("Max effort")
+	picker("Model").SetSelected("Haiku")
+	if got := picker("Effort"); got.Selected != "" || len(got.Options) != 2 {
+		t.Errorf("on Haiku: %q of %q", got.Selected, got.Options)
+	}
+	picker("Effort").SetSelected("High effort")
+	pressButton(t, ui, "Start chat")
+	if len(*agents) != 1 {
+		t.Fatalf("%d agents started", len(*agents))
+	}
+	if o := (*agents)[0].options; o.Agent != backend.AgentClaude || o.Model != "haiku" || o.Effort != "high" {
+		t.Errorf("started %s on %q at %q", o.Agent, o.Model, o.Effort)
+	}
+	for _, want := range []string{"Haiku", "High effort"} {
+		if findObject(ui.Win.Canvas().Content(), func(o fyne.CanvasObject) bool {
+			s, ok := o.(*shell.GoldSelect)
+			return ok && s.Selected == want
+		}) == nil {
+			t.Errorf("the chat does not show %s", want)
+		}
+	}
+}
+
+// readLimitsAgain presses the refresh button over the limits.
+func readLimitsAgain(t *testing.T, ui *shell.UI) {
+	t.Helper()
+	again := findObject(ui.Win.Canvas().Content(), func(o fyne.CanvasObject) bool {
+		b, ok := o.(*widget.Button)
+		return ok && b.Text == "" && b.Icon != nil && b.Icon.Name() == theme.ViewRefreshIcon().Name()
+	})
+	if again == nil {
+		t.Fatal("the limits cannot be read again")
+	}
+	test.Tap(again.(*widget.Button))
+}
+
+// Claude resumes a chat on the model it last had, even one since replaced, so
+// it is started on the one the picker shows.
+func TestSavedChatRunsOnTheModelShown(t *testing.T) {
+	model := func(id, name, resolved string) backend.AgentModel {
+		return backend.AgentModel{ID: id, Name: name, Model: resolved, Default: id == "default"}
+	}
+	newer := []backend.AgentModel{model("default", "Default (Opus 5.6)", "claude-opus-5-6"), model("sonnet", "Sonnet 5.6", "claude-sonnet-5-6")}
+	sonnet := []backend.AgentModel{model("default", "Default (Sonnet 5.6)", "claude-sonnet-5-6"), model("opus", "Opus 5.6", "claude-opus-5-6")}
+	old := model("claude-opus-5-5", "Opus 5.5", "claude-opus-5-5")
+	old.Old = true
+	// The saved chat was last answered by Opus 5.5.
+	for name, c := range map[string]struct {
+		plan        backend.AgentPlan
+		shown, told string
+		options     int
+	}{
+		"replaced by the default":       {backend.AgentPlan{Model: "claude-opus-5-6", Models: append(slices.Clone(newer), old)}, "Default (Opus 5.6)", "default", 2},
+		"replaced by another":           {backend.AgentPlan{Model: "claude-sonnet-5-6", Models: sonnet}, "Opus 5.6", "opus", 2},
+		"still the one in the settings": {backend.AgentPlan{Model: "claude-opus-5-5", Models: append(slices.Clone(newer), old)}, "Opus 5.5", "claude-opus-5-5", 3},
+		"its kind is gone":              {backend.AgentPlan{Model: "claude-sonnet-5-6", Models: sonnet[:1]}, "Default (Sonnet 5.6)", "default", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ui, agents, _ := sessionsPage(t)
+			backend.FetchAgentPlan = func(string) (backend.AgentPlan, error) { return c.plan, nil }
+			readLimitsAgain(t, ui)
+			openChat(t, ui, "Fix the sales total")
+			picker := findObject(ui.Win.Canvas().Content(), func(o fyne.CanvasObject) bool {
+				s, ok := o.(*shell.GoldSelect)
+				return ok && s.PlaceHolder == "Model"
+			}).(*shell.GoldSelect)
+			if picker.Selected != c.shown || len(picker.Options) != c.options {
+				t.Errorf("shows %q of %q", picker.Selected, picker.Options)
+			}
+			test.Type(messageBox(t, ui), "hi")
+			pressButton(t, ui, "Send")
+			if got := (*agents)[0].options.Model; got != c.told {
+				t.Errorf("shows %q and started on %q", picker.Selected, got)
+			}
+		})
+	}
+}
+
+// A chat resumed before the models were known is put on the one shown once they
+// are, and only then.
+func TestSavedChatIsToldItsModelLate(t *testing.T) {
+	ui, agents, _ := sessionsPage(t)
+	known, _ := backend.FetchAgentPlan(backend.AgentClaude)
+	plan := backend.AgentPlan{}
+	backend.FetchAgentPlan = func(string) (backend.AgentPlan, error) { return plan, nil }
+	readLimitsAgain(t, ui)
+	openChat(t, ui, "Fix the sales total")
+	test.Type(messageBox(t, ui), "hi")
+	pressButton(t, ui, "Send")
+	agent := (*agents)[0]
+	if agent.options.Model != "" || len(agent.models) != 0 {
+		t.Fatalf("started on %q, then %q", agent.options.Model, agent.models)
+	}
+	plan = known
+	readLimitsAgain(t, ui)
+	readLimitsAgain(t, ui)
+	if !slices.Equal(agent.models, []string{"default"}) {
+		t.Errorf("told %q", agent.models)
+	}
+}
+
+// How hard the agent thinks is picked under the model: the levels are the
+// model's own, and the one shown is the user's setting until one is picked.
+func TestChatEffortIsChanged(t *testing.T) {
+	ui, agents, _ := sessionsPage(t)
+	openChat(t, ui, "Fix the sales total")
+	efforts := func() *shell.GoldSelect {
+		s := findObject(ui.Win.Canvas().Content(), func(o fyne.CanvasObject) bool {
+			s, ok := o.(*shell.GoldSelect)
+			return ok && s.PlaceHolder == "Effort"
+		})
+		if s == nil {
+			t.Fatal("the chat has no effort picker")
+		}
+		return s.(*shell.GoldSelect)
+	}
+	models := findObject(ui.Win.Canvas().Content(), func(o fyne.CanvasObject) bool {
+		s, ok := o.(*shell.GoldSelect)
+		return ok && s.PlaceHolder == "Model"
+	}).(*shell.GoldSelect)
+	snapshot(t, ui, "chat-effort")
+	if got := efforts(); !got.Visible() || got.Selected != "Extra high effort" || len(got.Options) != 5 {
+		t.Fatalf("shows %q of %q", got.Selected, got.Options)
+	}
+	efforts().SetSelected("Max effort")
+	test.Type(messageBox(t, ui), "hi")
+	pressButton(t, ui, "Send")
+	agent := (*agents)[0]
+	if agent.options.Effort != "max" || len(agent.efforts) != 0 {
+		t.Errorf("started at %q, then %q", agent.options.Effort, agent.efforts)
+	}
+	efforts().SetSelected("Low effort")
+	if !slices.Equal(agent.efforts, []string{"low"}) {
+		t.Errorf("switched to %q", agent.efforts)
+	}
+	// A model that can think at it keeps it; one that cannot goes back to the
+	// user's setting, which Haiku does not offer either.
+	models.SetSelected("Haiku")
+	if got := efforts(); got.Selected != "Low effort" || !slices.Equal(got.Options, []string{"Low effort", "High effort"}) {
+		t.Errorf("on Haiku: %q of %q", got.Selected, got.Options)
+	}
+	models.SetSelected("Default (Opus 5.5)")
+	efforts().SetSelected("Max effort")
+	models.SetSelected("Haiku")
+	if got := efforts().Selected; got != "" {
+		t.Errorf("Haiku shows %q, which it cannot do", got)
+	}
+	agent.say(backend.ChatEvent{Kind: backend.ChatEffort, Err: errors.New("not for this model")})
+	if !shows(ui, "not for this model") {
+		t.Error("a refused effort goes unsaid")
+	}
+}
+
 func TestSessionsSettingsAndTempFiles(t *testing.T) {
 	ui, _, _ := sessionsPage(t)
 	old := backend.TempFolder
-	dir := t.TempDir()
+	dir := tempDir(t)
 	backend.TempFolder = func() string { return dir }
 	t.Cleanup(func() { backend.TempFolder = old })
 	month := time.Now().Add(-30 * 24 * time.Hour)
@@ -682,10 +927,24 @@ func TestSessionsSettingsAndTempFiles(t *testing.T) {
 	snapshot(t, ui, "temp-files")
 	pressButton(t, ui, "Delete")
 	pressButton(t, ui, "Delete")
-	left, _ := os.ReadDir(dir)
-	if len(left) != 1 || left[0].Name() != "today.log" {
+	var left []os.DirEntry
+	if !settles(func() bool {
+		left, _ = os.ReadDir(dir)
+		return len(left) == 1 && left[0].Name() == "today.log"
+	}) {
 		t.Errorf("left behind: %v", left)
 	}
+}
+
+// settles waits for a folder to be as done says after a delete. Windows can
+// list a deleted file for a moment longer while a virus scanner has it open.
+func settles(done func() bool) bool {
+	for deadline := time.Now().Add(3 * time.Second); !done(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+	return true
 }
 
 // The figures beside a chat say what is left of the limits and what the chat
@@ -895,6 +1154,19 @@ func TestEnhancementRebuildsTheApp(t *testing.T) {
 		b, ok := o.(*widget.Button)
 		return ok && b.Visible() && b.Icon != nil && b.Icon.Name() == theme.ContentAddIcon().Name()
 	})
+	// The + washes gold over the shared slow fade, as the menu's other controls
+	// do, rather than snapping on.
+	if fade := reflect.ValueOf(plus).Elem().FieldByName("worklogHoverFade").Int(); time.Duration(fade) != shell.SlowFade {
+		t.Errorf("the + fades its hover over %v", time.Duration(fade))
+	}
+	// Its gold icon stays readable: the wash under the pointer is faint gold,
+	// not the solid gold of other quiet buttons.
+	plus.(*widget.Button).MouseIn(&desktop.MouseEvent{})
+	wash := color.NRGBAModel.Convert(test.WidgetRenderer(plus.(*widget.Button)).Objects()[0].(*canvas.Rectangle).FillColor).(color.NRGBA)
+	if wash.A == 0 || wash.A > 0x60 || !(wash.R > wash.G && wash.G > wash.B) {
+		t.Errorf("the + should wash a faint gold under the pointer, got %v", wash)
+	}
+	plus.(*widget.Button).MouseOut()
 	test.Tap(plus.(*widget.Button))
 	form := ui.Win.Canvas().Overlays().Top()
 	if form == nil || contains(labels(form), "Repository") {
@@ -1133,7 +1405,112 @@ func TestChatTempFilesAreListedAndDeleted(t *testing.T) {
 	}
 	snapshot(t, ui, "chat-temp-ask")
 	pressButton(t, ui, "Delete")
-	if entries, _ := os.ReadDir(tasks); len(entries) != 0 || !shows(ui, "None left by this chat.") {
-		t.Errorf("%d left, or still listed", len(entries))
+	if !settles(func() bool {
+		sessions.Open(ui) // reads what is left again
+		entries, _ := os.ReadDir(tasks)
+		return len(entries) == 0 && shows(ui, "None left by this chat.")
+	}) {
+		entries, _ := os.ReadDir(tasks)
+		t.Errorf("left or still listed: %v", entries)
+	}
+}
+
+// Close session ends the agent the app runs for the chat and the terminal
+// running it, and asks first while the agent is at work.
+func TestChatSessionCloses(t *testing.T) {
+	ui, agents, _ := sessionsPage(t)
+	oldOpen, oldClose := backend.OpenInTerminal, backend.CloseChatTerminals
+	t.Cleanup(func() { backend.OpenInTerminal, backend.CloseChatTerminals = oldOpen, oldClose })
+	var opened []string
+	backend.OpenInTerminal = func(dir, line string) error { opened = append(opened, line); return nil }
+	terminals := 1
+	var asked []string
+	backend.CloseChatTerminals = func(id string) (int, error) {
+		asked = append(asked, id)
+		n := terminals
+		terminals = 0
+		return n, nil
+	}
+	openChat(t, ui, "Fix the sales total")
+	box := messageBox(t, ui)
+	test.Type(box, "hi")
+	pressButton(t, ui, "Send")
+	agent := (*agents)[0]
+	agent.answer("Hello.")
+	pressButton(t, ui, "Close session")
+	if !agent.closed || !slices.Equal(asked, []string{"11111111-aaaa"}) || !shows(ui, "Session closed, with the terminal running it") {
+		t.Fatalf("closed %v, terminals asked for %q", agent.closed, asked)
+	}
+	if hasButton(ui, "Close session") {
+		t.Error("Close session stays with nothing running")
+	}
+	pressButton(t, ui, "Open in terminal")
+	if len(opened) != 1 || !hasButton(ui, "Close session") {
+		t.Fatalf("opened %q, and Close session is not offered", opened)
+	}
+	// One at work is asked about.
+	ui.Win.Canvas().Focus(box)
+	test.Type(box, "and now?")
+	pressButton(t, ui, "Send")
+	busy := (*agents)[1]
+	pressButton(t, ui, "Close session")
+	if ui.Win.Canvas().Overlays().Top() == nil || busy.closed {
+		t.Fatal("a working agent was closed without asking")
+	}
+	snapshot(t, ui, "chat-close-session")
+	pressButton(t, ui, "Close anyway")
+	if !busy.closed || !shows(ui, "Session closed. The next message") {
+		t.Error("the working agent was not closed")
+	}
+}
+
+// The limits say which version of each agent is installed and offer a newer
+// one, which is installed once no chat with that agent works: those the app
+// holds are closed first, and start again on their next message.
+func TestAgentUpdatesFromTheLimits(t *testing.T) {
+	ui, agents, _ := sessionsPage(t)
+	openChat(t, ui, "Fix the sales total")
+	box := messageBox(t, ui)
+	test.Type(box, "hi")
+	pressButton(t, ui, "Send")
+	agent := (*agents)[0]
+	snapshot(t, ui, "chat-agent-update")
+	if !shows(ui, "2.1.355 is out.") || !hasButton(ui, "Update to 2.1.355") || !shows(ui, "0.179.0") {
+		t.Fatal("the limits do not offer Claude's update")
+	}
+	if shows(ui, "0.179.0 is out.") {
+		t.Error("Codex, which is current, is offered an update")
+	}
+	var updated []string
+	backend.UpdateAgent = func(agent string, on backend.UpdateProgress) (string, error) {
+		updated = append(updated, agent)
+		if !hasButton(ui, "Updating…") || !shows(ui, "Downloading. This can take several minutes.") {
+			t.Error("the update does not say it is under way")
+		}
+		on(150<<20, 300<<20)
+		if want := "Downloaded " + backend.FormatBytes(150<<20) + " of about " + backend.FormatBytes(300<<20); !shows(ui, want) {
+			t.Errorf("the update does not say %q", want)
+		}
+		snapshot(t, ui, "chat-agent-updating")
+		on(310<<20, 300<<20)
+		if want := "Downloaded " + backend.FormatBytes(310<<20); !shows(ui, want) {
+			t.Errorf("the update does not say %q", want)
+		}
+		backend.FetchAgentVersions = func(string) backend.AgentVersions {
+			return backend.AgentVersions{Installed: "2.1.355", Latest: "2.1.355"}
+		}
+		return "Successfully updated from 2.1.353 to version 2.1.355", nil
+	}
+	pressButton(t, ui, "Update to 2.1.355")
+	if len(updated) != 0 || agent.closed || !shows(ui, "is working in a chat") {
+		t.Fatalf("updated %q while the agent worked", updated)
+	}
+	agent.answer("Hello.")
+	pressButton(t, ui, "Update to 2.1.355")
+	if !slices.Equal(updated, []string{backend.AgentClaude}) || !agent.closed {
+		t.Fatalf("updated %q, chat closed %v", updated, agent.closed)
+	}
+	if !shows(ui, "Successfully updated from 2.1.353 to version 2.1.355") || hasButton(ui, "Update to 2.1.355") {
+		t.Error("the update does not say it is done")
 	}
 }

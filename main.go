@@ -50,8 +50,10 @@ func main() {
 	if exe, err := backend.ExecutablePath(); err == nil {
 		backend.RemovePreviousBinary(exe)
 	}
+	store := backend.NewStore(shell.DataDir())
+	cfg, has := store.LoadConfig()
 	a := app.NewWithID("com.eldenz.worklog")
-	a.Settings().SetTheme(shell.GoldTheme{Theme: theme.DefaultTheme()})
+	a.Settings().SetTheme(shell.GoldTheme{Theme: theme.DefaultTheme(), Black: cfg.BlackTheme})
 	a.SetIcon(fyne.NewStaticResource("icon.png", shell.AppIconPNG))
 	w := a.NewWindow(shell.WindowTitle)
 	// The size to come back to if the window is un-maximised. Only Windows gets
@@ -64,8 +66,7 @@ func main() {
 	w.Resize(size)
 	w.CenterOnScreen()
 
-	store := backend.NewStore(shell.DataDir())
-	cfg, has := store.LoadConfig()
+	shell.ShowMica(w, cfg)
 	// Once, on the first start after the worklog SOP: entries already waiting
 	// to be pushed, with commits on GitHub, are tagged legacy (see
 	// backend.TagLegacyDrafts). A failure leaves the flag off to try again.
@@ -85,6 +86,7 @@ func main() {
 	}
 
 	startDay := shell.Today()
+	ui.TrackActivity()
 	assemble.BuildAllTabs(ui)
 	// Matched against the tab names, so the names and these have to stay in
 	// step: renaming "Log work" to "Log Work" quietly stopped the commit list
@@ -158,14 +160,23 @@ func main() {
 			sessions.OpenEnhancement(ui)
 		case shell.SettingsTabName:
 			settings.LoadGitHubProfile(ui, false)
+			ui.ReadAccounts()
 		}
 	}
 	shell.FitScreen(w, ui.Tabs)
 	// Kanban changes still queued for GitHub are lost if the app quits, and
 	// chats at work are cut short, so ask first.
 	w.SetCloseIntercept(func() {
+		w.Canvas().Unfocus() // a field of Settings is saved as it is left
 		sessions.AskToClose(ui, "Close anyway", w.Close)
 	})
+
+	// The limits beside a chat are kept up to date while the app is in front.
+	a.Lifecycle().SetOnEnteredForeground(func() {
+		sessions.InFront(ui, true)
+		ui.CheckAccount()
+	})
+	a.Lifecycle().SetOnExitedForeground(func() { sessions.InFront(ui, false) })
 
 	logwork.DrawRecent(ui)
 	if !has {
@@ -179,6 +190,7 @@ func main() {
 	go func() {
 		time.Sleep(750 * time.Millisecond)
 		fyne.Do(func() {
+			ui.CheckAccount()
 			ui.LoadSavedIssueInfos()
 			ui.LoadPending(false)
 			sessions.Prepare(ui)

@@ -1,6 +1,9 @@
 package shell
 
-import "fyne.io/fyne/v2"
+import (
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+)
 
 // ColumnInset reserves content space under floating headers or above floating
 // footers. The scroll itself overlaps the capsule, as in Kanban's columns.
@@ -14,6 +17,14 @@ func (c *ColumnInset) MinSize(objects []fyne.CanvasObject) fyne.Size {
 func (c *ColumnInset) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	objects[0].Move(fyne.NewPos(0, c.Top))
 	objects[0].Resize(fyne.NewSize(size.Width, max(size.Height-c.Top-c.Bottom, 0)))
+}
+
+// InsetScrollBar ends a scroll's bar that far from its top and bottom, clear of
+// the capsules its content passes behind. It takes the patched Fyne.
+func InsetScrollBar(scroll *container.Scroll, top, bottom float32) {
+	if bar, ok := any(scroll).(interface{ WorklogSetVerticalBarInset(top, bottom float32) }); ok {
+		bar.WorklogSetVerticalBarInset(top, bottom)
+	}
 }
 
 // FloatingHeaderLayout lays a column's card scroll (first) from halfway down

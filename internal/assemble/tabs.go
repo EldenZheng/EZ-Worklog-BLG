@@ -43,6 +43,7 @@ func BuildAllTabs(ui *shell.UI) {
 		tabs = append(tabs, container.NewTabItem(shell.EnhancementTabName, sessions.BuildEnhancementTab(ui, source)))
 	}
 	ui.Tabs = shell.NewPillTabs(tabs...)
+	ui.Tabs.SetAccount(ui.AccountBadge())
 	ui.ShowMenus()
 	sessions.ShowEnhancement(ui)
 	// Kanban and the Sprint Calendar share one redraw, which skips whichever

@@ -5,7 +5,6 @@ import (
 	"image/color"
 	"net/url"
 	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -236,7 +235,7 @@ func (s *tipState) showContent(owner tipOwner, content fyne.CanvasObject, wraps,
 	s.tip.ExtendBaseWidget(s.tip)
 	s.canvas = c
 	c.Overlays().Add(s.tip)
-	s.anim = fyne.NewAnimation(140*time.Millisecond, func(done float32) {
+	s.anim = fyne.NewAnimation(widgets.MotionTime, func(done float32) {
 		box.Move(fyne.NewPos(x, y+6*(1-done)))
 		bg.FillColor = MixColor(color.Transparent, theme.Color(theme.ColorNameMenuBackground), done)
 		bg.Refresh()
@@ -418,6 +417,14 @@ func (t *titleTooltip) MouseOut() {
 	if t.panel != nil {
 		return // A hyperlink inside the panel may have taken the pointer.
 	}
+	t.PointerGone()
+}
+
+// PointerGone takes the tooltip down as the pointer leaves the window. The
+// patched Fyne says so (_fynepatch/internal/driver/glfw/worklog_pointer.go), as
+// MouseOut cannot: the pointer may have gone from the panel to a link in it, or
+// left before this tooltip, just up, ever had it.
+func (t *titleTooltip) PointerGone() {
 	if c, ok := t.button.(*TipCaption); ok {
 		c.pointerLeft(t, nil)
 		return

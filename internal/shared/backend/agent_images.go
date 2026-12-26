@@ -3,12 +3,14 @@ package backend
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/gif" // the kinds of image a chat holds
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +37,7 @@ func SaveChatImage(data []byte) (string, error) {
 	if err != nil {
 		return "", errors.New("the clipboard image cannot be read")
 	}
-	if int64(config.Width)*int64(config.Height) > 64_000_000 {
+	if !chatImageFits(config) {
 		return "", errors.New("the image is too large to paste")
 	}
 	picture, _, err := image.Decode(bytes.NewReader(data))
@@ -91,37 +93,138 @@ type ChatPicture struct {
 	data  []byte // its contents
 }
 
-// File is the image in full, as a file to open.
-func (p ChatPicture) File() (string, error) {
+// ChatPictureAt refers to an image just pasted or sent in a live chat.
+func ChatPictureAt(path string) ChatPicture { return ChatPicture{path: path} }
+
+func chatImageFits(config image.Config) bool {
+	return config.Height > 0 && config.Width > 0 && config.Width <= 64_000_000/config.Height
+}
+
+// Open decodes the image and returns the same bytes for the clipboard. A
+// saved message can contain the image itself. It needs no temporary file.
+// Recheck files on every open as they can change after the thumbnail is drawn.
+func (p ChatPicture) Open() (image.Image, []byte, error) {
+	raw := p.data
 	if p.path != "" {
-		return p.path, nil
+		f, err := os.Open(p.path)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer f.Close()
+		const limit = 40 << 20
+		info, err := f.Stat()
+		if err != nil {
+			return nil, nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > limit {
+			return nil, nil, errors.New("expected an image file of at most 40 MB")
+		}
+		raw = make([]byte, info.Size())
+		if _, err = io.ReadFull(f, raw); err != nil {
+			return nil, nil, err
+		}
 	}
-	return SaveChatImage(p.data)
+	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	if !chatImageFits(config) {
+		return nil, nil, errors.New("the image is too large to open")
+	}
+	full, _, err := image.Decode(bytes.NewReader(raw))
+	return full, raw, err
+}
+
+// loadPictures is shared by history and messages sent from another device.
+// Leave local paths from a remote input alone until reading saved history.
+func (m *ChatMessage) loadPictures(history bool) {
+	for _, a := range m.attached {
+		if !history && a.path != "" {
+			continue
+		}
+		if p, ok := a.picture(); ok {
+			m.Pictures = append(m.Pictures, p)
+		}
+	}
+	m.attached = nil
 }
 
 func (a attachment) picture() (ChatPicture, bool) {
-	p := ChatPicture{path: a.path}
-	raw, err := []byte(nil), error(nil)
-	if a.path != "" {
-		if info, statErr := os.Stat(a.path); statErr != nil || info.Size() > 40<<20 {
+	p := ChatPictureAt(a.path)
+	if a.path == "" {
+		data, err := base64.StdEncoding.DecodeString(a.data)
+		if err != nil {
 			return p, false
 		}
-		raw, err = os.ReadFile(a.path)
-	} else {
-		raw, err = base64.StdEncoding.DecodeString(a.data)
-		p.data = raw
+		p.data = data
 	}
-	if err != nil {
-		return p, false
-	}
-	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || int64(config.Width)*int64(config.Height) > 64_000_000 {
-		return p, false
-	}
-	full, _, err := image.Decode(bytes.NewReader(raw))
+	full, _, err := p.Open()
 	if err != nil {
 		return p, false
 	}
 	p.Small = shrink(full, chatPictureSide)
 	return p, true
+}
+
+// Only accept actual data URLs. Displaying a conversation must never fetch
+// an image from a URL supplied in the transcript.
+func imageData(url string) string {
+	kind, data, ok := strings.Cut(url, ";base64,")
+	if ok && strings.HasPrefix(kind, "data:image/") {
+		return data
+	}
+	return ""
+}
+
+func missingPictures(items []attachment) []*attachment {
+	var missing []*attachment
+	for i, a := range items {
+		if a.path == "" {
+			continue
+		}
+		if _, err := os.Stat(a.path); os.IsNotExist(err) {
+			missing = append(missing, &items[i])
+		}
+	}
+	return missing
+}
+
+// A Codex UserMessage names a local file. The user input immediately before
+// it can also contain the picture between <image ... path="..."> and </image>.
+// Match the path, never just the position, and never recreate a cleared file.
+func recoverCodexImages(line []byte, missing []*attachment) {
+	if !bytes.Contains(line, []byte(`"input_image"`)) {
+		return
+	}
+	var record struct {
+		Type    string
+		Payload struct {
+			Type, Role string
+			Content    []struct {
+				Type, Text string
+				URL        string `json:"image_url"`
+			}
+		}
+	}
+	if json.Unmarshal(line, &record) != nil || record.Type != "response_item" ||
+		record.Payload.Type != "message" || record.Payload.Role != "user" {
+		return
+	}
+	parts := record.Payload.Content
+	for i, part := range parts {
+		if part.Type != "input_image" || i == 0 || parts[i-1].Type != "input_text" {
+			continue
+		}
+		tag := parts[i-1].Text
+		if !strings.HasPrefix(tag, "<image ") {
+			continue
+		}
+		for _, a := range missing {
+			if a.path != "" && strings.HasSuffix(tag, ` path="`+a.path+`">`) {
+				if data := imageData(part.URL); data != "" {
+					*a = attachment{data: data}
+				}
+			}
+		}
+	}
 }

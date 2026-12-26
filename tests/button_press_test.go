@@ -37,7 +37,7 @@ func pressTestApp(t *testing.T) (fyne.App, *collectDriver) {
 // A pressed button hides its fill, icon and label and draws one picture of
 // them, shrunk about its centre, so the three cannot land on different pixels.
 func TestAllButtonRolesCompressAndReturnWithoutReflow(t *testing.T) {
-	for _, role := range []string{"plain", "github", "compact", "confirm", "destructive", "quiet", "icon", "small delete", "extended"} {
+	for _, role := range []string{"plain", "github", "compact", "confirm", "destructive", "quiet", "icon", "gold icon", "text", "small delete", "extended"} {
 		t.Run(role, func(t *testing.T) {
 			a, driver := pressTestApp(t)
 			w := a.NewWindow("button press")
@@ -60,6 +60,11 @@ func TestAllButtonRolesCompressAndReturnWithoutReflow(t *testing.T) {
 			case "icon":
 				b.SetText("")
 				view = shell.QuietButton(b)
+			case "gold icon": // the + that starts a chat
+				b.SetText("")
+				view = shell.GoldIconButton(b)
+			case "text": // Send now on a queued message
+				view = shell.NewHoverTrack().Button(b, nil)
 			case "small delete":
 				styled := shell.SmallDeleteButton(b, b)
 				view = styled.View
@@ -464,7 +469,8 @@ func TestSubtabShrinksUnderThePointerAndReturnsOnRelease(t *testing.T) {
 		t.Fatalf("the tap after the release should pick the subtab: %v", picked)
 	}
 	for _, anim := range driver.anims[started:] {
-		if anim.Duration == 600*time.Millisecond {
+		anim.Tick(1)
+		if pressedInk(tab) != held {
 			t.Fatal("the tap after a release should not press the subtab again")
 		}
 	}
@@ -507,8 +513,8 @@ func TestPopupClosedByAClickGoesAtOnce(t *testing.T) {
 		t.Fatal("the click should close the popup")
 	}
 	closing := driver.anims[len(driver.anims)-1]
-	if closing.Duration != 450*time.Millisecond {
-		t.Fatalf("a popup closed by a click takes %v, want its usual 0.45s with nothing held first", closing.Duration)
+	if closing.Duration != 600*time.Millisecond {
+		t.Fatalf("a popup closed by a click takes %v, want 600 ms with nothing held first", closing.Duration)
 	}
 	var picture, press *canvas.Image
 	for _, o := range layer.Objects {
@@ -886,7 +892,7 @@ func TestPopupDismissButtonsFinishTheirPressFeedback(t *testing.T) {
 			closing := driver.anims[len(driver.anims)-1]
 			// As long as a button takes to shrink, then the popup's own closing.
 			if closing.Duration != 600*time.Millisecond {
-				t.Fatalf("dismissal feedback takes %v, want 0.15s of press then the 0.45s closing", closing.Duration)
+				t.Fatalf("dismissal feedback takes %v, want 600 ms including the press", closing.Duration)
 			}
 			pictures := func() (solid, faded int) {
 				for _, o := range layer.Objects {

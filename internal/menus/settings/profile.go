@@ -41,13 +41,22 @@ type githubProfile struct {
 	AvatarURL string `json:"avatar_url"`
 }
 
+// profileChanged reads the card again for another account, unless Settings has
+// not been opened yet.
+func profileChanged(ui *shell.UI) {
+	ui.ProfileStale = ui.ProfileLoading
+	if ui.ProfileLoaded {
+		LoadGitHubProfile(ui, true)
+	}
+}
+
 // One profile request per session, on first opening Settings. An avatar is
 // optional; a failed image request must not hide the account or block editing.
 func LoadGitHubProfile(ui *shell.UI, force bool) {
 	if ui.ProfileBox == nil || ui.ProfileLoading || (ui.ProfileLoaded && !force) {
 		return
 	}
-	ui.ProfileLoading = true
+	ui.ProfileLoading, ui.ProfileStale = true, false
 	progress, finish := ui.BeginFetch("profile", "Loading GitHub profile")
 	var profile githubProfile
 	var avatar image.Image
@@ -80,7 +89,14 @@ func LoadGitHubProfile(ui *shell.UI, force bool) {
 		defer finish()
 		ui.ProfileLoading = false
 		ui.ProfileLoaded = true
-		retry := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() { LoadGitHubProfile(ui, true) })
+		if ui.ProfileStale { // the account changed meanwhile
+			LoadGitHubProfile(ui, true)
+			return
+		}
+		retry := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() {
+			ui.ReadAccounts()
+			LoadGitHubProfile(ui, true)
+		})
 		if profileErr != nil {
 			ui.ProfileBox.Objects = []fyne.CanvasObject{container.NewHBox(widget.NewLabel("Could not load GitHub profile."), retry)}
 		} else {

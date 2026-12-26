@@ -354,7 +354,7 @@ func DrawReport(ui *shell.UI) {
 		row := container.New(widgets.NewRatioRow(0.04, 0.22, 0.54, 0.20),
 			shell.OrgDotIn(fill),
 			container.NewCenter(shell.ColorLabel(name, nameColor)),
-			shell.ShareBar(fill, mins, allMin, 12),
+			ui.ShareBar("report/"+key, fill, float32(mins)/float32(max(allMin, 1)), 12),
 			widget.NewLabelWithStyle(amount, fyne.TextAlignTrailing,
 				fyne.TextStyle{Monospace: true}))
 		// Same hover and press animation as the legend chips elsewhere.

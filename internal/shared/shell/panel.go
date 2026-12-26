@@ -25,11 +25,7 @@ func panelSide() float32 { return theme.InnerPadding() * 2.5 }
 func panelEnd() float32 { return theme.InnerPadding() * 1.5 }
 
 func panelBackground() *canvas.Rectangle {
-	bg := canvas.NewRectangle(BlendColor(
-		theme.Color(theme.ColorNameBackground),
-		theme.Color(theme.ColorNameForeground),
-		0.08,
-	))
+	bg := canvas.NewRectangle(PanelColor())
 	bg.CornerRadius = CellCornerRadius
 	return bg
 }

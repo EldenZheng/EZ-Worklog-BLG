@@ -1,6 +1,6 @@
 // Package sessions is EZ Chats: every Claude Code and Codex conversation held in
-// the repo folders set in Settings, and a chat with either agent on the right.
-// EZ Worklog Enhancement is the same page for the app's own source.
+// the repo and chat folders set in Settings, and a chat with either agent on the
+// right. EZ Worklog Enhancement is the same page for the app's own source.
 package sessions
 
 import (
@@ -18,7 +18,6 @@ import (
 
 	"worklog/internal/shared/backend"
 	"worklog/internal/shared/shell"
-	"worklog/internal/shared/widgets"
 )
 
 const (
@@ -46,9 +45,10 @@ type page struct {
 	scanning bool
 	search   *widget.Entry
 	by       string
-	folds    map[string]bool   // groups folded or unfolded by hand
-	all      map[string]bool   // groups showing every chat
-	titles   map[string]string // issues' titles by owner/repo#123; "" was looked for in vain
+	folds    map[string]bool           // groups folded or unfolded by hand
+	works    map[string]*shell.WorkBar // groups' headings, marked while folded over a working chat
+	all      map[string]bool           // groups showing every chat
+	titles   map[string]string         // issues' titles by owner/repo#123; "" was looked for in vain
 	clones   []backend.LocalClone
 
 	// left is when each chat's agent last ended here, by agent and ID.
@@ -56,6 +56,8 @@ type page struct {
 
 	chats []*chat // opened since the app started, and still held
 	open  *chat
+
+	starting *starter // the form that starts a chat, while it is open
 
 	issues map[string]bool // those with a chat, by owner/repo#123 in lower case
 	then   func()          // what waits for the first scan
@@ -81,18 +83,17 @@ func BuildSessionsTab(ui *shell.UI) fyne.CanvasObject {
 }
 
 func build(ui *shell.UI, app *backend.AppSource) fyne.CanvasObject {
-	useChatFont(ui.Cfg.ChatFont)
-	p := &page{ui: ui, app: app, by: byRepo, folds: map[string]bool{}, all: map[string]bool{}, titles: map[string]string{}, left: map[string]time.Time{},
+	p := &page{ui: ui, app: app, folds: map[string]bool{}, works: map[string]*shell.WorkBar{}, all: map[string]bool{}, titles: map[string]string{}, left: map[string]time.Time{},
 		list: container.NewVBox(), picks: shell.NewPickRows()}
 	pages[ui] = append(pages[ui], p)
 	p.search = shell.NewSearchEntry("Search chats", "", func(string) { p.drawList() })
+	p.by = byRepo
 	p.tabs = shell.NewUnderlineTabs([]string{byRepo, byIssue}, func(name string) {
 		p.by = name
 		p.drawList()
 	})
-	p.tabs.Selected = byRepo
-	start := container.NewThemeOverride(shell.QuietButton(widget.NewButtonWithIcon("", theme.ContentAddIcon(), func() { p.startForm(shell.SessionIssue{}) })),
-		widgets.StatusHeaderTheme{Theme: theme.Current(), Ink: widgets.LogoGold})
+	p.tabs.Selected = p.by
+	start := shell.GoldIconButton(widget.NewButtonWithIcon("", theme.ContentAddIcon(), func() { p.startForm(shell.SessionIssue{}) }))
 	head := container.NewVBox(container.NewBorder(nil, nil, start, nil, p.search))
 	hint := "Pick a chat on the left, or press + to start one."
 	if app == nil {
@@ -230,6 +231,7 @@ func (p *page) opened() {
 	p.ui.ReplayArrival(p.tabName())
 	p.drawList()
 	p.figures.ask(false)
+	keepWatch(p.ui)
 	p.checkSource()
 	p.scan()
 }
@@ -247,18 +249,21 @@ func held(ui *shell.UI) []*chat {
 func SettingsChanged(ui *shell.UI) {
 	ShowEnhancement(ui)
 	shell.RefreshChatIcons()
-	on := !ui.Cfg.AgentRemoteOff
-	font := useChatFont(ui.Cfg.ChatFont)
+	on := ui.Cfg.AgentRemote
 	for _, c := range held(ui) {
-		if font {
-			c.body.Refresh() // every message, set again in the new font
-			c.lay(false)
-		}
 		c.composer.drawChips()
 		if c.live && c.remoteOn != on {
 			c.setRemote(on)
 		}
+		if ui.Cfg.LimitWaitOff && c.wait != nil && !c.wait.byHand {
+			c.giveUpWaiting()
+		}
 		c.drawHead()
+	}
+	for _, p := range pages[ui] {
+		if p.open != nil {
+			p.figures.draw() // saved paths can change without a new transcript
+		}
 	}
 	pump(ui)
 }
@@ -285,7 +290,7 @@ func (p *page) scan() {
 	cfg := p.ui.Cfg
 	var elsewhere *backend.AppSource // its chats are the other menu's
 	if p.app != nil {
-		cfg.RepoFolders = []string{p.app.Dir}
+		cfg.RepoFolders, cfg.ChatFolders = []string{p.app.Dir}, []string{}
 	} else if all := pages[p.ui]; len(all) > 1 {
 		elsewhere = all[1].app
 	}
@@ -297,13 +302,16 @@ func (p *page) scan() {
 		}
 		return nil
 	}, func() {
+		listChanged := !p.scanned || !slices.Equal(p.sessions, found)
 		p.scanning, p.scanned, p.sessions = false, true, found
 		for _, c := range p.chats {
 			if i := slices.IndexFunc(found, func(s backend.AgentSession) bool { return s.ID == c.s.ID && s.Agent == c.s.Agent }); i >= 0 {
 				c.follow(found[i])
 			}
 		}
-		p.drawList()
+		if listChanged {
+			p.drawList()
+		}
 		p.findTitles()
 		if p.open != nil {
 			p.open.readFigures()
@@ -403,6 +411,7 @@ func pump(ui *shell.UI) {
 	}
 	slices.SortStableFunc(waiting, func(a, b *chat) int { return a.waitingAt.Compare(b.waitingAt) })
 	limit := backend.AgentsAtOnce(ui.Cfg)
+	started := map[*page]bool{}
 	for _, c := range waiting {
 		if !c.working {
 			if busy >= limit {
@@ -410,8 +419,12 @@ func pump(ui *shell.UI) {
 				continue
 			}
 			busy++
+			started[c.p] = true
 		}
 		c.deliver()
+	}
+	for p := range started {
+		p.drawList() // which may be the other menu's
 	}
 }
 
@@ -443,7 +456,7 @@ func (p *page) trim() {
 		c.close(c.p.drawList)
 	}
 	p.chats = slices.DeleteFunc(p.chats, func(c *chat) bool {
-		return c != p.open && !c.live && c.idle() && !c.unread && c.status == "" &&
+		return c != p.open && !c.live && c.idle() && c.wait == nil && !c.unread && c.status == "" &&
 			c.s.ID != "" && c.composer.entry.Text == "" && len(c.composer.images) == 0
 	})
 }
@@ -460,6 +473,7 @@ func (p *page) show(c *chat) {
 	p.open = c
 	c.unread = false
 	if last != nil && last != c {
+		last.stopGlide()
 		last.drawStatus()
 	}
 	if last != c {
@@ -471,7 +485,7 @@ func (p *page) show(c *chat) {
 		})
 	}
 	shell.Reflow(false, p.right) // a chat may leave the figures more room, or less
-	c.settle()
+	c.lay()
 	c.drawStatus()
 	c.drawStream(c.currentTurn())
 	if !c.s.Missing {
@@ -608,7 +622,7 @@ func (p *page) emptyReason() string {
 	case p.app != nil:
 		return "No chats about the app yet. Press + to start one."
 	}
-	return "No Claude or Codex chats in your repo folders yet."
+	return "No Claude or Codex chats in your folders yet."
 }
 
 func (p *page) drawList() {
@@ -637,7 +651,12 @@ func (p *page) drawList() {
 			most = enhancementsShown
 		}
 		if !searching && !p.all[g.key] && len(shown) > most {
-			shown = shown[:most]
+			shown = slices.Clone(shown[:most])
+			for _, s := range g.chats[most:] {
+				if s.working() {
+					shown = append(shown, s) // never behind Show more
+				}
+			}
 		}
 		lines := container.New(layout.NewCustomPaddedVBoxLayout(2))
 		for _, s := range shown {
@@ -664,12 +683,20 @@ func (p *page) drawList() {
 			heading = container.New(layout.NewCustomPaddedVBoxLayout(-theme.InnerPadding()), heading, muted(caption(g.about, false)))
 		}
 		section := container.New(layout.NewCustomPaddedVBoxLayout(2))
+		work := p.works[g.key]
+		if work == nil {
+			work = shell.NewWorkBar()
+			p.works[g.key] = work
+		}
+		busy := slices.ContainsFunc(g.chats, listed.working)
+		work.Set(busy && !open && !searching)
 		head, area := shell.CollapseLine(heading, nil, lines, open || searching, 0, func(open bool) {
+			work.Set(busy && !open)
 			if !searching {
 				p.folds[g.key] = open
 			}
 		}, func(final bool) { shell.Reflow(final, p.list, body, section) })
-		section.Objects = []fyne.CanvasObject{head, divider(), area}
+		section.Objects = []fyne.CanvasObject{head, work.Along(divider(), 0, -1), area}
 		body.Add(section)
 		coming = append(coming, section)
 		if open || searching {
@@ -739,13 +766,18 @@ func (p *page) row(s listed) *shell.Tappable {
 		about = append(about, shortRef(ref))
 	}
 	key := s.Agent + s.ID
+	var work *shell.WorkBar
 	if c != nil {
-		key = c.key
+		key, work = c.key, c.work
+		work.Set(c.working)
 	}
 	below := muted(caption(strings.Join(about, "  ·  "), false))
 	lines := container.New(layout.NewCustomPaddedVBoxLayout(-theme.InnerPadding()), title, below)
-	return p.picks.Row(key, c != nil && c == p.open, lines, func() { p.openListed(s) }, below)
+	return p.picks.Row(key, c != nil && c == p.open, lines, work, func() { p.openListed(s) }, below)
 }
+
+// working says the chat's agent is at work.
+func (s listed) working() bool { return s.chat != nil && s.chat.working }
 
 func (p *page) openListed(s listed) {
 	if s.chat != nil {

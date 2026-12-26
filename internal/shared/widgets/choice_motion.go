@@ -2,7 +2,6 @@ package widgets
 
 import (
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -86,7 +85,7 @@ func (f *ChoiceFeedback) Flash() {
 	f.Pulse.FillColor = WithAlpha(LogoGold, 0.18)
 	f.Pulse.Refresh()
 	app := fyne.CurrentApp()
-	f.Animation = fyne.NewAnimation(160*time.Millisecond, func(p float32) {
+	f.Animation = fyne.NewAnimation(MotionTime, func(p float32) {
 		if fyne.CurrentApp() != app {
 			return
 		}

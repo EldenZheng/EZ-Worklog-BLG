@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,9 +14,11 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 	"golang.design/x/clipboard"
 
 	"worklog/internal/shared/backend"
@@ -22,24 +26,34 @@ import (
 )
 
 type stub struct {
-	say    func(backend.ChatEvent)
-	images []string
-	closed bool
+	options backend.ChatOptions
+	say     func(backend.ChatEvent)
+	text    string
+	images  []string
+	closed  bool
 }
 
-func (s *stub) Send(_ string, images []string) error { s.images = images; return nil }
-func (s *stub) Stop() error                          { return nil }
-func (s *stub) SetRemote(bool) error                 { return nil }
-func (s *stub) SetModel(string) error                { return nil }
-func (s *stub) Close()                               { s.closed = true }
+func (s *stub) Send(text string, images []string) error {
+	s.text, s.images = text, images
+	return nil
+}
+
+func (s *stub) Stop() error              { return nil }
+func (s *stub) SetRemote(bool) error     { return nil }
+func (s *stub) SetModel(m string) error  { s.options.Model = m; return nil }
+func (s *stub) SetEffort(e string) error { s.options.Effort = e; return nil }
+func (s *stub) Close()                   { s.closed = true }
 
 func testPage(t *testing.T) (*page, *[]*stub) {
 	t.Helper()
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("CODEX_HOME", t.TempDir())
 	start, inline, fetch := backend.StartAgentChat, shell.RunAsyncInline, backend.FetchIssueInfo
-	plan, installed := backend.FetchAgentPlan, backend.InstalledAgents
+	plan, installed, versions := backend.FetchAgentPlan, backend.InstalledAgents, backend.FetchAgentVersions
+	limits := backend.FetchAgentLimits
+	backend.FetchAgentLimits = func(string, bool) (backend.AgentPlan, error) { return backend.AgentPlan{}, backend.ErrNotRunning }
 	backend.InstalledAgents = func() []string { return backend.Agents }
+	backend.FetchAgentVersions = func(string) backend.AgentVersions { return backend.AgentVersions{} }
 	backend.FetchAgentPlan = func(agent string) (backend.AgentPlan, error) {
 		if agent == backend.AgentCodex {
 			return backend.AgentPlan{Plan: "Plus", Limits: []backend.AgentLimit{{Name: "5 hours", Used: 92, Resets: time.Now().Add(time.Hour)}, {Name: "Week", Used: 28, Resets: time.Now().Add(80 * time.Hour)}}}, nil
@@ -49,8 +63,8 @@ func testPage(t *testing.T) (*page, *[]*stub) {
 	}
 	backend.FetchIssueInfo = func(string) (backend.IssueInfo, error) { return backend.IssueInfo{}, nil }
 	var started []*stub
-	backend.StartAgentChat = func(_ backend.ChatOptions, on func(backend.ChatEvent)) (backend.AgentChat, error) {
-		s := &stub{say: on}
+	backend.StartAgentChat = func(o backend.ChatOptions, on func(backend.ChatEvent)) (backend.AgentChat, error) {
+		s := &stub{options: o, say: on}
 		started = append(started, s)
 		return s, nil
 	}
@@ -63,11 +77,95 @@ func testPage(t *testing.T) (*page, *[]*stub) {
 	w.Resize(fyne.NewSize(1000, 700))
 	t.Cleanup(func() {
 		backend.StartAgentChat, shell.RunAsyncInline, backend.FetchIssueInfo = start, inline, fetch
-		backend.FetchAgentPlan, backend.InstalledAgents = plan, installed
+		backend.FetchAgentPlan, backend.InstalledAgents, backend.FetchAgentVersions = plan, installed, versions
+		backend.FetchAgentLimits = limits
 		delete(pages, ui)
+		delete(watches, ui)
 		a.Quit()
 	})
 	return pages[ui][0], &started
+}
+
+func codexChoicesForTest() backend.AgentPlan {
+	return backend.AgentPlan{
+		Model: "gpt-6.2-sol", Effort: "xhigh",
+		Models: []backend.AgentModel{
+			{ID: "gpt-6.3-astra", Model: "gpt-6.3-astra", Name: "Astra", Default: true, Efforts: []string{"low", "xhigh", "persistent"}},
+			{ID: "gpt-6.2-sol", Model: "gpt-6.2-sol", Name: "Sol", Efforts: []string{"low", "xhigh"}},
+		},
+	}
+}
+
+func TestCodexResumesWithTheLastTurnEvenBeforeFiguresArrive(t *testing.T) {
+	p, started := testPage(t)
+	path := filepath.Join(t.TempDir(), "chat.jsonl")
+	lines := `{"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"low"}}
+{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}
+`
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newChat(p, backend.AgentSession{Agent: backend.AgentCodex, ID: "saved", Path: path})
+	check := func(model, effort string) {
+		t.Helper()
+		got := c.starting().resolved()
+		if got.Model != model || got.Effort != effort {
+			t.Fatalf("would send %q at %q, want %q at %q", got.Model, got.Effort, model, effort)
+		}
+	}
+	check("gpt-6.3-astra", "persistent") // before either the models or the figures arrive
+	plan := &planState{AgentPlan: codexChoicesForTest()}
+	p.figures.plans[backend.AgentCodex] = plan
+	check("gpt-6.3-astra", "persistent")
+	p.openSession(c.s)
+	c = p.open
+	c.composer.entry.SetText("continue")
+	c.composer.entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if len(*started) != 1 {
+		t.Fatalf("Enter started %d agents", len(*started))
+	}
+	conn := (*started)[0]
+	if got := conn.options; got.Model != "gpt-6.3-astra" || got.Effort != "persistent" || got.SessionID != "saved" {
+		t.Fatalf("resumed with %+v", got)
+	}
+	conn.say(backend.ChatEvent{Kind: backend.ChatEffort, Text: "low"})
+	if c.models.Selected != "Astra" || c.efforts.Selected != "Persistent effort" {
+		t.Fatalf("shows %q at %q after resume", c.models.Selected, c.efforts.Selected)
+	}
+	check("gpt-6.3-astra", "persistent")
+	plan.Models[0].Efforts = []string{"low"}
+	check("gpt-6.3-astra", "")
+	plan.Models = plan.Models[1:]
+	check("", "") // the model is no longer offered
+	plan.AgentPlan = codexChoicesForTest()
+	c.models.SetSelected("Sol")
+	check("gpt-6.2-sol", "xhigh") // Sol gets the configured effort because it lacks Persistent
+	if conn.options.Model != "gpt-6.2-sol" || conn.options.Effort != "xhigh" {
+		t.Errorf("live chat kept incompatible settings: %+v", conn.options)
+	}
+	c.efforts.SetSelected("Low effort")
+	check("gpt-6.2-sol", "low")
+}
+
+func TestCodexEffortPicksTheDisplayedModel(t *testing.T) {
+	p, _ := testPage(t)
+	plan := codexChoicesForTest()
+	backend.FetchAgentPlan = func(string) (backend.AgentPlan, error) { return plan, nil }
+	p.showStart(shell.SessionIssue{}, "")
+	f := p.starting
+	defer f.close()
+	f.agent.SetSelected(backend.AgentLabel(backend.AgentCodex))
+	if f.models.Selected != "Sol" || f.efforts.Selected != "Extra high effort" {
+		t.Fatalf("the configured defaults were replaced by %q at %q", f.models.Selected, f.efforts.Selected)
+	}
+	// If the agent gives no configured model, the suggested model is
+	// visible. Picking its effort alone must also send that model.
+	p.figures.plans[backend.AgentCodex].Model = ""
+	f.drawModels()
+	f.efforts.SetSelected("Persistent effort")
+	if f.model != "gpt-6.3-astra" || f.effort != "persistent" {
+		t.Fatalf("chose %q at %q", f.model, f.effort)
+	}
 }
 
 // Ctrl+V with an image on the clipboard adds it to the message as a file, and
@@ -92,7 +190,31 @@ func TestPasteImageIntoAMessage(t *testing.T) {
 		t.Fatalf("images %v, text %q", c.composer.images, c.composer.entry.Text)
 	}
 	defer os.Remove(c.composer.images[0])
+	checkImage := func(box fyne.CanvasObject) {
+		t.Helper()
+		var photo *shell.Tappable
+		walk(box, func(o fyne.CanvasObject) {
+			if tap, ok := o.(*shell.Tappable); ok {
+				walk(tap.Content, func(child fyne.CanvasObject) {
+					if img, ok := child.(*canvas.Image); ok && img.File != "" {
+						photo = tap
+					}
+				})
+			}
+		})
+		if photo == nil {
+			t.Fatal("a pasted image has no preview action")
+		}
+		test.Tap(photo)
+		win := p.ui.Win.Canvas()
+		if win.Overlays().Top() == nil || win.Focused() == nil {
+			t.Fatal("the preview did not open")
+		}
+		win.Focused().TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
+	}
+	checkImage(c.composer.thumbs)
 	c.send()
+	checkImage(c.thread.box)
 	if s := (*started)[0]; len(s.images) != 1 || !strings.HasSuffix(s.images[0], ".png") {
 		t.Errorf("sent images %v", s.images)
 	}
@@ -162,6 +284,50 @@ func TestLoadEarlierKeepsThePlace(t *testing.T) {
 	if after := place(); after < before-60 || after > before+60 {
 		t.Errorf("the message in view moved from %.0f to %.0f", before, after)
 	}
+}
+
+// The messages pass behind the heading and the message box, but their scroll
+// bar runs between the two, also once the box has grown.
+func TestScrollBarRunsClearOfTheMessageBox(t *testing.T) {
+	p, _ := testPage(t)
+	p.openSession(backend.AgentSession{Agent: backend.AgentClaude, ID: "a", Dir: t.TempDir()})
+	c := p.open
+	c.change(func() {
+		for range 60 {
+			c.thread.add(backend.ChatMessage{Role: backend.RoleAgent, Text: "A line of an answer."}, nil)
+		}
+	})
+	place := func(o fyne.CanvasObject) (top, bottom float32) {
+		top = fyne.CurrentApp().Driver().AbsolutePositionForObject(o).Y
+		return top, top + o.Size().Height
+	}
+	check := func(when string) {
+		t.Helper()
+		_, above := place(c.head)
+		below, _ := place(c.foot)
+		for name, scroll := range map[string]func(){"start": c.scroll.ScrollToTop, "end": c.scroll.ScrollToBottom} {
+			scroll()
+			var bar fyne.CanvasObject
+			for _, o := range test.WidgetRenderer(c.scroll).Objects() {
+				if _, ok := o.(fyne.Tappable); ok && o.Visible() && o.Size().Height > 0 {
+					bar = test.WidgetRenderer(o.(fyne.Widget)).Objects()[1]
+				}
+			}
+			if bar == nil {
+				t.Fatal("the messages have no scroll bar")
+			}
+			top, bottom := place(bar)
+			if top < above || bottom > below || bottom-top < 10 {
+				t.Errorf("%s, at the %s: the bar is at %.0f to %.0f, between a heading that ends at %.0f and a box from %.0f", when, name, top, bottom, above, below)
+			}
+			if name == "end" && below-bottom > 2*theme.InnerPadding() || name == "start" && top-above > 2*theme.InnerPadding() {
+				t.Errorf("%s, at the %s: the bar stops short, at %.0f to %.0f of %.0f to %.0f", when, name, top, bottom, above, below)
+			}
+		}
+	}
+	check("empty box")
+	c.composer.entry.SetText(strings.Repeat("more\n", 8))
+	check("grown box")
 }
 
 // A worklog is read out of an answer without what the agent says around it.
@@ -249,4 +415,188 @@ func TestSelectAndCopy(t *testing.T) {
 	if c.composer.entry.Text != "x" {
 		t.Errorf("the message box holds %q", c.composer.entry.Text)
 	}
+}
+
+// An update whose download cannot be seen, such as Codex's, says how long it has
+// run instead.
+func TestProgressText(t *testing.T) {
+	for _, c := range []struct {
+		got, about int64
+		ran        time.Duration
+		want       string
+	}{
+		{0, 0, 30 * time.Second, "Downloading. This can take several minutes."},
+		{0, 0, 12*time.Minute + 5*time.Second, "Still updating, 12 min so far. A slow connection can take over 10."},
+		{150 << 20, 300 << 20, 12 * time.Minute, "Downloaded " + backend.FormatBytes(150<<20) + " of about " + backend.FormatBytes(300<<20)},
+		{310 << 20, 300 << 20, 0, "Downloaded " + backend.FormatBytes(310<<20)},
+	} {
+		if got := progressText(c.got, c.about, c.ran); got != c.want {
+			t.Errorf("%d of %d after %v: %q", c.got, c.about, c.ran, got)
+		}
+	}
+}
+
+// What the agent writes stands in a black bubble, the same one while it is being
+// written, so its words stay put once it is done; steps and notes have none.
+func TestAnswersStandInABlackBubble(t *testing.T) {
+	p, started := testPage(t)
+	p.openSession(backend.AgentSession{Agent: backend.AgentClaude, ID: "a", Dir: t.TempDir()})
+	c := p.open
+	c.composer.entry.SetText("Why?")
+	c.send()
+	say := (*started)[0].say
+	black := func(o fyne.CanvasObject) *canvas.Rectangle {
+		var found *canvas.Rectangle
+		var walk func(o fyne.CanvasObject)
+		walk = func(o fyne.CanvasObject) {
+			switch x := o.(type) {
+			case *canvas.Rectangle:
+				if x.FillColor == color.Black && found == nil {
+					found = x
+				}
+			case *fyne.Container:
+				for _, child := range x.Objects {
+					walk(child)
+				}
+			case fyne.Widget:
+				for _, child := range test.WidgetRenderer(x).Objects() {
+					walk(child)
+				}
+			}
+		}
+		walk(o)
+		return found
+	}
+	const text = "Because the discount is taken twice, once in each total."
+	c.change(func() {
+		c.writer.Show()
+		c.writing.SetText(text)
+	})
+	writing := black(c.writer)
+	if writing == nil {
+		t.Fatal("the answer being written has no bubble")
+	}
+	size := writing.Size()
+	say(backend.ChatEvent{Kind: backend.ChatEntry, Message: backend.ChatMessage{Role: backend.RoleTool, Tool: "Bash", Text: "npm test"}})
+	if black(c.thread.box) != nil {
+		t.Error("the steps have a bubble")
+	}
+	say(backend.ChatEvent{Kind: backend.ChatEntry, Message: backend.ChatMessage{Role: backend.RoleAgent, Text: text}})
+	written := black(c.thread.box)
+	if written == nil {
+		t.Fatal("the answer has no bubble")
+	}
+	if written.Size().Width != size.Width || math.Abs(float64(written.Size().Height-size.Height)) > 1 {
+		t.Errorf("written it is %v, while being written %v", written.Size(), size)
+	}
+}
+
+// A chat at work is marked in the list, on its group's heading while the group
+// is folded, and never left behind Show more.
+func TestListMarksTheChatsAtWork(t *testing.T) {
+	p, started := testPage(t)
+	dir := t.TempDir()
+	for i := range sessionsShown + 3 {
+		p.sessions = append(p.sessions, backend.AgentSession{Agent: backend.AgentClaude, ID: fmt.Sprint(i), Title: fmt.Sprintf("Chat %d", i),
+			Repo: "shop", Dir: dir, Updated: time.Now().Add(-time.Duration(i) * time.Hour)})
+	}
+	p.scanned = true
+	oldest := p.sessions[len(p.sessions)-1]
+	p.openSession(oldest)
+	c := p.open
+	p.drawList()
+	listed := func(text string) bool { return findLabel(p.list, text) }
+	if c.work.On() || listed(oldest.Title) {
+		t.Fatalf("at rest: marked %v, listed %v", c.work.On(), listed(oldest.Title))
+	}
+	c.composer.entry.SetText("go on")
+	c.send()
+	if !c.work.On() || !listed(oldest.Title) || !listed("Show 2 more") {
+		t.Fatalf("at work: marked %v, listed %v", c.work.On(), listed(oldest.Title))
+	}
+	heading := p.works["shop"]
+	if heading.On() {
+		t.Error("the heading of an open group is marked too")
+	}
+	p.folds["shop"] = false
+	p.drawList()
+	if !heading.On() || p.works["shop"] != heading {
+		t.Error("a folded group does not show that a chat in it is at work")
+	}
+	(*started)[0].say(backend.ChatEvent{Kind: backend.ChatTurnEnd})
+	if c.work.On() || heading.On() {
+		t.Errorf("done, but still marked: chat %v, group %v", c.work.On(), heading.On())
+	}
+}
+
+// Folding a group by hand moves the mark between its chat and its heading.
+func TestFoldingAGroupMarksItsHeading(t *testing.T) {
+	p, _ := testPage(t)
+	p.sessions, p.scanned = []backend.AgentSession{{Agent: backend.AgentClaude, ID: "a", Title: "Chat", Repo: "shop", Dir: t.TempDir(), Updated: time.Now()}}, true
+	p.openSession(p.sessions[0])
+	p.open.composer.entry.SetText("go on")
+	p.open.send()
+	section := p.list.Objects[0]
+	var head *shell.Tappable
+	walk(section, func(o fyne.CanvasObject) {
+		if tap, ok := o.(*shell.Tappable); ok && head == nil && findLabel(tap, "shop (1)") {
+			head = tap
+		}
+	})
+	if head == nil {
+		t.Fatal("no heading")
+	}
+	for _, folded := range []bool{true, false} {
+		test.Tap(head)
+		if p.works["shop"].On() != folded {
+			t.Errorf("folded %v: the heading is marked %v", folded, p.works["shop"].On())
+		}
+	}
+}
+
+// A message that waited for its turn is marked at work in its own menu once a
+// chat of the other menu makes way for it.
+func TestWaitingChatIsMarkedInTheOtherMenu(t *testing.T) {
+	p, started := testPage(t)
+	p.ui.Cfg.AgentsAtOnce = 1
+	build(p.ui, &backend.AppSource{Dir: t.TempDir()})
+	other := pages[p.ui][1]
+	for i, q := range []*page{p, other} {
+		q.openSession(backend.AgentSession{Agent: backend.AgentClaude, ID: fmt.Sprint(i), Dir: t.TempDir()})
+		q.open.composer.entry.SetText("go on")
+		q.open.send()
+	}
+	if !p.open.work.On() || other.open.work.On() || !findLabel(other.list, "Waiting") {
+		t.Fatalf("marked: first %v, waiting %v", p.open.work.On(), other.open.work.On())
+	}
+	(*started)[0].say(backend.ChatEvent{Kind: backend.ChatTurnEnd})
+	if p.open.work.On() || !other.open.work.On() || !findLabel(other.list, "Working") {
+		t.Errorf("marked: done %v, started %v", p.open.work.On(), other.open.work.On())
+	}
+}
+
+// walk visits o and all in it, whether or not it is shown.
+func walk(o fyne.CanvasObject, visit func(fyne.CanvasObject)) {
+	visit(o)
+	switch x := o.(type) {
+	case *fyne.Container:
+		for _, in := range x.Objects {
+			walk(in, visit)
+		}
+	case fyne.Widget:
+		for _, in := range test.WidgetRenderer(x).Objects() {
+			walk(in, visit)
+		}
+	}
+}
+
+// findLabel says a label in o starts with text.
+func findLabel(o fyne.CanvasObject, text string) bool {
+	found := false
+	walk(o, func(o fyne.CanvasObject) {
+		if l, ok := o.(*widget.Label); ok && strings.HasPrefix(l.Text, text) {
+			found = true
+		}
+	})
+	return found
 }

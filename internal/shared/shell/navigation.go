@@ -2,6 +2,7 @@ package shell
 
 import (
 	"image/color"
+	"slices"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -16,28 +17,13 @@ import (
 )
 
 // Keep semantic colours (orgs, drafts, success and warnings) separate from
-// the app's brand accent. All other theme choices follow the system theme.
-type GoldTheme struct{ fyne.Theme }
+// the app's brand accent. Black selects solid black surfaces and dark-mode ink.
+type GoldTheme struct {
+	fyne.Theme
+	Black bool
+}
 
 func (t GoldTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	if DarkSurface(t.Theme, variant) {
-		var gray uint8
-		switch name {
-		case theme.ColorNameBackground:
-			gray = 0x18
-		case theme.ColorNameOverlayBackground, theme.ColorNameInnerWindowBorder:
-			gray = 0x24
-		case theme.ColorNameMenuBackground, theme.ColorNameDisabledButton:
-			gray = 0x28
-		case theme.ColorNameInputBackground, theme.ColorNameScrollBarBackground:
-			gray = 0x20
-		case theme.ColorNameInputBorder:
-			gray = 0x3a
-		}
-		if gray != 0 {
-			return color.NRGBA{R: gray, G: gray, B: gray, A: 0xff}
-		}
-	}
 	switch name {
 	case theme.ColorNamePrimary, theme.ColorNameButton, theme.ColorNameHyperlink:
 		return widgets.LogoGold
@@ -47,6 +33,32 @@ func (t GoldTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) co
 		return color.NRGBA{R: 0x1c, G: 0x18, B: 0x0d, A: 0xff}
 	case theme.ColorNameFocus, theme.ColorNameSelection:
 		return widgets.WithAlpha(widgets.LogoGold, 0.30)
+	}
+	if t.Black {
+		variant = theme.VariantDark
+	}
+	var gray, black uint8
+	switch name {
+	case theme.ColorNameBackground:
+		gray = 0x18
+	case theme.ColorNameOverlayBackground, theme.ColorNameInnerWindowBorder:
+		gray, black = 0x24, 0x0e
+	case theme.ColorNameMenuBackground, theme.ColorNameDisabledButton:
+		gray, black = 0x28, 0x12
+	case theme.ColorNameInputBackground, theme.ColorNameScrollBarBackground:
+		gray, black = 0x20, 0x08
+	case theme.ColorNameInputBorder:
+		gray, black = 0x3a, 0x35
+	case theme.ColorNameHeaderBackground:
+		if t.Black {
+			gray, black = 0x0e, 0x0e
+		}
+	}
+	if gray != 0 && (t.Black || DarkSurface(t.Theme, variant)) {
+		if t.Black {
+			gray = black
+		}
+		return color.NRGBA{R: gray, G: gray, B: gray, A: 0xff}
 	}
 	return t.Theme.Color(name, variant)
 }
@@ -75,7 +87,7 @@ func (t PillTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) co
 		return color.NRGBA{R: 0x1c, G: 0x18, B: 0x0d, A: 0xff}
 	case theme.ColorNameButton:
 		if DarkSurface(t.Theme, variant) {
-			return color.NRGBA{R: 0x28, G: 0x28, B: 0x28, A: 0xff}
+			return t.Theme.Color(theme.ColorNameDisabledButton, variant)
 		}
 		return theme.DefaultTheme().Color(name, variant)
 	case theme.ColorNameForegroundOnWarning:
@@ -208,6 +220,10 @@ type pillTabs struct {
 	beside *Fold
 	middle *fyne.Container
 	reflow func(final bool)
+	// right is the group at the end of the bar, and fitRight lays the bar out
+	// again once something in it changed its width.
+	right    *fyne.Container
+	fitRight func()
 }
 
 // ShowTab brings the tab called name onto the bar, or takes it off. The gear
@@ -294,6 +310,19 @@ func (t *pillTabs) SetBeside(content fyne.CanvasObject) {
 	t.middle.Add(t.beside)
 }
 
+// SetAccount stands content at the right of the bar, before the bell and the
+// gear.
+func (t *pillTabs) SetAccount(content fyne.CanvasObject) {
+	at := len(t.right.Objects)
+	for _, item := range t.Items {
+		if iconTab(item.Text) {
+			at--
+		}
+	}
+	t.right.Objects = slices.Insert(t.right.Objects, max(at, 0), content)
+	t.fitRight()
+}
+
 // ShowBeside slides what SetBeside gave into the bar, or out of it.
 func (t *pillTabs) ShowBeside(show bool) {
 	if t.beside != nil && t.beside.Open() != show {
@@ -319,13 +348,17 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 	// The bar's gaps are fixed from the pill theme rather than read while
 	// laying out, so the update badge can relayout the bar on every frame of
 	// its animation without the gaps snapping to the app theme's.
-	pill := PillTheme{Theme: GoldTheme{Theme: theme.DefaultTheme()}}
+	base := theme.Current()
+	if _, ok := base.(GoldTheme); !ok {
+		base = GoldTheme{Theme: base}
+	}
+	pill := PillTheme{Theme: base}
 	gap := pill.Size(theme.SizeNamePadding)
 	row := container.New(layout.NewCustomPaddedHBoxLayout(gap))
 	rowScroll := container.NewHScroll(row)
 	right := container.New(layout.NewCustomPaddedHBoxLayout(gap))
 	middle := container.New(layout.NewCustomPaddedHBoxLayout(gap))
-	t.middle = middle
+	t.middle, t.right = middle, right
 	t.hover = &tabHover{pill: widgets.NewHoverPill()}
 	var settings fyne.CanvasObject
 	for i, item := range items {
@@ -421,6 +454,10 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 		Reflow(final, bar, middle)
 		t.placeLooks()
 	}
+	t.fitRight = func() {
+		Reflow(true, bar, right)
+		t.placeLooks()
+	}
 	if t.badge != nil {
 		t.badge.relayout = func(final bool) {
 			Reflow(final, bar, right, settings)
@@ -436,6 +473,9 @@ func NewPillTabs(items ...*container.TabItem) *pillTabs {
 	t.body = container.NewBorder(header, nil, nil, nil, t.page)
 	return t
 }
+
+// ChatTime is the duration shared by chat and the rest of the app.
+const ChatTime = widgets.MotionTime
 
 // iconTab says the tab called name is an icon at the right of the bar (the
 // bell, the gear) rather than a pill.

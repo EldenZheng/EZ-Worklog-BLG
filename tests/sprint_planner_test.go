@@ -23,7 +23,11 @@ import (
 func TestSprintAllocationPreservesBlocksSplitsAndStopsAtEnd(t *testing.T) {
 	s := backend.SprintIteration{ID: "s", StartDate: "2026-10-22", Duration: 14}
 	p := backend.SprintPlan{Tasks: map[string]backend.SprintTask{"existing": {Blocks: []backend.PlanBlock{{Date: "2026-11-02", Start: 540, Minutes: 120}}}}}
-	c := []backend.SprintCandidate{{"large", backend.SprintItem{Title: "large", Effort: 600}, s}, {"overflow", backend.SprintItem{Title: "overflow", Effort: 2000}, s}, {"small", backend.SprintItem{Title: "small", Effort: 30}, s}}
+	c := []backend.SprintCandidate{
+		{Key: "large", Item: backend.SprintItem{Title: "large", Effort: 600}, Sprint: s},
+		{Key: "overflow", Item: backend.SprintItem{Title: "overflow", Effort: 2000}, Sprint: s},
+		{Key: "small", Item: backend.SprintItem{Title: "small", Effort: 30}, Sprint: s},
+	}
 	tasks, unplaced := backend.AllocateSprint(p, c, "2026-10-31")
 	if !reflect.DeepEqual(tasks["existing"], p.Tasks["existing"]) {
 		t.Fatal("existing appointment changed")
